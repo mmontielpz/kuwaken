@@ -58,9 +58,10 @@ USAGE = (
     '           [--wait SECONDS] [--mission-text TEXT --allow PATH --check NAME [--attempts 1-2]]\n'
     '       kuwaken mission resume --guided --start-sha SHA --checkout NEW --branch BRANCH --base BRANCH\n'
     '           --mission-text TEXT --allow PATH --check NAME (--security-check NAME | --no-security-checks)\n'
-    '           --verify-command TEXT [--provider codex|copilot] [--repo PATH] [--wait SECONDS]\n'
+    '           [--trunk-security-check NAME ...] --verify-command TEXT [--provider codex|copilot]\n'
+    '           [--repo PATH] [--wait SECONDS]\n'
     '       kuwaken mission accept [--wait SECONDS] [--repo PATH] [--mission DIR] [--retire-branch] [--approver NAME] [--hours 1-168]\n'
-    '           [--security-check NAME ...] (required for imported delivery)\n'
+    '           [--security-check NAME ...] (required for imported delivery) [--trunk-security-check NAME ...]\n'
     '       kuwaken mission reconcile --repo PATH --mission DIR --delivery DIR --authorization FILE --candidate SHA\n'
     '       kuwaken mission grant --repo PATH --envelope FILE --mission DIR --approver NAME\n'
     '       kuwaken mission status --repo PATH --mission DIR')
@@ -438,6 +439,34 @@ def _init_default_directory(repo, directory):
             d.require(not stat.S_ISLNK(info.st_mode), 'UNSAFE_PATH')
 
 
+# ---- trunk security names ----
+# A base push can report different check names than the pull request. The owner may name them; nothing is inferred.
+
+def _trunk_names(value):
+    d.require(isinstance(value, list) and value and all(d.text(name) for name in value)
+              and value == sorted(set(value)), 'TRUNK_SECURITY_INVALID')
+    return value
+
+
+def _single_run_checks(remote, sha, required):
+    """Each required name as pass, fail or pending, refusing namesakes. Both are decided from one response."""
+    value = remote.api('commits/' + sha + '/check-runs?per_page=100')
+    try:
+        rows = value['check_runs']
+        d.require(type(value['total_count']) is int and value['total_count'] == len(rows), 'CHECK_RUNS_INCOMPLETE')
+        result = {}
+        for name in required:
+            found = [row for row in rows if row['name'] == name]
+            d.require(len(found) <= 1, 'TRUNK_CHECK_AMBIGUOUS')
+            if not found or found[0]['status'] != 'completed':
+                result[name] = 'pending'
+            else:
+                result[name] = 'pass' if found[0]['conclusion'] == 'success' else 'fail'
+    except (KeyError, TypeError):
+        raise d.Rejected('GH_RESPONSE_INVALID') from None
+    return result
+
+
 # ---- Gate 1 ----
 
 def grant(repo, directory, text, allowed, checks, base=None, approver=None, hours=72, clock=time.time, attempts=1,
@@ -489,8 +518,11 @@ def _context(directory, gate1):
     value = _private(directory / 'context.json', 'MISSION_CONTEXT_UNSAFE')
     keys = 'contract grant_sha256 author_name author_email'
     if GUIDED_BINDING in gate1['mission']:
-        keys += ' security_checks verification'
-        checks = {key: value.get(key) for key in ('security_checks', 'verification')}
+        bound = ['security_checks', 'verification']
+        if 'trunk_security_checks' in value:
+            bound.append('trunk_security_checks')
+        keys += ' ' + ' '.join(bound)
+        checks = {key: value.get(key) for key in bound}
         d.require(all(isinstance(items, list) and all(d.text(item) for item in items) for items in checks.values())
                   and checks['verification']
                   and gate1['mission'].split(GUIDED_BINDING, 1)[1]
@@ -638,7 +670,8 @@ def _acceptable(remote, request, accepted, draft, security=()):
         d.require(all(checks.get(name) == 'pass' for name in security), 'SECURITY_CHECKS_PENDING')
 
 
-def accept(repo, directory, retire=False, approver=None, hours=24, clock=time.time, security_checks=()):
+def accept(repo, directory, retire=False, approver=None, hours=24, clock=time.time, security_checks=(),
+           trunk_security_checks=()):
     """Capture Gate 2 for the exact delivered candidate, from observations made now."""
     repo, directory = d.safe_path(repo), Path(os.path.abspath(str(directory)))
     acceptance, journal = directory / 'acceptance.json', directory / 'closure.jsonl'
@@ -650,13 +683,17 @@ def accept(repo, directory, retire=False, approver=None, hours=24, clock=time.ti
         reconciled = _validate_imported_reconciliation(directory)
         d.require(security_checks and all(d.text(name) for name in security_checks), 'IMPORTED_SECURITY_REQUIRED')
         security = sorted(set(security_checks))
+        trunk = sorted(set(trunk_security_checks))
+        if trunk:
+            _trunk_names(trunk)
         context = {'author_name': gate1['approver']}
         declared = {'binding': {'sha': reconciled['candidate_sha'], 'plan_digest': reconciled['plan_digest']},
                     'pr_number': reconciled['pr_number']}
     else:
-        d.require(not security_checks, 'USAGE')
+        d.require(not security_checks and not trunk_security_checks, 'USAGE')  # bound at Gate 1, never here
         context = _context(directory, gate1)
         security = context.get('security_checks', ())
+        trunk = context.get('trunk_security_checks')
         declared = _sidecar(repo, directory)
     request = plan['request']
     candidate = _line(repo, 'rev-parse', '--verify', 'HEAD')
@@ -677,6 +714,8 @@ def accept(repo, directory, retire=False, approver=None, hours=24, clock=time.ti
     d.require(d.text(value['approver']), 'GRANT_INVALID')
     if imported:
         value.update(reconciliation_digest=d.digest(reconciled), security_checks=security)
+    if trunk:
+        value['trunk_security_checks'] = _trunk_names(trunk)
     value['digest'] = d.digest(value)
     remote = native.NativeRemote(repo, request, str(directory))
     remote.preflight()
@@ -718,7 +757,10 @@ def _acceptance(directory):
     d.require(isinstance(value, dict) and value.get('contract') == ACCEPTANCE_CONTRACT and value.get('gate') == 'gate2',
               'GRANT_GATE_MISMATCH')
     extra = ' reconciliation_digest security_checks' if 'reconciliation_digest' in value or 'security_checks' in value else ''
-    d.keys(value, ACCEPTANCE_KEYS + extra)
+    named = ' trunk_security_checks' if 'trunk_security_checks' in value else ''
+    d.keys(value, ACCEPTANCE_KEYS + extra + named)
+    if named:
+        _trunk_names(value['trunk_security_checks'])
     if extra:
         security = value['security_checks']
         d.require(isinstance(security, list) and security and all(d.text(name) for name in security)
@@ -774,9 +816,12 @@ class Closure:
                       and reconciled['pr_number'] == self.accepted['pr_number']
                       and reconciled['plan_digest'] == plan['digest'], 'ACCEPTANCE_STALE')
             self.security = self.accepted['security_checks']
+            self.trunk_security = self.accepted.get('trunk_security_checks')
         else:
             d.require('reconciliation_digest' not in self.accepted, 'ACCEPTANCE_STALE')
-            self.security = _context(directory, gate1).get('security_checks', ())
+            context = _context(directory, gate1)
+            self.security = context.get('security_checks', ())
+            self.trunk_security = context.get('trunk_security_checks')
         d.require(self.accepted['repository'] == gate1['repository'] and self.accepted['branch'] == gate1['branch']
                   and self.accepted['base_sha'] == gate1['base_sha'], 'ACCEPTANCE_GRANT_MISMATCH')
         self.journal = ClosureJournal(directory / 'closure.jsonl', gate1['repository'], repo, create=False)
@@ -786,8 +831,8 @@ class Closure:
             raise d.Rejected('GRANT_ALTERED')
         try:  # an acceptance never carries over to a different delivered candidate
             if not imported:
-                d.require(_sidecar(repo, directory)['binding']['sha'] == self.accepted['candidate_sha'],
-                          'ACCEPTANCE_STALE')
+                d.require(_sidecar(repo, directory)['binding']['sha'] == self.accepted['candidate_sha']
+                          and self.accepted.get('trunk_security_checks') == self.trunk_security, 'ACCEPTANCE_STALE')
         except BaseException:
             self.journal.close()
             raise
@@ -858,7 +903,10 @@ class Closure:
             d.require(commit['parents'] == [accepted['base_sha'], candidate], 'TRUNK_PARENTS_MISMATCH')
             d.require(commit['tree'] == accepted['tree'], 'TRUNK_TREE_MISMATCH')
             d.require(remote.contains(merge, accepted['pr_base']), 'TRUNK_MERGE_NOT_ON_BASE')
-            checks = remote.commit_checks(merge, sorted(set(accepted['required_checks']) | set(self.security)))
+            security = self.trunk_security or self.security  # candidate names unless the owner named trunk ones
+            required = sorted(set(accepted['required_checks']) | set(security))
+            checks = (_single_run_checks(remote, merge, required) if self.trunk_security
+                      else remote.commit_checks(merge, required))
             _evidence(self.directory, 'trunk', dict(merge_sha=merge, checks=checks, observed_at=int(self.clock())))
             if any(v == 'fail' for v in checks.values()):
                 raise d.Rejected('TRUNK_CHECKS_FAILED')
@@ -1762,6 +1810,8 @@ def _guided(repo, directory, values, seconds):
     d.require(provider in adapters.SUPPORTED_PROFILE_PROVIDERS, 'USAGE')
     checks = dict(security_checks=sorted(set(values['--security-check'])),
                   verification=list(dict.fromkeys(values['--verify-command'])))
+    if values['--trunk-security-check']:
+        checks['trunk_security_checks'] = sorted(set(values['--trunk-security-check']))
     executable = shutil.which(provider)
     d.require(executable is not None, 'CODEX_UNAVAILABLE' if provider == 'codex' else 'COPILOT_UNAVAILABLE')
     if provider == 'copilot':
@@ -1977,7 +2027,8 @@ def main(argv):
             if guided:
                 values = _options(argv[1:], ('--repo', '--message', '--wait', '--mission-text', '--start-sha',
                                              '--checkout', '--branch', '--base', '--provider'),
-                                  ('--allow', '--check', '--security-check', '--verify-command'),
+                                  ('--allow', '--check', '--security-check', '--trunk-security-check',
+                                   '--verify-command'),
                                   ('--guided', '--no-security-checks'))
                 d.require(all(values.get(flag) for flag in ('--mission-text', '--start-sha', '--checkout',
                                                             '--branch', '--base', '--allow', '--check',
@@ -1985,16 +2036,17 @@ def main(argv):
                 if '--provider' in values:
                     from . import adapters
                     d.require(values['--provider'] in adapters.SUPPORTED_PROFILE_PROVIDERS, 'USAGE')
-                d.require(all(d.text(value) for key in ('--security-check', '--verify-command')
-                              for value in values[key]), 'USAGE')
+                d.require(all(d.text(value) for key in ('--security-check', '--trunk-security-check',
+                                                        '--verify-command') for value in values[key]), 'USAGE')
                 d.require(bool(values['--security-check']) != bool(values.get('--no-security-checks')), 'USAGE')
+                d.require(values['--security-check'] or not values['--trunk-security-check'], 'USAGE')
             else:
                 values = _options(argv[1:], ('--repo', '--mission', '--message', '--body', '--executor', '--wait',
                                              '--mission-text', '--attempts'), ('--allow', '--check'))
         else:
             d.require(action == 'accept', 'USAGE')
             values = _options(argv[1:], ('--repo', '--mission', '--approver', '--hours', '--wait'),
-                              ('--security-check',), ('--retire-branch',))
+                              ('--security-check', '--trunk-security-check'), ('--retire-branch',))
         repo = d.safe_path(values.get('--repo', '.'))
         if action == 'prepare':
             result = prepare(repo, values['--checkout'], values['--branch'], start=values.get('--start-sha'),
@@ -2038,7 +2090,8 @@ def main(argv):
             else:
                 seconds = _count(values.get('--wait'), None, MAX_WAIT)
                 accept(repo, directory, '--retire-branch' in values, values.get('--approver'),
-                       _hours(values.get('--hours'), 24), security_checks=values['--security-check'])
+                       _hours(values.get('--hours'), 24), security_checks=values['--security-check'],
+                       trunk_security_checks=values['--trunk-security-check'])
                 result = wait(repo, directory, seconds) if seconds else resume(repo, directory)
         phase = result['phase']
         code = 1 if phase in WAITING else 4 if phase == 'CI_FAILED' else 3 if phase == 'CI_UNKNOWN' \

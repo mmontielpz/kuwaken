@@ -300,7 +300,9 @@ at the existing Gate 2 prompt. The executor requires fresh checks on that
 candidate, the recorded base, and the applicable checks on the actual trunk
 merge. Historical import can preserve evidence after the hosted head or base
 has moved. Such a record cannot authorize closure. An older acceptance without the
-bound security list also blocks imported closure.
+bound security list also blocks imported closure. If the merge commit reports
+different security check names, add one `--trunk-security-check NAME` for each on
+the same `mission accept`; see [trunk security names](#trunk-security-names).
 
 ## Mission lifecycle
 
@@ -357,11 +359,43 @@ and delivering. The verifier checks scope and supplied evidence without
 independently attesting to worker execution.
 
 Name every applicable security check separately with `--security-check`, using
-the exact check-run names reported for the candidate and merge commits. Use
+the exact check-run names reported for the candidate. The same names are required
+on the merge commit unless trunk names are given. Use
 `--no-security-checks` only when none apply. Review applicable alerts before
 confirming Gate 2 and separately verify applicable trunk alerts. Missing or
 unsuccessful security checks prevent Gate 2 or a verified closure receipt.
 The two confirmations remain POLICY_ONLY.
+
+#### Trunk security names
+
+A push to the base branch can report different check names than a pull request.
+With GitHub CodeQL default setup, for example, a pull request can report a
+`CodeQL` aggregate that the merge commit never reports, so requiring that name on
+trunk leaves closure pending. Name the merge-commit checks explicitly:
+
+```sh
+  --security-check CodeQL \
+  --trunk-security-check 'Analyze (actions)' \
+  --trunk-security-check 'Analyze (javascript-typescript)' \
+  --trunk-security-check 'Analyze (python)'
+```
+
+Use the names this repository actually reports; KUWAKEN infers and maps none.
+
+- Candidate requirements do not change: every `--security-check` must still pass
+  before Gate 2, ready and merge.
+- On the merge commit, the trunk names replace the candidate security names.
+  Required CI checks stay required there.
+- Guided missions bind trunk names at Gate 1 and record them in the Gate 2
+  acceptance; no further option or prompt is needed. Imported deliveries take them
+  on `mission accept`. Changing or removing bound names is refused.
+- When trunk names are given, every check required on the merge commit, CI
+  included, is decided from one check-run response. Missing or unfinished keeps
+  closure pending; skipped, neutral or failed blocks it. Two runs with one
+  required name are refused as `TRUNK_CHECK_AMBIGUOUS`.
+- Trunk names require at least one candidate security check.
+- Without trunk names, records and behaviour are unchanged. A KUWAKEN version
+  that predates the option refuses records that carry it.
 
 Waiting uses the existing poll cadence and stops at a failure or timeout.
 The commands and journal printed on a stop resume an already prepared candidate

@@ -21,6 +21,8 @@ from ai_sdlc import mission_run as run  # noqa: E402
 
 MERGE = 'e' * 40
 CLOSURE_MUTATIONS = ['push', 'create', 'ready', 'merge']
+ANALYSES = ['Analyze (actions)', 'Analyze (javascript-typescript)', 'Analyze (python)']
+TRUNK_FLAGS = tuple(part for name in ANALYSES for part in ('--trunk-security-check', name))
 
 
 class LifecycleDouble(fx.HostedDouble):
@@ -30,7 +32,7 @@ class LifecycleDouble(fx.HostedDouble):
         super().__init__(repo, request)
         self.draft, self.merged, self.base_tip = True, None, request['base_sha']
         self.trunk = {'ci-gate': ('completed', 'success')}
-        self.security = None
+        self.security, self.trunk_namesakes, self.merge_reads = None, [], 0
         self.tree = self.parents = None
         self.open_rows, self.fail, self.crash, self.deny = [], None, None, None
         self.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
@@ -83,6 +85,9 @@ class LifecycleDouble(fx.HostedDouble):
             if self.security is not None and path.startswith('commits/' + str(self.remote_head) + '/'):
                 checks = self.security
             rows = [{'name': n, 'status': s, 'conclusion': c} for n, (s, c) in checks.items()]
+            if path.startswith('commits/' + MERGE + '/'):
+                self.merge_reads += 1
+                rows += [{'name': n, 'status': s, 'conclusion': c} for n, s, c in self.trunk_namesakes]
             return {'total_count': len(rows), 'check_runs': rows}
         return super().gh_json(*args)
 
@@ -804,7 +809,7 @@ class LifecycleTests(unittest.TestCase):
         self.blocked('NO_CHANGES_TO_DELIVER', 'resume', '--message', 'Change a')
         self.assertIn('Edit authorized paths and verify locally', self.summary)
 
-    def guided(self, *, answer='YES\nYES\n', fake_result=True, **kwargs):
+    def guided(self, *, answer='YES\nYES\n', fake_result=True, extra=(), **kwargs):
         target = Path(self.tmp.name) / 'guided'
         self.git('restore', '--', 'a.txt')
         self.git('branch', '-m', 'master')
@@ -835,7 +840,8 @@ class LifecycleTests(unittest.TestCase):
             outcome = self.here('resume', '--guided', '--start-sha', base, '--checkout', str(target),
                                 '--branch', 'feature/test', '--base', 'master', '--mission-text', 'Change a',
                                 '--allow', 'a.txt', '--check', 'ci-gate', '--security-check', 'CodeQL',
-                                '--verify-command', 'fixture-check', '--wait', '1', answer=answer, tty=True, **kwargs)
+                                '--verify-command', 'fixture-check', '--wait', '1', *extra, answer=answer, tty=True,
+                                **kwargs)
         self.guided_target = target
         self.guided_directory = run.default_directory(target, 'feature/test')
         self.guided_launches = launched.call_count
@@ -899,6 +905,169 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual((code, result['phase']), (4, 'CI_FAILED'), result)
         self.assertEqual(prompts.count('Type YES'), 1)
         self.assertEqual(self.host.mutations, ['push', 'create'])
+
+    def realistic_trunk(self, **kwargs):
+        """As hosted: the pull request reports the CodeQL aggregate; a push to the base reports only the analyses."""
+        self.host.security = {'CodeQL': ('completed', 'success')}
+        self.host.trunk.update({name: ('completed', 'success') for name in ANALYSES})
+        return self.guided(**kwargs)
+
+    def resume_guided(self):
+        return self.invoke('resume', '--repo', str(self.guided_target))
+
+    def test_guided_explicit_trunk_security_closes_on_a_trunk_without_the_candidate_aggregate(self):
+        code, result, prompts = self.realistic_trunk(extra=TRUNK_FLAGS)
+        self.assertEqual((code, result.get('phase'), self.guided_launches), (0, 'CLOSED', 1), result)
+        self.assertEqual((prompts + self.summary).count('Type YES'), 2)
+        self.assertEqual(self.host.mutations, CLOSURE_MUTATIONS)
+        self.assertEqual(d.load(Path(result['receipt']))['trunk_checks'],
+                         dict.fromkeys(['ci-gate', *ANALYSES], 'pass'))
+        accepted = d.load(self.guided_directory / 'acceptance.json')
+        self.assertEqual((accepted['trunk_security_checks'], accepted['required_checks']),
+                         (sorted(ANALYSES), ['ci-gate']))
+        self.assertEqual(d.load(self.guided_directory / 'context.json')['security_checks'], ['CodeQL'])
+        for name in ANALYSES:
+            self.assertIn(name, d.load(self.guided_directory / 'grant.json')['mission'])
+
+    def test_guided_without_trunk_names_keeps_records_and_stays_fail_closed(self):
+        code, result, _ = self.realistic_trunk()
+        self.assertEqual((code, result['phase'], result['checks']['CodeQL']),
+                         (1, 'AWAITING_TRUNK_CHECKS', 'pending'), result)
+        self.assertFalse((self.guided_directory / 'closure-receipt.json').exists())
+        for name in ('context.json', 'acceptance.json'):
+            self.assertNotIn('trunk_security_checks', d.load(self.guided_directory / name))
+
+    def test_trunk_security_rejects_missing_pending_skipped_failed_and_ambiguous_checks(self):
+        self.host.security = {'CodeQL': ('completed', 'success')}
+        code, result, _ = self.guided(extra=TRUNK_FLAGS)  # the trunk reports ci-gate and nothing else
+        self.assertEqual((code, result.get('phase')), (1, 'AWAITING_TRUNK_CHECKS'), result)
+        self.host.trunk.update({name: ('completed', 'success') for name in ANALYSES})
+        name = ANALYSES[0]
+        for state, expected in ((None, 'pending'), (('in_progress', None), 'pending'),
+                                (('completed', 'skipped'), 'fail'), (('completed', 'neutral'), 'fail'),
+                                (('completed', 'failure'), 'fail')):
+            with self.subTest(state=state):
+                self.host.trunk.pop(name, None)
+                if state:
+                    self.host.trunk[name] = state
+                code, result, _ = self.resume_guided()
+                if expected == 'pending':
+                    self.assertEqual((code, result['phase'], result['checks'][name]),
+                                     (1, 'AWAITING_TRUNK_CHECKS', 'pending'), result)
+                else:
+                    self.assertEqual(result['reasons'], ['TRUNK_CHECKS_FAILED'], result)
+                self.assertFalse((self.guided_directory / 'closure-receipt.json').exists())
+        self.host.trunk[name] = ('completed', 'success')
+        self.host.trunk_namesakes = [(name, 'completed', 'success')]
+        code, result, _ = self.resume_guided()
+        self.assertEqual(result['reasons'], ['TRUNK_CHECK_AMBIGUOUS'], result)
+        self.assertFalse((self.guided_directory / 'closure-receipt.json').exists())
+        self.host.trunk_namesakes = []
+        code, result, _ = self.resume_guided()
+        self.assertEqual((code, result['phase']), (0, 'CLOSED'), result)
+        self.assertEqual(self.host.mutations, CLOSURE_MUTATIONS)
+
+    def test_explicit_trunk_closure_decides_from_one_check_run_response(self):
+        # Two reads would let a pass that the second response already supersedes close the mission.
+        code, result, _ = self.realistic_trunk(extra=TRUNK_FLAGS)
+        self.assertEqual((code, result.get('phase'), self.host.merge_reads), (0, 'CLOSED', 1), result)
+
+    def test_explicit_trunk_closure_refuses_namesakes_of_required_ci_too(self):
+        self.host.trunk_namesakes = [('ci-gate', 'completed', 'success')]
+        _, result, _ = self.realistic_trunk(extra=TRUNK_FLAGS)
+        self.assertEqual(result['reasons'], ['TRUNK_CHECK_AMBIGUOUS'], result)
+        self.assertFalse((self.guided_directory / 'closure-receipt.json').exists())
+
+    def test_namesake_handling_without_trunk_names_is_unchanged(self):
+        self.host.trunk_namesakes = [('ci-gate', 'completed', 'success')]
+        self.host.security = {'CodeQL': ('completed', 'success')}
+        self.host.trunk['CodeQL'] = ('completed', 'success')
+        code, result, _ = self.guided()
+        self.assertEqual((code, result.get('phase')), (0, 'CLOSED'), result)
+
+    def test_trunk_names_do_not_weaken_candidate_security(self):
+        for state, expected in ((('completed', 'failure'), 'CI_FAILED'), (None, 'AWAITING_SECURITY_CHECKS')):
+            with self.subTest(expected=expected):
+                self.fresh()
+                self.host.security = {'CodeQL': state} if state else {}
+                self.host.security.update({name: ('completed', 'success') for name in ANALYSES})
+                _, result, prompts = self.guided(extra=TRUNK_FLAGS)
+                self.assertEqual(result.get('phase'), expected, result)
+                self.assertEqual(prompts.count('Type YES'), 1)
+                self.assertEqual(self.host.mutations, ['push', 'create'])
+
+    def test_trunk_names_cannot_be_changed_after_gate_one(self):
+        for name, mutate in (('removed', lambda row: row.pop('trunk_security_checks')),
+                             ('narrowed', lambda row: row.update(trunk_security_checks=[ANALYSES[0]])),
+                             ('emptied', lambda row: row.update(trunk_security_checks=[]))):
+            with self.subTest(name=name):
+                self.fresh()
+                self.host.security = {'CodeQL': ('completed', 'success')}
+                _, result, _ = self.guided(answer='YES\nNO\n', extra=TRUNK_FLAGS)
+                self.assertEqual(result['reasons'], ['APPROVAL_REQUIRED'], result)
+                where = ('--repo', str(self.guided_target))
+                path = self.guided_directory / 'context.json'
+                row = d.load(path)
+                mutate(row)
+                path.write_bytes(d.canonical(row) + b'\n')
+                _, result, _ = self.invoke('accept', *where, answer='YES\n', tty=True)
+                self.assertEqual(result['reasons'], ['MISSION_CONTEXT_MISMATCH'], result)
+                self.assertEqual(self.host.mutations, ['push', 'create'])
+
+    def test_trunk_names_cannot_be_changed_after_gate_two(self):
+        self.host.security = {'CodeQL': ('completed', 'success')}
+        _, result, _ = self.guided(extra=TRUNK_FLAGS)
+        self.assertEqual(result.get('phase'), 'AWAITING_TRUNK_CHECKS', result)
+        path = self.guided_directory / 'acceptance.json'
+        original = path.read_bytes()
+        for name, mutate, reseal, reason in (
+            ('edited', lambda row: row.update(trunk_security_checks=['ci-gate']), False, 'GRANT_ALTERED'),
+            ('resealed', lambda row: row.update(trunk_security_checks=['ci-gate']), True, 'GRANT_ALTERED'),
+            ('removed', lambda row: row.pop('trunk_security_checks'), True, 'GRANT_ALTERED'),
+            ('unsorted', lambda row: row['trunk_security_checks'].reverse(), True, 'TRUNK_SECURITY_INVALID'),
+        ):
+            with self.subTest(name=name):
+                row = d.load(path)
+                mutate(row)
+                if reseal:
+                    row['digest'] = d.digest({k: v for k, v in row.items() if k != 'digest'})
+                path.write_bytes(d.canonical(row) + b'\n')
+                _, result, _ = self.resume_guided()
+                self.assertEqual(result['reasons'], [reason], result)
+                self.assertFalse((self.guided_directory / 'closure-receipt.json').exists())
+                path.write_bytes(original)
+        self.assertEqual(self.host.mutations, CLOSURE_MUTATIONS)
+
+    def test_trunk_security_usage_is_refused_before_any_authority(self):
+        for name, extra in (('empty', ('--trunk-security-check', '')),
+                            ('missing value', ('--trunk-security-check',))):
+            with self.subTest(name=name):
+                code, _, _ = self.invoke_usage('resume', '--guided', '--start-sha', 'a' * 40, '--checkout',
+                                               str(Path(self.tmp.name) / 'unused'), '--branch', 'feature/test',
+                                               '--base', 'master', '--mission-text', 'Change a', '--allow', 'a.txt',
+                                               '--check', 'ci-gate', '--security-check', 'CodeQL',
+                                               '--verify-command', 'fixture-check', *extra)
+                self.assertEqual(code, 2)
+        code, _, err = self.invoke_usage('resume', '--guided', '--start-sha', 'a' * 40, '--checkout',
+                                         str(Path(self.tmp.name) / 'unused'), '--branch', 'feature/test',
+                                         '--base', 'master', '--mission-text', 'Change a', '--allow', 'a.txt',
+                                         '--check', 'ci-gate', '--no-security-checks',
+                                         '--verify-command', 'fixture-check', '--trunk-security-check', 'X')
+        self.assertEqual(code, 2)
+        self.assertIn('usage:', err)
+        self.assertFalse((Path(self.tmp.name) / 'unused').exists())
+        self.delivered()
+        code, _, err = self.invoke_usage('accept', '--repo', str(self.repo), '--trunk-security-check', 'X')
+        self.assertEqual(code, 2)
+        self.assertFalse((self.directory / 'acceptance.json').exists())
+
+    def invoke_usage(self, *argv):
+        from ai_sdlc import cli
+        tty, out, err = fx.io.StringIO('YES\nYES\n'), fx.io.StringIO(), fx.io.StringIO()
+        with patch('ai_sdlc.delivery_native.NativeRemote', return_value=self.host), patch('sys.stdin', tty), \
+                patch.object(tty, 'isatty', return_value=True), fx.redirect_stdout(out), fx.redirect_stderr(err):
+            code = cli.main(['mission', *argv])
+        return code, out.getvalue(), err.getvalue()
 
     def _add_context_to_repo(self):
         (self.repo / 'AGENTS.md').write_text('Repository instructions.\n', encoding='utf-8')
@@ -1576,6 +1745,30 @@ class ReconciliationTests(unittest.TestCase):
             host.security = {'CodeQL': ('completed', 'success')}
             self.assertEqual(run.resume(self.repo, self.directory)['phase'], 'AWAITING_TRUNK_CHECKS')
             host.trunk['CodeQL'] = ('completed', 'success')
+            self.assertEqual(run.resume(self.repo, self.directory)['phase'], 'CLOSED')
+        self.assertEqual(host.mutations, ['ready', 'merge'])
+
+    def test_imported_acceptance_binds_explicit_trunk_security(self):
+        self.native_sidecar()
+        run.reconcile_external(self.repo, self.directory, self.delivery, self.authorization, self.candidate)
+        host = LifecycleDouble(self.repo, self.request)
+        host.remote_head = self.candidate
+        host.pr = dict(number=7, url='https://github.com/o/r/pull/7', state='OPEN', isDraft=True,
+                       isCrossRepository=False, headRefName='feature/test', headRefOid=self.candidate,
+                       headRepository={'name': 'r'}, headRepositoryOwner={'login': 'o'}, baseRefName='master')
+        host.security = {'CodeQL': ('completed', 'success')}
+        tty = fx.io.StringIO('YES\n')
+        with patch.object(native, 'NativeRemote', return_value=host), patch('sys.stdin', tty), \
+                patch.object(tty, 'isatty', return_value=True), fx.redirect_stderr(fx.io.StringIO()):
+            with self.assertRaisesRegex(d.Rejected, 'IMPORTED_SECURITY_REQUIRED'):
+                run.accept(self.repo, self.directory, trunk_security_checks=ANALYSES)
+            with self.assertRaisesRegex(d.Rejected, 'TRUNK_SECURITY_INVALID'):
+                run.accept(self.repo, self.directory, security_checks=['CodeQL'], trunk_security_checks=[''])
+            accepted = run.accept(self.repo, self.directory, security_checks=['CodeQL'],
+                                  trunk_security_checks=ANALYSES[::-1] + ANALYSES[:1])
+            self.assertEqual((accepted['security_checks'], accepted['trunk_security_checks']), (['CodeQL'], ANALYSES))
+            self.assertEqual(run.resume(self.repo, self.directory)['phase'], 'AWAITING_TRUNK_CHECKS')
+            host.trunk.update({name: ('completed', 'success') for name in ANALYSES})
             self.assertEqual(run.resume(self.repo, self.directory)['phase'], 'CLOSED')
         self.assertEqual(host.mutations, ['ready', 'merge'])
 
