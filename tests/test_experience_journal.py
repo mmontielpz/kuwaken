@@ -1,6 +1,7 @@
 """EXP-01A: local append-only journal (paths, chain, truncation, limits, locking, no-write-on-rejection)."""
 
 import errno
+import json
 import os
 from pathlib import Path
 import socket
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import unittest
 from unittest import mock
 
@@ -550,21 +552,22 @@ class LockingAndFailures(JournalCase):
 
     def test_concurrent_writers_never_fork_the_chain(self):  # T-05
         script = textwrap.dedent('''
-            import sys
+            import collections, json, sys
             sys.path.insert(0, %r)
             sys.path.insert(0, %r)
             import experience_support as sup
             from ai_sdlc import experience_journal as jr
             from ai_sdlc.experience_events import ExperienceError
-            done, other = 0, 0
+            done, other, codes = 0, 0, collections.Counter()
             for _ in range(200):
                 try:
                     jr.append_event(%r, sup.sample('check.operator_run'), clock=sup.clock, run_id='run-race')
                     done += 1
                 except ExperienceError as error:
+                    codes[error.code] += 1
                     if error.code != 'lock_failed':  # a bounded lock wait may legitimately lose
                         other += 1
-            print(done, other)
+            print(json.dumps({'done': done, 'other': other, 'codes': codes}, sort_keys=True))
         ''' % (str(ROOT / 'tests'), str(ROOT), str(self.journal)))
         mock.patch.stopall()  # real subprocesses are needed here
         workers = [subprocess.Popen([sys.executable, '-B', '-c', script], stdout=subprocess.PIPE,
@@ -573,13 +576,18 @@ class LockingAndFailures(JournalCase):
         for worker in workers:
             out, err = worker.communicate(timeout=240)
             self.assertEqual(worker.returncode, 0, err.decode())
-            results.append(tuple(int(x) for x in out.split()))
+            results.append(json.loads(out))
         # Contract: serialized by the lock; a loser may be refused with lock_failed, but the chain never
-        # forks and every successful append is present exactly once.
-        self.assertEqual([other for _, other in results], [0, 0], results)
-        summary = jr.validate_journal(str(self.journal))
-        self.assertEqual(summary.count, sum(done for done, _ in results))
-        self.assertGreater(summary.count, 300)
+        # forks and every successful append is present exactly once. Integrity is checked first, so an
+        # unexpected refusal cannot hide the state of the chain; every failure reports the refusal codes.
+        report = 'writers: %s' % json.dumps(results, sort_keys=True)
+        try:
+            summary = jr.validate_journal(str(self.journal))
+        except ExperienceError as error:
+            self.fail('journal invalid after the race (%s, line %s); %s' % (error.code, error.line, report))
+        self.assertEqual(summary.count, sum(row['done'] for row in results), report)
+        self.assertEqual([row['other'] for row in results], [0, 0], report)
+        self.assertGreater(summary.count, 300, report)
 
     def test_short_write_is_undone_and_reported(self):
         self.fill(2)
@@ -607,6 +615,103 @@ class LockingAndFailures(JournalCase):
     def test_no_network_or_process_activity_happened(self):
         self.fill(2)
         jr.validate_journal(str(self.journal))  # the setUp guards raise AssertionError on any use
+
+
+class AncestorMarker(JournalCase):
+    """A `.git` entry appearing in an ancestor of the journal makes appends refuse with `journal_in_repo`.
+    This reproduces a failure class only; it does not establish the cause of any earlier race failure.
+    The marker is only ever created inside this test's own temporary directory."""
+
+    def setUp(self):
+        super().setUp()
+        # These tests need a temporary root that starts out clean. Fail, not skip, and say why.
+        found = [str(path / '.git') for path in (self.base, *self.base.parents) if os.path.lexists(path / '.git')]
+        self.assertEqual(found, [], 'environment: an ancestor of the temporary directory already holds .git')
+        outer = self.base / 'outer'
+        (outer / 'inner').mkdir(parents=True)
+        self.journal = outer / 'inner' / 'journal.jsonl'
+        self.marker = outer / '.git'
+
+    def test_marker_refuses_appends_without_writing_and_removal_restores_them(self):
+        self.fill(2)
+        self.marker.mkdir()
+        before = self.journal.read_bytes()
+        self.assertEqual(code_of(self.append), 'journal_in_repo')
+        self.assertEqual(before, self.journal.read_bytes())
+        self.assertEqual(jr.validate_journal(str(self.journal)).count, 2)
+        self.marker.rmdir()
+        self.assertEqual(self.append()['seq'], 3)
+        self.assertEqual(jr.validate_journal(str(self.journal)).count, 3)
+
+    def test_marker_during_two_writers_leaves_an_intact_chain(self):
+        # Each writer runs one batch per line read from stdin. The parent changes the marker only while
+        # both writers are idle, so every attempt of the middle batch overlaps it, without timing luck.
+        # Only that marker overlap is guaranteed: whether two appends are in flight at the same instant
+        # is up to the scheduler, so this is not a contention test (T-05 above is the race test).
+        script = textwrap.dedent('''
+            import collections, json, sys
+            sys.path.insert(0, %r)
+            sys.path.insert(0, %r)
+            import experience_support as sup
+            from ai_sdlc import experience_journal as jr
+            from ai_sdlc.experience_events import ExperienceError
+            for _ in sys.stdin:
+                done, codes = 0, collections.Counter()
+                for _ in range(%d):
+                    try:
+                        jr.append_event(%r, sup.sample('check.operator_run'), clock=sup.clock, run_id='run-race')
+                        done += 1
+                    except ExperienceError as error:
+                        codes[error.code] += 1
+                print(json.dumps({'done': done, 'codes': codes}, sort_keys=True), flush=True)
+        ''')
+        attempts = 50
+        script %= (str(ROOT / 'tests'), str(ROOT), attempts, str(self.journal))
+        mock.patch.stopall()  # real subprocesses are needed here
+        workers = []
+
+        def stop():
+            for worker in workers:
+                worker.kill()
+                worker.wait()
+                worker.stdin.close()
+                worker.stdout.close()
+
+        self.addCleanup(stop)  # registered first, so a failed second start cannot leak the first writer
+        for _ in range(2):
+            workers.append(subprocess.Popen([sys.executable, '-B', '-c', script], stdin=subprocess.PIPE,
+                                            stdout=subprocess.PIPE, text=True))
+        watchdog = threading.Timer(240, lambda: [worker.kill() for worker in workers])
+        watchdog.start()
+        self.addCleanup(watchdog.cancel)
+
+        def batch():
+            for worker in workers:  # release both before reading either, so they append concurrently
+                worker.stdin.write('go\n')
+                worker.stdin.flush()
+            return [json.loads(worker.stdout.readline()) for worker in workers]
+
+        phases = [batch()]
+        self.marker.mkdir()
+        before = self.journal.read_bytes()
+        phases.append(batch())
+        during = self.journal.read_bytes()
+        count_during = jr.validate_journal(str(self.journal)).count
+        self.marker.rmdir()
+        phases.append(batch())
+        report = 'batches: %s' % json.dumps(phases, sort_keys=True)
+        summary = jr.validate_journal(str(self.journal))
+        self.assertEqual(summary.count, sum(row['done'] for phase in phases for row in phase), report)
+        self.assertEqual(before, during, report)
+        self.assertEqual(count_during, sum(row['done'] for row in phases[0]), report)
+        # Stricter than "journal_in_repo or lock_failed": the marker is refused before any lock is tried.
+        self.assertEqual(phases[1], [{'done': 0, 'codes': {'journal_in_repo': attempts}}] * 2, report)
+        for phase in (phases[0], phases[2]):  # negative control: without the marker only lock loss is allowed
+            # One writer may lose every lock wait; the two together must still have appended.
+            self.assertGreater(sum(row['done'] for row in phase), 0, report)
+            for row in phase:
+                self.assertLessEqual(set(row['codes']), {'lock_failed'}, report)
+                self.assertEqual(row['done'] + sum(row['codes'].values()), attempts, report)
 
 
 class SpecialFileValidation(unittest.TestCase):
