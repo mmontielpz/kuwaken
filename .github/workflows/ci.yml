@@ -60,98 +60,53 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: '3.14'
-      - name: Ensure wheel build prerequisites
-        run: python -m pip install --quiet setuptools
-      - name: Diagnose and harden dedicated Python 3.14 installation permissions
+      - name: Install and verify trusted Python 3.14.10
         shell: bash
         run: |
-          python -B - <<'PY'
-          import hashlib, os, re, stat, sys, tempfile
+          set -euo pipefail
+          umask 022
+          dest="$HOME/.local/kuwaken-python-3.14.10"
+          tgz="$RUNNER_TEMP/python-3.14.10-linux-24.04-x64.tar.gz"
+          url="https://github.com/actions/python-versions/releases/download/3.14.10-40336797752/python-3.14.10-linux-24.04-x64.tar.gz"
+          archive_sha="d67d217db8480fd474bac19db80f6b956362432cca30ed6ac6fbe5a2bba6b4cd"
+          rm -rf "$dest"
+          curl -fsSL "$url" -o "$tgz"
+          printf '%s  %s\n' "$archive_sha" "$tgz" | sha256sum --check --strict
+          mkdir -p -m 0755 "$HOME/.local" "$dest"
+          tar --no-same-permissions --no-same-owner -xzf "$tgz" -C "$dest"
+          rm -f "$tgz" "$dest/setup.sh"
+          ln -sf python3.14 "$dest/bin/python"
+          chmod 0755 "$dest/bin/python3.14"
+          echo "$dest/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$dest/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          LD_LIBRARY_PATH="$dest/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$dest/bin/python" -B - "$dest" <<'PY'
+          import os, subprocess, sys, tempfile
           from pathlib import Path
-          from ai_sdlc import delivery as d, mission_run as mr
+          from ai_sdlc import mission_run as mr
 
-          euid = os.geteuid()
-          egid = os.getegid()
+          dest = Path(os.path.realpath(sys.argv[1]))
+          if sys.version_info[:3] != (3, 14, 10):
+              raise SystemExit(f'FAIL: unexpected Python version {sys.version_info[:3]}')
           found = Path(os.path.abspath(sys.executable))
           canonical = Path(os.path.realpath(str(found)))
-          raw_loc = os.environ.get('pythonLocation', '')
-          if not raw_loc or not os.path.isabs(raw_loc):
-              raise SystemExit('FAIL: missing or non-absolute pythonLocation')
-          loc = Path(os.path.realpath(raw_loc))
-          if os.path.islink(raw_loc) or not re.fullmatch(r'/opt/hostedtoolcache/Python/3\.14\.[0-9]+/x64', str(loc)):
-              raise SystemExit(f'FAIL: unexpected pythonLocation={loc}')
-          if sys.version_info[:2] != (3, 14):
-              raise SystemExit(f'FAIL: unexpected Python version {sys.version_info[:3]}')
-          if loc not in found.parents or loc not in canonical.parents:
-              raise SystemExit(f'FAIL: interpreter outside pythonLocation: found={found} canonical={canonical}')
-
-          def file_identity(path):
-              fd = os.open(str(path), os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
-              with os.fdopen(fd, 'rb') as stream:
-                  st = os.fstat(stream.fileno())
-                  return (st.st_dev, st.st_ino), hashlib.sha256(stream.read()).hexdigest()
-
-          def report(stage):
-              print(f'=== {stage} ===')
-              print(f'euid={euid} egid={egid} version={sys.version_info[:3]} found={found} canonical={canonical} loc={loc}')
-              for p in [found, canonical, *canonical.parents]:
-                  st = os.lstat(str(p))
-                  print(f'  mode={oct(st.st_mode & 0o7777)} uid={st.st_uid} gid={st.st_gid} trusted={mr._is_trusted_executable_mode(st)} path={p}')
-
-          before_id, before_sha = file_identity(canonical)
-          report('BEFORE')
-
-          # Confirm actual KUWAKEN trust-policy behavior before remediation.
-          repo = Path(os.getcwd())
-          dummy_mission = Path(tempfile.gettempdir()) / 'kuwaken-ci-check'
-          before_reject = None
-          try:
-              mr._resolve_trusted_executable(sys.executable, repo, dummy_mission, '')
-          except d.Rejected as err:
-              before_reject = str(err)
-          print(f'before_kuwaken_rejection={before_reject}')
-
-          if before_reject is not None:
-              # Confirm cause is group/world write bits on interpreter or its parent inside loc.
-              bad_targets = [p for p in (canonical, canonical.parent, found.parent)
-                             if not mr._is_trusted_executable_mode(os.lstat(str(p)))]
-              if not bad_targets or not all((os.lstat(str(p)).st_mode & 0o022) != 0 for p in bad_targets):
-                  raise SystemExit(f'FAIL: observed cause differs from group/world write bits: {bad_targets}')
-              # Clear group/world write bits ONLY on euid-owned non-symlink entries inside validated loc.
-              changed = 0
-              for root, _dirs, files in os.walk(str(loc), followlinks=False):
-                  for entry in [root, *(os.path.join(root, n) for n in files)]:
-                      st = os.lstat(entry)
-                      if stat.S_ISLNK(st.st_mode):
-                          continue
-                      if (st.st_mode & 0o022) != 0:
-                          if st.st_uid != euid:
-                              raise SystemExit(f'FAIL: cannot safely chmod foreign-owned path inside loc: {entry}')
-                          os.chmod(entry, (st.st_mode & 0o7777) & ~0o022)
-                          changed += 1
-              print(f'remediated_entries_inside_loc={changed}')
-
-          report('AFTER')
-
-          # Revalidate interpreter identity, version, KUWAKEN resolver, and every ancestor.
-          after_canonical = Path(os.path.realpath(str(found)))
-          if after_canonical != canonical:
-              raise SystemExit(f'FAIL: canonical path changed: {canonical} -> {after_canonical}')
-          after_id, after_sha = file_identity(canonical)
-          if (after_id, after_sha) != (before_id, before_sha):
-              raise SystemExit('FAIL: interpreter identity changed during remediation')
-          if sys.version_info[:2] != (3, 14):
-              raise SystemExit(f'FAIL: unexpected Python version {sys.version_info[:3]}')
-          mr._resolve_trusted_executable(sys.executable, repo, dummy_mission, '')
-          unsafe_ancestors = [str(p) for p in [canonical, *canonical.parents]
-                              if not mr._is_trusted_executable_mode(os.lstat(str(p)))]
-          if unsafe_ancestors:
-              raise SystemExit(f'FAIL: unsafe ancestor remains outside dedicated pythonLocation: {unsafe_ancestors}')
-          print('revalidation=PASS')
+          if dest not in found.parents or dest not in canonical.parents or str(canonical).startswith('/opt/'):
+              raise SystemExit(f'FAIL: unexpected interpreter location: found={found} canonical={canonical}')
+          spec = mr._resolve_trusted_executable(
+              str(found), Path(os.getcwd()), Path(tempfile.gettempdir()) / 'kuwaken-ci-check', '')
+          expected_bin_sha = 'ee456eb76dd1a7a1b86a41a8002901f24a7b7ae9ca89ea8ceae77dc5a9f94cba'
+          if spec['sha256'] != expected_bin_sha:
+              raise SystemExit(f'FAIL: unexpected python3.14 sha256={spec["sha256"]}')
+          unsafe = [str(p) for p in [canonical, *canonical.parents]
+                    if not mr._is_trusted_executable_mode(os.lstat(str(p)))]
+          if unsafe:
+              raise SystemExit(f'FAIL: unsafe ancestor remains: {unsafe}')
+          subprocess.run(
+              [str(canonical), '-I', '-B', '-c', 'import sys; assert sys.version_info[:3] == (3, 14, 10)'],
+              env={'PATH': f'{dest}/bin:/usr/bin:/bin'}, stdin=subprocess.DEVNULL, check=True)
+          print(f'trusted_python={canonical} version={sys.version_info[:3]} sha256={spec["sha256"][:16]} ancestors=TRUSTED')
           PY
+      - name: Ensure wheel build prerequisites
+        run: python -m pip install --quiet setuptools
       - name: Deterministic suite and explicit skip policy
         run: python -B tests/run.py --ci --jobs 4
       - name: Codex declaration validator (runtime NOT_RUN)
