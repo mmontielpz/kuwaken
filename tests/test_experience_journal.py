@@ -624,6 +624,9 @@ class AncestorMarker(JournalCase):
 
     def setUp(self):
         super().setUp()
+        # These tests need a temporary root that starts out clean. Fail, not skip, and say why.
+        found = [str(path / '.git') for path in (self.base, *self.base.parents) if os.path.lexists(path / '.git')]
+        self.assertEqual(found, [], 'environment: an ancestor of the temporary directory already holds .git')
         outer = self.base / 'outer'
         (outer / 'inner').mkdir(parents=True)
         self.journal = outer / 'inner' / 'journal.jsonl'
@@ -643,6 +646,8 @@ class AncestorMarker(JournalCase):
     def test_marker_during_two_writers_leaves_an_intact_chain(self):
         # Each writer runs one batch per line read from stdin. The parent changes the marker only while
         # both writers are idle, so every attempt of the middle batch overlaps it, without timing luck.
+        # Only that marker overlap is guaranteed: whether two appends are in flight at the same instant
+        # is up to the scheduler, so this is not a contention test (T-05 above is the race test).
         script = textwrap.dedent('''
             import collections, json, sys
             sys.path.insert(0, %r)
@@ -663,8 +668,7 @@ class AncestorMarker(JournalCase):
         attempts = 50
         script %= (str(ROOT / 'tests'), str(ROOT), attempts, str(self.journal))
         mock.patch.stopall()  # real subprocesses are needed here
-        workers = [subprocess.Popen([sys.executable, '-B', '-c', script], stdin=subprocess.PIPE,
-                                    stdout=subprocess.PIPE, text=True) for _ in range(2)]
+        workers = []
 
         def stop():
             for worker in workers:
@@ -673,7 +677,10 @@ class AncestorMarker(JournalCase):
                 worker.stdin.close()
                 worker.stdout.close()
 
-        self.addCleanup(stop)
+        self.addCleanup(stop)  # registered first, so a failed second start cannot leak the first writer
+        for _ in range(2):
+            workers.append(subprocess.Popen([sys.executable, '-B', '-c', script], stdin=subprocess.PIPE,
+                                            stdout=subprocess.PIPE, text=True))
         watchdog = threading.Timer(240, lambda: [worker.kill() for worker in workers])
         watchdog.start()
         self.addCleanup(watchdog.cancel)
@@ -697,6 +704,7 @@ class AncestorMarker(JournalCase):
         self.assertEqual(summary.count, sum(row['done'] for phase in phases for row in phase), report)
         self.assertEqual(before, during, report)
         self.assertEqual(count_during, sum(row['done'] for row in phases[0]), report)
+        # Stricter than "journal_in_repo or lock_failed": the marker is refused before any lock is tried.
         self.assertEqual(phases[1], [{'done': 0, 'codes': {'journal_in_repo': attempts}}] * 2, report)
         for row in phases[0] + phases[2]:  # negative control: without the marker only lock loss is allowed
             self.assertLessEqual(set(row['codes']), {'lock_failed'}, report)
