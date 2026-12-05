@@ -64,14 +64,42 @@ export function agents() {
 /** Fragment under which the compatibility page shows an agent. */
 export const anchor = (name) => name.toLowerCase().replaceAll(' ', '-');
 
+const extractJobBlock = (workflow, jobName) => {
+  const lines = workflow.split('\n');
+  const blocks = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (/^  [a-z0-9_-]+:$/.test(lines[i]) && lines[i + 1] === `    name: ${jobName}`) {
+      let end = i + 2;
+      while (end < lines.length && !/^  [a-z0-9_-]+:$/.test(lines[end]) && !/^[a-z0-9_-]+:/.test(lines[end])) {
+        end++;
+      }
+      blocks.push(lines.slice(i + 2, end).join('\n'));
+    }
+  }
+  if (blocks.length !== 1) fail(`CI job: ${jobName}`);
+  return blocks[0];
+};
+
+const extractJobPythonMinor = (block, jobName) => {
+  const versions = new Set();
+  for (const m of block.matchAll(/python-version:\s*'(\d+\.\d+)(?:\.\d+)?'/g)) versions.add(m[1]);
+  for (const m of block.matchAll(/kuwaken-python-(\d+\.\d+)\.\d+/g)) versions.add(m[1]);
+  for (const m of block.matchAll(/python-(\d+\.\d+)\.\d+-linux-/g)) versions.add(m[1]);
+  for (const m of block.matchAll(/sys\.version_info\[:3\]\s*(?:!=|==)\s*\((\d+),\s*(\d+),\s*\d+\)/g)) {
+    versions.add(`${m[1]}.${m[2]}`);
+  }
+  if (versions.size !== 1) fail(`CI Python version for ${jobName}`);
+  return [...versions][0];
+};
+
 /** Python versions declared by the CI workflow, checked against the jobs that run them. */
-export const ciPython = () => {
-  const workflow = read('.github/workflows/ci.yml');
+export const ciPython = (workflow = read('.github/workflows/ci.yml')) => {
   const recorded = workflow.match(/^# {3}primary: "([\d.]+)"\n# {3}compatibility: "([\d.]+)"/m);
-  const primaryJob = workflow.match(/name: deterministic \(3\.14\)[\s\S]*?python-version: '([\d.]+)'/);
-  const compatibilityJob = workflow.match(/name: deterministic \(3\.9\)[\s\S]*?python-version: '([\d.]+)'/);
-  if (!recorded || recorded[1] !== primaryJob?.[1] || recorded[2] !== compatibilityJob?.[1]) fail('CI Python matrix');
-  return { primary: recorded[1], compatibility: recorded[2] };
+  if (!recorded) fail('CI Python matrix');
+  const primary = extractJobPythonMinor(extractJobBlock(workflow, 'deterministic (3.14)'), 'deterministic (3.14)');
+  const compatibility = extractJobPythonMinor(extractJobBlock(workflow, 'deterministic (3.9)'), 'deterministic (3.9)');
+  if (recorded[1] !== primary || recorded[2] !== compatibility) fail('CI Python matrix');
+  return { primary, compatibility };
 };
 
 export const websiteVersion = () => JSON.parse(readFileSync('package.json', 'utf8')).version;
