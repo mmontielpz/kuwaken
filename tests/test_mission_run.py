@@ -32,7 +32,7 @@ class LifecycleDouble(fx.HostedDouble):
         super().__init__(repo, request)
         self.draft, self.merged, self.base_tip = True, None, request['base_sha']
         self.trunk = {'ci-gate': ('completed', 'success')}
-        self.security, self.trunk_namesakes = None, []
+        self.security, self.trunk_namesakes, self.merge_reads = None, [], 0
         self.tree = self.parents = None
         self.open_rows, self.fail, self.crash, self.deny = [], None, None, None
         self.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
@@ -86,6 +86,7 @@ class LifecycleDouble(fx.HostedDouble):
                 checks = self.security
             rows = [{'name': n, 'status': s, 'conclusion': c} for n, (s, c) in checks.items()]
             if path.startswith('commits/' + MERGE + '/'):
+                self.merge_reads += 1
                 rows += [{'name': n, 'status': s, 'conclusion': c} for n, s, c in self.trunk_namesakes]
             return {'total_count': len(rows), 'check_runs': rows}
         return super().gh_json(*args)
@@ -959,12 +960,30 @@ class LifecycleTests(unittest.TestCase):
         self.host.trunk[name] = ('completed', 'success')
         self.host.trunk_namesakes = [(name, 'completed', 'success')]
         code, result, _ = self.resume_guided()
-        self.assertEqual(result['reasons'], ['TRUNK_SECURITY_AMBIGUOUS'], result)
+        self.assertEqual(result['reasons'], ['TRUNK_CHECK_AMBIGUOUS'], result)
         self.assertFalse((self.guided_directory / 'closure-receipt.json').exists())
         self.host.trunk_namesakes = []
         code, result, _ = self.resume_guided()
         self.assertEqual((code, result['phase']), (0, 'CLOSED'), result)
         self.assertEqual(self.host.mutations, CLOSURE_MUTATIONS)
+
+    def test_explicit_trunk_closure_decides_from_one_check_run_response(self):
+        # Two reads would let a pass that the second response already supersedes close the mission.
+        code, result, _ = self.realistic_trunk(extra=TRUNK_FLAGS)
+        self.assertEqual((code, result.get('phase'), self.host.merge_reads), (0, 'CLOSED', 1), result)
+
+    def test_explicit_trunk_closure_refuses_namesakes_of_required_ci_too(self):
+        self.host.trunk_namesakes = [('ci-gate', 'completed', 'success')]
+        _, result, _ = self.realistic_trunk(extra=TRUNK_FLAGS)
+        self.assertEqual(result['reasons'], ['TRUNK_CHECK_AMBIGUOUS'], result)
+        self.assertFalse((self.guided_directory / 'closure-receipt.json').exists())
+
+    def test_namesake_handling_without_trunk_names_is_unchanged(self):
+        self.host.trunk_namesakes = [('ci-gate', 'completed', 'success')]
+        self.host.security = {'CodeQL': ('completed', 'success')}
+        self.host.trunk['CodeQL'] = ('completed', 'success')
+        code, result, _ = self.guided()
+        self.assertEqual((code, result.get('phase')), (0, 'CLOSED'), result)
 
     def test_trunk_names_do_not_weaken_candidate_security(self):
         for state, expected in ((('completed', 'failure'), 'CI_FAILED'), (None, 'AWAITING_SECURITY_CHECKS')):

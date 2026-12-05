@@ -389,9 +389,10 @@ Use the names this repository actually reports; KUWAKEN infers and maps none.
 - Guided missions bind trunk names at Gate 1 and record them in the Gate 2
   acceptance; no further option or prompt is needed. Imported deliveries take them
   on `mission accept`. Changing or removing bound names is refused.
-- A missing or unfinished trunk check keeps closure pending; skipped, neutral or
-  failed blocks it. Two runs with one trunk name are refused as
-  `TRUNK_SECURITY_AMBIGUOUS`.
+- When trunk names are given, every check required on the merge commit, CI
+  included, is decided from one check-run response. Missing or unfinished keeps
+  closure pending; skipped, neutral or failed blocks it. Two runs with one
+  required name are refused as `TRUNK_CHECK_AMBIGUOUS`.
 - Trunk names require at least one candidate security check.
 - Without trunk names, records and behaviour are unchanged. A KUWAKEN version
   that predates the option refuses records that carry it.
