@@ -60,9 +60,51 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: '3.14'
+      - name: Install and verify trusted Python 3.14.10
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 022
+          dest="$HOME/.local/kuwaken-python-3.14.10"
+          tgz="$RUNNER_TEMP/python-3.14.10-linux-24.04-x64.tar.gz"
+          url="https://github.com/actions/python-versions/releases/download/3.14.10-40336797752/python-3.14.10-linux-24.04-x64.tar.gz"
+          archive_sha="d67d217db8480fd474bac19db80f6b956362432cca30ed6ac6fbe5a2bba6b4cd"
+          rm -rf "$dest"
+          curl -fsSL "$url" -o "$tgz"
+          printf '%s  %s\n' "$archive_sha" "$tgz" | sha256sum --check --strict
+          mkdir -p -m 0755 "$HOME/.local" "$dest"
+          tar --no-same-permissions --no-same-owner -xzf "$tgz" -C "$dest"
+          rm -f "$tgz" "$dest/setup.sh"
+          ln -sf python3.14 "$dest/bin/python"
+          chmod 0755 "$dest/bin/python3.14"
+          echo "$dest/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$dest/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          LD_LIBRARY_PATH="$dest/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$dest/bin/python" -B - "$dest" <<'PY'
+          import os, subprocess, sys, tempfile
+          from pathlib import Path
+          from ai_sdlc import mission_run as mr
+
+          dest = Path(os.path.realpath(sys.argv[1]))
+          if sys.version_info[:3] != (3, 14, 10):
+              raise SystemExit(f'FAIL: unexpected Python version {sys.version_info[:3]}')
+          found = Path(os.path.abspath(sys.executable))
+          canonical = Path(os.path.realpath(str(found)))
+          if dest not in found.parents or dest not in canonical.parents or str(canonical).startswith('/opt/'):
+              raise SystemExit(f'FAIL: unexpected interpreter location: found={found} canonical={canonical}')
+          spec = mr._resolve_trusted_executable(
+              str(found), Path(os.getcwd()), Path(tempfile.gettempdir()) / 'kuwaken-ci-check', '')
+          expected_bin_sha = 'ee456eb76dd1a7a1b86a41a8002901f24a7b7ae9ca89ea8ceae77dc5a9f94cba'
+          if spec['sha256'] != expected_bin_sha:
+              raise SystemExit(f'FAIL: unexpected python3.14 sha256={spec["sha256"]}')
+          unsafe = [str(p) for p in [canonical, *canonical.parents]
+                    if not mr._is_trusted_executable_mode(os.lstat(str(p)))]
+          if unsafe:
+              raise SystemExit(f'FAIL: unsafe ancestor remains: {unsafe}')
+          subprocess.run(
+              [str(canonical), '-I', '-B', '-c', 'import sys; assert sys.version_info[:3] == (3, 14, 10)'],
+              env={'PATH': f'{dest}/bin:/usr/bin:/bin'}, stdin=subprocess.DEVNULL, check=True)
+          print(f'trusted_python={canonical} version={sys.version_info[:3]} sha256={spec["sha256"][:16]} ancestors=TRUSTED')
+          PY
       - name: Ensure wheel build prerequisites
         run: python -m pip install --quiet setuptools
       - name: Deterministic suite and explicit skip policy

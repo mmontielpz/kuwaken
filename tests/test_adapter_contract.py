@@ -1241,6 +1241,97 @@ class ProviderProfileAndLauncherTests(unittest.TestCase):
         self.assertIn('shell(kuwaken:*)', launch_argv)
         self.assertIn('version=', err)
 
+    def test_verify_runner_profile_binding_and_fail_closed_controls(self):
+        captured, mdir = self._capture_grant()
+        worker_dir = mdir / 'worker'
+        worker_dir.mkdir(mode=0o700)
+        runner = mdir / 'verify-runner'
+        runner.write_text('#!/usr/bin/env python3\n', encoding='utf-8')
+        runner.chmod(0o500)
+
+        # Positive: exact shell(<abs-path>) emitted without wildcard or unrestricted python, with POLICY_ONLY caveats
+        prof, err = adapters.derive_profile(
+            'copilot', self.repo, mode='implement', grant=captured,
+            evidence_dir=worker_dir, mission_dir=mdir, no_auto_update=True,
+            guided_evidence_write=True, verify_runner=runner)
+        self.assertIsNone(err)
+        self.assertIn('shell(%s)' % runner, prof['args'])
+        self.assertNotIn('shell(%s:*)' % runner, prof['args'])
+        self.assertFalse(any('python' in a for a in prof['args']))
+        self.assertIn('shell(git push:*)', prof['args'])
+        self.assertTrue(any('not an immutability' in note and 'POLICY_ONLY' in note for note in prof['limitations']))
+        self.assertTrue(any('do not provide OS sandbox containment' in note and 'LD_PRELOAD' in note
+                            for note in prof['limitations']))
+
+        # Codex rejects verify_runner
+        _, err = adapters.derive_profile('codex', self.repo, mode='implement', grant=captured,
+                                         mission_dir=mdir, verify_runner=runner)
+        self.assertIn('only for Copilot', err)
+
+        # Observe mode and missing mission_dir rejected
+        _, err = adapters.derive_profile('copilot', self.repo, mode='observe', mission_dir=mdir, verify_runner=runner)
+        self.assertIn('implement mode', err)
+        _, err = adapters.derive_profile('copilot', self.repo, mode='implement', grant=captured, verify_runner=runner)
+        self.assertIn('mission directory', err)
+
+        # Wrong name or outside mission_dir rejected
+        other = mdir / 'other-runner'
+        other.write_text('#!/usr/bin/env python3\n', encoding='utf-8')
+        other.chmod(0o500)
+        _, err = adapters.derive_profile('copilot', self.repo, mode='implement', grant=captured,
+                                         mission_dir=mdir, verify_runner=other)
+        self.assertIn('verify-runner directly inside mission directory', err)
+
+        outside_dir = self.base / 'outside-mission'
+        outside_dir.mkdir(mode=0o700)
+        outside_runner = outside_dir / 'verify-runner'
+        outside_runner.write_text('#!/usr/bin/env python3\n', encoding='utf-8')
+        outside_runner.chmod(0o500)
+        _, err = adapters.derive_profile('copilot', self.repo, mode='implement', grant=captured,
+                                         mission_dir=mdir, verify_runner=outside_runner)
+        self.assertIn('directly inside mission directory', err)
+
+        # Writable, non-executable, group-accessible, hardlinked, symlinked, and permissive mission dir rejected
+        for mode in (0o700, 0o400, 0o550, 0o505):
+            runner.chmod(mode)
+            _, err = adapters.derive_profile('copilot', self.repo, mode='implement', grant=captured,
+                                             mission_dir=mdir, verify_runner=runner)
+            self.assertIn('non-writable executable', err, oct(mode))
+        runner.chmod(0o500)
+
+        hardlink = mdir / 'hardlink-runner'
+        os.link(runner, hardlink)
+        try:
+            _, err = adapters.derive_profile('copilot', self.repo, mode='implement', grant=captured,
+                                             mission_dir=mdir, verify_runner=runner)
+            self.assertIn('non-writable executable', err)
+        finally:
+            hardlink.unlink()
+
+        mdir.chmod(0o755)
+        try:
+            _, err = adapters.derive_profile('copilot', self.repo, mode='implement', grant=captured,
+                                             mission_dir=mdir, verify_runner=runner)
+            self.assertIn('group or other accessible', err)
+        finally:
+            mdir.chmod(0o700)
+
+        runner.unlink()
+        os.symlink(outside_runner, runner)
+        _, err = adapters.derive_profile('copilot', self.repo, mode='implement', grant=captured,
+                                         mission_dir=mdir, verify_runner=runner)
+        self.assertIsNotNone(err)
+
+        # Mission directory overlapping repository rejected
+        repo_mission = self.repo / 'nested-mission'
+        repo_mission.mkdir(mode=0o700)
+        repo_runner = repo_mission / 'verify-runner'
+        repo_runner.write_text('#!/usr/bin/env python3\n', encoding='utf-8')
+        repo_runner.chmod(0o500)
+        _, err = adapters.derive_profile('copilot', self.repo, mode='implement', grant=captured,
+                                         mission_dir=repo_mission, verify_runner=repo_runner)
+        self.assertIn('overlaps repository', err)
+
 
 if __name__ == '__main__':
     unittest.main()

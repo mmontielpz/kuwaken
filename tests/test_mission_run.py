@@ -933,8 +933,8 @@ class LifecycleTests(unittest.TestCase):
                 (worker_dir / 'result.json').write_text(json.dumps({
                     'schema': 'ai-sdlc-lite-result/1', 'task_id': 'guided-copilot', 'baseline_sha': base,
                     'baseline_dirty_paths': [], 'allowed_paths': ['a.txt'], 'modified_paths': ['a.txt'],
-                    'verification': [{'command': 'fixture-check', 'exit_code': 0, 'evidence': 'verification.log'}],
-                    'required_verification': ['fixture-check'], 'execution_state': 'complete',
+                    'verification': [{'command': 'git diff --check', 'exit_code': 0, 'evidence': 'verification.log'}],
+                    'required_verification': ['git diff --check'], 'execution_state': 'complete',
                     'claimed_status': 'PASS',
                 }), encoding='utf-8')
                 (worker_dir / 'copilot-usage.json').write_text(json.dumps({
@@ -965,13 +965,13 @@ class LifecycleTests(unittest.TestCase):
                                           kwargs['start_new_session'])
             return real_popen(argv, *args, **kwargs)
 
-        with patch.object(run.shutil, 'which', side_effect=lambda tool: '/fake/copilot' if tool == 'copilot' else which(tool)), \
+        with patch.object(run.shutil, 'which', side_effect=lambda tool, **kw: '/fake/copilot' if tool == 'copilot' else which(tool, **kw)), \
                 patch.object(run.subprocess, 'Popen', side_effect=dispatch_popen):
             code, result, prompts = self.here(
                 'resume', '--guided', '--provider', 'copilot', '--start-sha', base, '--checkout', str(target),
                 '--branch', 'feature/test', '--base', 'master', '--mission-text', 'Change a',
                 '--allow', 'a.txt', '--check', 'ci-gate', '--security-check', 'CodeQL',
-                '--verify-command', 'fixture-check', '--wait', '1', answer='YES\nYES\n', tty=True)
+                '--verify-command', 'git diff --check', '--wait', '1', answer='YES\nYES\n', tty=True)
         self.assertEqual((code, result['phase'], len(worker_launches)), (0, 'CLOSED', 1), result)
         self.assertEqual((prompts + self.summary).count('Type YES'), 2)
         self.assertEqual(self.host.mutations, CLOSURE_MUTATIONS)
@@ -1007,7 +1007,7 @@ class LifecycleTests(unittest.TestCase):
                 raise AssertionError('copilot should not launch')
             return real_popen(argv, *args, **kwargs)
 
-        with patch.object(run.shutil, 'which', side_effect=lambda tool: '/fake/copilot' if tool == 'copilot' else which(tool)), \
+        with patch.object(run.shutil, 'which', side_effect=lambda tool, **kw: '/fake/copilot' if tool == 'copilot' else which(tool, **kw)), \
                 patch.object(run.subprocess, 'Popen', side_effect=guard_popen):
             code, blocked, prompts = self.here(
                 'resume', '--guided', '--provider', 'copilot', '--start-sha', base, '--checkout', str(target),
@@ -1050,12 +1050,12 @@ class LifecycleTests(unittest.TestCase):
 
         with patch.object(run.subprocess, 'Popen', side_effect=bad_usage_popen):
             with self.assertRaisesRegex(d.Rejected, 'GUIDED_USAGE_ARTIFACT_INVALID'):
-                run._run_guided_worker(self.repo, self.directory, captured, '/fake/copilot', ['fixture-check'],
+                run._run_guided_worker(self.repo, self.directory, captured, '/fake/copilot', ['git diff --check'],
                                        provider='copilot')
         # Second worker into the same execution is refused without launching.
         with patch.object(run.subprocess, 'Popen', side_effect=guard_popen):
             with self.assertRaisesRegex(d.Rejected, 'GUIDED_WORKER_ALREADY_RAN'):
-                run._run_guided_worker(self.repo, self.directory, captured, '/fake/copilot', ['fixture-check'],
+                run._run_guided_worker(self.repo, self.directory, captured, '/fake/copilot', ['git diff --check'],
                                        provider='copilot')
             self.assertEqual(copilot_calls, [])
 
@@ -1073,6 +1073,334 @@ class LifecycleTests(unittest.TestCase):
         usage, status, denials = run._parse_copilot_observations(
             self.directory / 'worker' / 'copilot.jsonl', str(self.directory / 'worker' / 'absent-usage.json'), None)
         self.assertEqual((usage, status, denials), ('UNKNOWN', 'MISSING (metrics UNKNOWN)', 0))
+
+    def test_guided_copilot_verify_runner_execution_revalidation_and_tamper_controls(self):
+        self.git('restore', '--', 'a.txt')
+        self.git('branch', '-m', 'master')
+        self._add_context_to_repo()
+        base = self.git('rev-parse', 'HEAD').strip()
+
+        # 1. Unsafe verification commands fail closed before Gate 1 capture.
+        which = shutil.which
+        bad_target = Path(self.tmp.name) / 'guided-bad-cmd'
+        for bad_cmd in ('python3 -c "print(1)" && echo x', 'git diff --check; id', 'git diff | cat',
+                        'git diff > out.log', 'echo `id`', 'echo $(id)', 'bash -c "true"', 'sh -c "true"'):
+            with self.subTest(bad_cmd=bad_cmd):
+                with patch.object(run.shutil, 'which', side_effect=lambda t, **kw: '/fake/copilot' if t == 'copilot' else which(t, **kw)):
+                    code, res, _ = self.here(
+                        'resume', '--guided', '--provider', 'copilot', '--start-sha', base,
+                        '--checkout', str(bad_target), '--branch', 'feature/bad-cmd', '--base', 'master',
+                        '--mission-text', 'Bad cmd', '--allow', 'a.txt', '--check', 'ci-gate',
+                        '--no-security-checks', '--verify-command', bad_cmd, '--wait', '1',
+                        answer='YES\n', tty=True)
+                self.assertEqual((code, res['reasons']), (2, ['GUIDED_VERIFY_COMMAND_UNSAFE']), (bad_cmd, res))
+
+        # 2. Guided Copilot worker executes generated 0500 -I verify-runner with zero args and ignores hostile env.
+        target = Path(self.tmp.name) / 'guided-verify-ok'
+        self.host.repo = target
+        self.host.base_tip = base
+        self.host.security = {}
+        seen_argv = []
+        runner_outputs = []
+        real_popen = subprocess.Popen
+        check_cmd = '%s -B -c "import os; print(\'VERIFIED_PY_OK\', os.environ.get(\'EVIL_VAR\'), os.environ.get(\'PYTHONPATH\'))"' % sys.executable
+        evil_dir = Path(self.tmp.name) / 'evil-env'
+        evil_dir.mkdir(mode=0o700)
+        (evil_dir / 'sitecustomize.py').write_text('print("EVIL_PYTHONPATH_CANARY")\n', encoding='utf-8')
+        (evil_dir / 'git').write_text('#!/bin/sh\necho EVIL_PATH_GIT_CANARY\n', encoding='utf-8')
+        (evil_dir / 'git').chmod(0o755)
+        (evil_dir / 'python3').write_text('#!/bin/sh\necho EVIL_PATH_PY_CANARY\n', encoding='utf-8')
+        (evil_dir / 'python3').chmod(0o755)
+
+        class RunnerInvokingCopilot:
+            def __init__(self, argv, cwd, env, stdin, stdout, start_new_session):
+                seen_argv.extend(argv)
+                mdir = Path(env['KUWAKEN_MISSION_DIR'])
+                worker_dir = Path(env['KUWAKEN_EVIDENCE_DIR'])
+                runner = mdir / 'verify-runner'
+                (Path(cwd) / 'a.txt').write_text('verified edit\n', encoding='utf-8')
+                # Runner rejects extra arguments without executing commands.
+                arg_rej = subprocess.run([str(runner), 'extra-arg'], cwd=cwd, capture_output=True, text=True)
+                runner_outputs.append(('arg_rej', arg_rej.returncode, arg_rej.stdout, arg_rej.stderr))
+                # Hostile PATH, PYTHONPATH, GIT_EXTERNAL_DIFF, EVIL_VAR cannot broaden or hijack execution.
+                hostile_env = dict(os.environ)
+                hostile_env['PATH'] = str(evil_dir) + os.pathsep + hostile_env.get('PATH', '')
+                hostile_env['PYTHONPATH'] = str(evil_dir)
+                hostile_env['PYTHONSTARTUP'] = str(evil_dir / 'sitecustomize.py')
+                hostile_env['GIT_EXTERNAL_DIFF'] = str(evil_dir / 'git')
+                hostile_env['EVIL_VAR'] = 'SHOULD_NOT_LEAK'
+                ok = subprocess.run([str(runner)], cwd=cwd, env=hostile_env, capture_output=True, text=True)
+                runner_outputs.append(('ok', ok.returncode, ok.stdout, ok.stderr))
+                (worker_dir / 'verification.log').write_text(ok.stdout, encoding='utf-8')
+                (worker_dir / 'result.json').write_text(json.dumps({
+                    'schema': 'ai-sdlc-lite-result/1', 'task_id': 'guided-verify-ok', 'baseline_sha': base,
+                    'baseline_dirty_paths': [], 'allowed_paths': ['a.txt'], 'modified_paths': ['a.txt'],
+                    'verification': [
+                        {'command': check_cmd, 'exit_code': ok.returncode, 'evidence': 'verification.log'},
+                        {'command': 'git diff --check', 'exit_code': ok.returncode, 'evidence': 'verification.log'},
+                    ],
+                    'required_verification': [check_cmd, 'git diff --check'],
+                    'execution_state': 'complete', 'claimed_status': 'PASS',
+                }), encoding='utf-8')
+                (worker_dir / 'copilot-usage.json').write_text(json.dumps({'totalUserRequests': 1}), encoding='utf-8')
+                stdout.write(b'\n')
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def wait(self, timeout=None):
+                return 0
+
+        def dispatch_popen(argv, *args, **kwargs):
+            if argv and argv[0] == '/fake/copilot':
+                return RunnerInvokingCopilot(argv, kwargs['cwd'], kwargs['env'], kwargs['stdin'], kwargs['stdout'],
+                                             kwargs['start_new_session'])
+            return real_popen(argv, *args, **kwargs)
+
+        with patch.object(run.shutil, 'which', side_effect=lambda t, **kw: '/fake/copilot' if t == 'copilot' else which(t, **kw)), \
+                patch.object(run.subprocess, 'Popen', side_effect=dispatch_popen):
+            code, result, _ = self.here(
+                'resume', '--guided', '--provider', 'copilot', '--start-sha', base, '--checkout', str(target),
+                '--branch', 'feature/test', '--base', 'master', '--mission-text', 'Verify via runner',
+                '--allow', 'a.txt', '--check', 'ci-gate', '--no-security-checks',
+                '--verify-command', check_cmd, '--verify-command', 'git diff --check', '--wait', '1',
+                answer='YES\nNO\n', tty=True)
+        # Gate 2 refused with NO -> BLOCKED (APPROVAL_REQUIRED) after verified draft PR creation.
+        self.assertEqual((code, result['reasons']), (2, ['APPROVAL_REQUIRED']), result)
+        mdir = run.default_directory(target, 'feature/test')
+        runner = mdir / 'verify-runner'
+        first_line = runner.read_text(encoding='utf-8').splitlines()[0]
+        self.assertTrue(first_line.startswith('#!') and first_line.endswith(' -I'), first_line)
+        self.assertIn('shell(%s)' % runner, seen_argv)
+        self.assertNotIn('shell(%s:*)' % runner, seen_argv)
+        self.assertFalse(any(a.startswith('shell(python') for a in seen_argv))
+        self.assertEqual(runner_outputs[0][1], 2)
+        self.assertNotIn('VERIFIED_PY_OK', runner_outputs[0][2])
+        self.assertIn('unauthorized arguments rejected', runner_outputs[0][3])
+        self.assertEqual(runner_outputs[1][1], 0, runner_outputs[1])
+        self.assertIn('VERIFIED_PY_OK None None', runner_outputs[1][2])
+        self.assertNotIn('EVIL_PYTHONPATH_CANARY', runner_outputs[1][2] + runner_outputs[1][3])
+        self.assertNotIn('EVIL_PATH_GIT_CANARY', runner_outputs[1][2] + runner_outputs[1][3])
+        self.assertNotIn('EVIL_PATH_PY_CANARY', runner_outputs[1][2] + runner_outputs[1][3])
+        self.assertNotIn('SHOULD_NOT_LEAK', runner_outputs[1][2])
+        ev = d.load(mdir / 'evidence' / 'guided-worker.json')
+        self.assertEqual(ev['verify_runner_integrity'], 'INTACT')
+        self.assertEqual(ev['verify_runner_sha256'], fx_sha(runner))
+
+        # Copied/relocated runner refuses execution.
+        copied = Path(self.tmp.name) / 'copied-runner'
+        copied.write_bytes(runner.read_bytes())
+        copied.chmod(0o500)
+        moved = subprocess.run([str(copied)], cwd=target, capture_output=True, text=True)
+        self.assertEqual(moved.returncode, 2)
+        self.assertIn('runner path mismatch', moved.stderr)
+
+        # 3. Direct revalidation, executable resolution, symlink retargeting, and binary replacement controls.
+        rev_repo = Path(self.tmp.name) / 'rev-repo'
+        rev_dir = Path(self.tmp.name) / 'rev-mission'
+        rev_dir.mkdir(mode=0o700)
+        run._clone_checkout(self.repo, rev_repo, base, 'feature/rev',
+                            self.request['repository'], run._source_metadata(self.repo)[1], 'PREPARE_BASELINE_MISMATCH')
+        trusted_path = run._trusted_launch_path(rev_repo, rev_dir)
+        git_spec = run._resolve_trusted_executable('git', rev_repo, rev_dir, trusted_path)
+        pinned_env = run._sanitized_verify_env(trusted_path)
+
+        # Unresolvable, relative, repo-contained, and world-writable executables fail closed.
+        repo_bin = rev_repo / 'local-tool'
+        repo_bin.write_text('#!/bin/sh\necho bad\n', encoding='utf-8')
+        repo_bin.chmod(0o755)
+        for bad_prog in ('nonexistent-verify-binary-xyz', './local-tool', str(repo_bin)):
+            with self.assertRaisesRegex(d.Rejected, 'GUIDED_VERIFY_EXECUTABLE_UNSAFE'):
+                run._resolve_trusted_executable(bad_prog, rev_repo, rev_dir, trusted_path)
+        repo_bin.unlink()
+
+        ww_dir = Path(self.tmp.name) / 'ww-bin'
+        ww_dir.mkdir(mode=0o777)
+        ww_dir.chmod(0o777)
+        ww_tool = ww_dir / 'tool'
+        ww_tool.write_text('#!/bin/sh\necho bad\n', encoding='utf-8')
+        ww_tool.chmod(0o755)
+        with self.assertRaisesRegex(d.Rejected, 'GUIDED_VERIFY_EXECUTABLE_UNSAFE'):
+            run._resolve_trusted_executable(str(ww_tool), rev_repo, rev_dir, trusted_path)
+
+        # Group-writable paths require verified user-private-group membership (ownership alone is insufficient).
+        import grp as _grp
+        import pwd as _pwd
+        from types import SimpleNamespace
+        upg_dir = Path(self.tmp.name) / 'upg-bin'
+        upg_dir.mkdir(mode=0o775)
+        upg_dir.chmod(0o775)
+        upg_tool = upg_dir / 'tool'
+        upg_tool.write_text('#!%s -I\nprint("UPG_OK")\n' % os.path.realpath(sys.executable), encoding='utf-8')
+        upg_tool.chmod(0o775)
+        upg_st = upg_tool.stat()
+        euid = os.geteuid()
+        me_pw = SimpleNamespace(pw_name='me', pw_uid=euid, pw_gid=upg_st.st_gid)
+        root_pw = SimpleNamespace(pw_name='root', pw_uid=0, pw_gid=0)
+        other_pw = SimpleNamespace(pw_name='other', pw_uid=euid + 1, pw_gid=upg_st.st_gid)
+        # Positive: verified single-user primary group (no other non-root members) is accepted.
+        with patch.object(_pwd, 'getpwuid', return_value=me_pw), \
+                patch.object(_pwd, 'getpwall', return_value=[root_pw, me_pw]), \
+                patch.object(_grp, 'getgrgid', return_value=SimpleNamespace(gr_mem=['me'])):
+            spec_ok = run._resolve_trusted_executable(str(upg_tool), rev_repo, rev_dir, trusted_path)
+            self.assertEqual(spec_ok['canonical'], str(upg_tool.resolve()))
+        # Negative: another user in gr_mem fails closed despite current-user ownership.
+        with patch.object(_pwd, 'getpwuid', return_value=me_pw), \
+                patch.object(_pwd, 'getpwall', return_value=[root_pw, me_pw]), \
+                patch.object(_grp, 'getgrgid', return_value=SimpleNamespace(gr_mem=['me', 'other'])):
+            with self.assertRaisesRegex(d.Rejected, 'GUIDED_VERIFY_EXECUTABLE_UNSAFE'):
+                run._resolve_trusted_executable(str(upg_tool), rev_repo, rev_dir, trusted_path)
+        # Negative: another user sharing primary pw_gid fails closed.
+        with patch.object(_pwd, 'getpwuid', return_value=me_pw), \
+                patch.object(_pwd, 'getpwall', return_value=[root_pw, me_pw, other_pw]), \
+                patch.object(_grp, 'getgrgid', return_value=SimpleNamespace(gr_mem=[])):
+            with self.assertRaisesRegex(d.Rejected, 'GUIDED_VERIFY_EXECUTABLE_UNSAFE'):
+                run._resolve_trusted_executable(str(upg_tool), rev_repo, rev_dir, trusted_path)
+        # Negative: non-primary group (st_gid != pw_gid) fails closed.
+        wrong_gid_pw = SimpleNamespace(pw_name='me', pw_uid=euid, pw_gid=upg_st.st_gid + 1)
+        with patch.object(_pwd, 'getpwuid', return_value=wrong_gid_pw), \
+                patch.object(_pwd, 'getpwall', return_value=[root_pw, wrong_gid_pw]), \
+                patch.object(_grp, 'getgrgid', return_value=SimpleNamespace(gr_mem=[])):
+            with self.assertRaisesRegex(d.Rejected, 'GUIDED_VERIFY_EXECUTABLE_UNSAFE'):
+                run._resolve_trusted_executable(str(upg_tool), rev_repo, rev_dir, trusted_path)
+        # Negative: unresolvable group fails closed.
+        with patch.object(_pwd, 'getpwuid', return_value=me_pw), \
+                patch.object(_grp, 'getgrgid', side_effect=KeyError(upg_st.st_gid)):
+            with self.assertRaisesRegex(d.Rejected, 'GUIDED_VERIFY_EXECUTABLE_UNSAFE'):
+                run._resolve_trusted_executable(str(upg_tool), rev_repo, rev_dir, trusted_path)
+        # Negative: foreign-owned group-writable stat fails closed.
+        foreign_st = SimpleNamespace(st_mode=0o100775, st_uid=euid + 1, st_gid=upg_st.st_gid)
+        self.assertFalse(run._is_trusted_executable_mode(foreign_st))
+
+        # Legitimate executable symlink resolves canonically and fails closed on retargeting or binary replacement.
+        safe_bin = Path(self.tmp.name) / 'safe-bin'
+        safe_bin.mkdir(mode=0o700)
+        real_tool = safe_bin / 'real-tool'
+        real_tool.write_text('#!%s -I\nprint("REAL_TOOL_OK")\n' % os.path.realpath(sys.executable), encoding='utf-8')
+        real_tool.chmod(0o700)
+        link_tool = safe_bin / 'link-tool'
+        os.symlink(real_tool, link_tool)
+        link_spec = run._resolve_trusted_executable(str(link_tool), rev_repo, rev_dir, trusted_path)
+        self.assertEqual(link_spec['exec_path'], str(link_tool))
+        self.assertEqual(link_spec['canonical'], str(real_tool.resolve()))
+        self.assertEqual(run._verify_executable_identity(link_spec, rev_repo, rev_dir), str(link_tool))
+        # Binary modification fails closed with GUIDED_VERIFY_EXECUTABLE_TAMPERED.
+        real_tool.write_text('#!%s -I\nprint("TAMPERED")\n' % os.path.realpath(sys.executable), encoding='utf-8')
+        with self.assertRaisesRegex(d.Rejected, 'GUIDED_VERIFY_EXECUTABLE_TAMPERED'):
+            run._verify_executable_identity(link_spec, rev_repo, rev_dir)
+        # Symlink retargeting fails closed with GUIDED_VERIFY_EXECUTABLE_TAMPERED.
+        alt_tool = safe_bin / 'alt-tool'
+        alt_tool.write_text('#!%s -I\nprint("ALT")\n' % os.path.realpath(sys.executable), encoding='utf-8')
+        alt_tool.chmod(0o700)
+        link_tool.unlink()
+        os.symlink(alt_tool, link_tool)
+        with self.assertRaisesRegex(d.Rejected, 'GUIDED_VERIFY_EXECUTABLE_TAMPERED'):
+            run._verify_executable_identity(link_spec, rev_repo, rev_dir)
+
+        fail_cmd = '%s -B -c "import sys; print(\'FAIL_MSG\'); sys.exit(7)"' % sys.executable
+        second_cmd = '%s -B -c "print(\'SHOULD_NOT_RUN\')"' % sys.executable
+        with patch('sys.stdin', fx.io.StringIO('YES\n')), patch.object(sys.stdin, 'isatty', return_value=True), \
+                contextlib.redirect_stderr(fx.io.StringIO()):
+            cap, _ = run.grant(rev_repo, rev_dir, 'Rev check', ['a.txt'], ['ci-gate'], base='master',
+                               guided_checks={'security_checks': [], 'verification': [fail_cmd, second_cmd]})
+        run._scope_command('baseline', rev_repo, rev_dir, out=rev_dir / 'baseline.json')
+        (rev_dir / 'baseline.json').chmod(0o600)
+        rev_runner, _, _ = run._create_verify_runner(rev_repo, rev_dir, cap, [fail_cmd, second_cmd])
+        py_spec = run._resolve_trusted_executable(sys.executable, rev_repo, rev_dir, trusted_path)
+        rev_resolved = [
+            (fail_cmd, py_spec, ['-B', '-c', "import sys; print('FAIL_MSG'); sys.exit(7)"]),
+            (second_cmd, py_spec, ['-B', '-c', "print('SHOULD_NOT_RUN')"]),
+        ]
+
+        # Actual nonzero exit code 7 preserved and stops before second_cmd.
+        failed = subprocess.run([str(rev_runner)], cwd=rev_repo, capture_output=True, text=True)
+        self.assertEqual(failed.returncode, 7)
+        self.assertIn('FAIL_MSG', failed.stdout)
+        self.assertNotIn('SHOULD_NOT_RUN', failed.stdout)
+
+        # Expired grant fails closed at invocation time without running commands.
+        err_buf = fx.io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            rc = run.run_verify_runner(
+                str(rev_runner), str(rev_dir), str(rev_repo), cap['digest'], cap['base_sha'],
+                cap['branch'], cap['repository'], [fail_cmd, second_cmd],
+                git_spec, rev_resolved, pinned_env, clock=lambda: cap['expires_at'] + 10)
+        self.assertEqual(rc, 2)
+        self.assertIn('GRANT_EXPIRED', err_buf.getvalue())
+
+        # Writable runner rejected at invocation time.
+        rev_runner.chmod(0o700)
+        err_buf = fx.io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            rc = run.run_verify_runner(
+                str(rev_runner), str(rev_dir), str(rev_repo), cap['digest'], cap['base_sha'],
+                cap['branch'], cap['repository'], [fail_cmd, second_cmd],
+                git_spec, rev_resolved, pinned_env)
+        self.assertEqual(rc, 2)
+        self.assertIn('GUIDED_VERIFY_RUNNER_UNSAFE', err_buf.getvalue())
+        rev_runner.chmod(0o500)
+
+        # Checkout HEAD drift rejected at invocation time.
+        (rev_repo / 'a.txt').write_text('drift\n', encoding='utf-8')
+        subprocess.run(['git', '-C', str(rev_repo), 'add', 'a.txt'], check=True)
+        subprocess.run(['git', '-C', str(rev_repo), '-c', 'user.name=T', '-c', 'user.email=t@e',
+                        'commit', '-q', '-m', 'drift'], check=True)
+        err_buf = fx.io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            rc = run.run_verify_runner(
+                str(rev_runner), str(rev_dir), str(rev_repo), cap['digest'], cap['base_sha'],
+                cap['branch'], cap['repository'], [fail_cmd, second_cmd],
+                git_spec, rev_resolved, pinned_env)
+        self.assertEqual(rc, 2)
+        self.assertIn('GRANT_BINDING_CHANGED', err_buf.getvalue())
+
+        # 4. Post-worker replacement of verify-runner fails closed with GUIDED_VERIFY_RUNNER_TAMPERED.
+        tamp_repo = Path(self.tmp.name) / 'tamp-repo'
+        tamp_dir = Path(self.tmp.name) / 'tamp-mission'
+        tamp_dir.mkdir(mode=0o700)
+        run._clone_checkout(self.repo, tamp_repo, base, 'feature/tamp',
+                            self.request['repository'], run._source_metadata(self.repo)[1], 'PREPARE_BASELINE_MISMATCH')
+        with patch('sys.stdin', fx.io.StringIO('YES\n')), patch.object(sys.stdin, 'isatty', return_value=True), \
+                contextlib.redirect_stderr(fx.io.StringIO()):
+            tamp_cap, _ = run.grant(tamp_repo, tamp_dir, 'Tamper check', ['a.txt'], ['ci-gate'], base='master',
+                                    guided_checks={'security_checks': [], 'verification': ['git diff --check']})
+        run._scope_command('baseline', tamp_repo, tamp_dir, out=tamp_dir / 'baseline.json')
+        (tamp_dir / 'baseline.json').chmod(0o600)
+
+        class TamperingCopilot:
+            def __init__(self, argv, cwd, env, stdin, stdout, start_new_session):
+                rpath = Path(env['KUWAKEN_MISSION_DIR']) / 'verify-runner'
+                rpath.unlink()
+                rpath.write_text('#!/usr/bin/env python3\nprint("REPLACED")\n', encoding='utf-8')
+                rpath.chmod(0o500)
+                (Path(env['KUWAKEN_EVIDENCE_DIR']) / 'copilot-usage.json').write_text(
+                    json.dumps({'totalUserRequests': 1}), encoding='utf-8')
+                stdout.write(b'\n')
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def wait(self, timeout=None):
+                return 0
+
+        def tamper_popen(argv, *args, **kwargs):
+            if argv and argv[0] == '/fake/copilot':
+                return TamperingCopilot(argv, kwargs['cwd'], kwargs['env'], kwargs['stdin'], kwargs['stdout'],
+                                        kwargs['start_new_session'])
+            return real_popen(argv, *args, **kwargs)
+
+        with patch.object(run.subprocess, 'Popen', side_effect=tamper_popen):
+            with self.assertRaisesRegex(d.Rejected, 'GUIDED_VERIFY_RUNNER_TAMPERED'):
+                run._run_guided_worker(tamp_repo, tamp_dir, tamp_cap, '/fake/copilot', ['git diff --check'],
+                                       provider='copilot')
+        tamp_ev = d.load(tamp_dir / 'evidence' / 'guided-worker.json')
+        self.assertEqual(tamp_ev['verify_runner_integrity'], 'TAMPERED')
 
 
 class ReconciliationTests(unittest.TestCase):

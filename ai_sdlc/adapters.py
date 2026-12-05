@@ -523,7 +523,7 @@ def _copilot_context(repo_path):
 
 def derive_profile(provider, repo, mode='observe', allowed_paths=(), grant_sha256=None,
                    evidence_dir=None, kuwaken_bin=None, allow_kuwaken=False, grant=None, mission_dir=None,
-                   no_auto_update=False, guided_evidence_write=False):
+                   no_auto_update=False, guided_evidence_write=False, verify_runner=None):
     """Derive a deterministic, session-scoped native CLI argument profile without executing anything."""
     if grant is not None and mode == 'implement':
         allowed_paths = grant.get('allowed_paths', ()) if isinstance(grant, dict) else ()
@@ -588,6 +588,8 @@ def derive_profile(provider, repo, mode='observe', allowed_paths=(), grant_sha25
             return None, '--no-auto-update is supported only for Copilot'
         if guided_evidence_write:
             return None, 'guided_evidence_write is supported only for Copilot'
+        if verify_runner is not None:
+            return None, 'verify_runner is supported only for Copilot'
         return {
             'contract': PROFILE_SCHEMA, 'provider': provider, 'mode': mode, 'assurance': 'POLICY_ONLY',
             'grant_sha256': grant_sha256 if mode == 'implement' else None,
@@ -616,6 +618,38 @@ def derive_profile(provider, repo, mode='observe', allowed_paths=(), grant_sha25
                 return None, 'worker %s path is unreadable' % name
             guided_write_targets.append(str(candidate))
 
+    verify_runner_path = None
+    if verify_runner is not None:
+        if mode != 'implement' or mission_path is None:
+            return None, 'verify_runner requires implement mode with mission directory'
+        if mission_path == repo_path or repo_path in mission_path.parents or mission_path in repo_path.parents:
+            return None, 'verify_runner mission directory overlaps repository'
+        if not isinstance(verify_runner, (str, Path)) or not str(verify_runner) or not _display_safe(str(verify_runner)):
+            return None, 'verify_runner path is unsafe'
+        raw_runner = Path(str(verify_runner))
+        if not raw_runner.is_absolute() or '..' in raw_runner.parts:
+            return None, 'verify_runner must be an absolute path without traversal'
+        runner_path, err = _safe_abs_file(raw_runner, 'verify_runner')
+        if err:
+            return None, err
+        if runner_path.parent != mission_path or runner_path.name != 'verify-runner':
+            return None, 'verify_runner must be verify-runner directly inside mission directory'
+        try:
+            dir_st = os.lstat(str(mission_path))
+            file_st = os.lstat(str(runner_path))
+        except OSError:
+            return None, 'verify_runner metadata is unreadable'
+        if hasattr(os, 'geteuid'):
+            uid = os.geteuid()
+            if dir_st.st_uid != uid or file_st.st_uid != uid:
+                return None, 'verify_runner and mission directory must be owned by current user'
+        if (dir_st.st_mode & 0o077) != 0:
+            return None, 'verify_runner mission directory must not be group or other accessible'
+        # Mode 0500 is defense-in-depth against accidental mutation, not an immutability boundary.
+        if file_st.st_nlink != 1 or (file_st.st_mode & 0o277) != 0 or (file_st.st_mode & 0o100) == 0:
+            return None, 'verify_runner must be an owner-only non-writable executable'
+        verify_runner_path = runner_path
+
     args = []
     if no_auto_update:
         args.append('--no-auto-update')
@@ -630,6 +664,8 @@ def derive_profile(provider, repo, mode='observe', allowed_paths=(), grant_sha25
     if bin_path is not None:
         args += ['--allow-tool', 'shell(kuwaken:*)']
         args += ['--allow-tool', 'shell(%s:*)' % bin_path]
+    if verify_runner_path is not None:
+        args += ['--allow-tool', 'shell(%s)' % verify_runner_path]
     for target in write_targets:
         args += ['--allow-tool', 'write(%s)' % target]
     for target in guided_write_targets:
@@ -653,6 +689,15 @@ def derive_profile(provider, repo, mode='observe', allowed_paths=(), grant_sha25
     ]
     if allow_kuwaken:
         limitations.append('opt-in shell(kuwaken:*) and shell(<kuwaken-bin>:*) permit all kuwaken subcommands and are classified POLICY_ONLY')
+    if verify_runner_path is not None:
+        limitations.append(
+            'verify-runner permission (shell(<mission>/verify-runner)) is POLICY_ONLY: mode 0500 is not an immutability '
+            'or security boundary for same-UID processes, native shell(<path>) matches by executable name while extra '
+            'arguments are rejected by the runner, Python -I isolation and environment allowlisting do not provide OS '
+            'sandbox containment, pre-start dynamic-linker variables (such as LD_PRELOAD) and same-UID mutations remain '
+            'outside process-level boundaries, and running authorized verification commands executes repository/test '
+            'code with host-user filesystem privileges'
+        )
     return {
         'contract': PROFILE_SCHEMA,
         'provider': provider,

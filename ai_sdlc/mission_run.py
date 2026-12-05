@@ -1340,6 +1340,321 @@ def _parse_copilot_observations(log_path, usage_path, usage_before):
     return usage, status, denials
 
 
+_SHELL_OPERATORS = frozenset((';', '&', '&&', '|', '||', '<', '>', '>>', '(', ')'))
+_DISALLOWED_VERIFY_SHELLS = frozenset(('sh', 'bash', 'dash', 'zsh', 'fish', 'ksh', 'csh', 'tcsh'))
+_VERIFY_ENV_ALLOWLIST = ('HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TMPDIR', 'TERM')
+
+
+def _parse_verify_commands(commands):
+    d.require(isinstance(commands, list) and bool(commands), 'GUIDED_VERIFY_COMMAND_UNSAFE')
+    parsed = []
+    for raw in commands:
+        d.require(isinstance(raw, str) and d.text(raw), 'GUIDED_VERIFY_COMMAND_UNSAFE')
+        d.require('`' not in raw and '$(' not in raw, 'GUIDED_VERIFY_COMMAND_UNSAFE')
+        try:
+            lexer = shlex.shlex(raw, posix=True, punctuation_chars=';&|<>()')
+            lexer.whitespace_split = True
+            tokens = list(lexer)
+            argv = shlex.split(raw, posix=True)
+        except ValueError:
+            raise d.Rejected('GUIDED_VERIFY_COMMAND_UNSAFE') from None
+        d.require(bool(argv) and tokens == argv, 'GUIDED_VERIFY_COMMAND_UNSAFE')
+        d.require(not any(tok in _SHELL_OPERATORS for tok in tokens), 'GUIDED_VERIFY_COMMAND_UNSAFE')
+        d.require(os.path.basename(argv[0]) not in _DISALLOWED_VERIFY_SHELLS, 'GUIDED_VERIFY_COMMAND_UNSAFE')
+        parsed.append((raw, argv))
+    return parsed
+
+
+def _path_overlaps(candidate, *roots):
+    cand_real = Path(os.path.realpath(str(candidate)))
+    for root in roots:
+        root_real = Path(os.path.realpath(str(root)))
+        if (candidate == root or root in candidate.parents or candidate in root.parents
+                or cand_real == root_real or root_real in cand_real.parents or cand_real in root_real.parents):
+            return True
+    return False
+
+
+def _is_trusted_executable_mode(st):
+    """Reject world-writable paths; accept group-writable only when st_gid is a verified single-user primary group."""
+    if (st.st_mode & 0o002) != 0:
+        return False
+    if (st.st_mode & 0o020) == 0:
+        return True
+    if not hasattr(os, 'geteuid'):
+        return False
+    euid = os.geteuid()
+    if st.st_uid != euid:
+        return False
+    try:
+        import grp
+        import pwd
+    except ImportError:
+        return False
+    try:
+        me = pwd.getpwuid(euid)
+        if st.st_gid != me.pw_gid:
+            return False
+        group = grp.getgrgid(st.st_gid)
+        all_users = pwd.getpwall()
+    except (KeyError, OSError):
+        return False
+    allowed_names = {me.pw_name, 'root'}
+    if any(member not in allowed_names for member in group.gr_mem):
+        return False
+    if any(entry.pw_gid == st.st_gid and entry.pw_uid not in (euid, 0) for entry in all_users):
+        return False
+    return True
+
+
+def _trusted_launch_path(repo, mission_dir, raw_path=None):
+    source = os.environ.get('PATH', '') if raw_path is None else raw_path
+    kept, seen = [], set()
+    for entry in source.split(os.pathsep):
+        if not entry or not os.path.isabs(entry):
+            continue
+        p = Path(os.path.abspath(entry))
+        try:
+            real_p = Path(os.path.realpath(str(p)))
+            st = real_p.stat()
+        except OSError:
+            continue
+        if not stat.S_ISDIR(st.st_mode) or not _is_trusted_executable_mode(st):
+            continue
+        if _path_overlaps(p, repo, mission_dir) or _path_overlaps(real_p, repo, mission_dir):
+            continue
+        text = str(p)
+        if text not in seen:
+            seen.add(text)
+            kept.append(text)
+    if not kept:
+        for fallback in ('/usr/bin', '/bin'):
+            try:
+                st = Path(os.path.realpath(fallback)).stat()
+                if stat.S_ISDIR(st.st_mode) and _is_trusted_executable_mode(st):
+                    kept.append(fallback)
+            except OSError:
+                pass
+    return os.pathsep.join(kept)
+
+
+def _sanitized_verify_env(trusted_path, base_env=None, git_mode=False):
+    source = os.environ if base_env is None else base_env
+    env = {key: source[key] for key in _VERIFY_ENV_ALLOWLIST if key in source and isinstance(source[key], str)}
+    env['PATH'] = trusted_path
+    env['PYTHONNOUSERSITE'] = '1'
+    env['PYTHONDONTWRITEBYTECODE'] = '1'
+    if git_mode:
+        env['GIT_CONFIG_NOSYSTEM'] = '1'
+        env['GIT_CONFIG_GLOBAL'] = os.devnull
+        env['GIT_TERMINAL_PROMPT'] = '0'
+    return env
+
+
+def _resolve_trusted_executable(raw_prog, repo, mission_dir, trusted_path, code='GUIDED_VERIFY_EXECUTABLE_UNSAFE'):
+    d.require(isinstance(raw_prog, str) and d.text(raw_prog), code)
+    if os.sep in raw_prog or '/' in raw_prog:
+        d.require(os.path.isabs(raw_prog), code)
+        found = raw_prog
+    else:
+        found = shutil.which(raw_prog, path=trusted_path)
+    d.require(bool(found), code)
+    found_path = Path(os.path.abspath(found))
+    d.require(not _path_overlaps(found_path, repo, mission_dir), code)
+    try:
+        canonical = Path(os.path.realpath(str(found_path)))
+        found_parent_st = Path(os.path.realpath(str(found_path.parent))).stat()
+        canon_parent_st = canonical.parent.stat()
+    except OSError:
+        raise d.Rejected(code) from None
+    d.require(not _path_overlaps(canonical, repo, mission_dir), code)
+    d.require(_is_trusted_executable_mode(found_parent_st) and _is_trusted_executable_mode(canon_parent_st), code)
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+    try:
+        fd = os.open(str(canonical), flags)
+    except OSError:
+        raise d.Rejected(code) from None
+    with os.fdopen(fd, 'rb') as stream:
+        st = os.fstat(stream.fileno())
+        d.require(stat.S_ISREG(st.st_mode) and _is_trusted_executable_mode(st) and os.access(str(canonical), os.X_OK), code)
+        digest = hashlib.sha256(stream.read()).hexdigest()
+    return dict(exec_path=str(found_path), canonical=str(canonical), sha256=digest, dev=st.st_dev, ino=st.st_ino)
+
+
+def _verify_executable_identity(spec, repo, mission_dir):
+    code = 'GUIDED_VERIFY_EXECUTABLE_TAMPERED'
+    d.require(isinstance(spec, dict), code)
+    live = _resolve_trusted_executable(spec.get('exec_path', ''), repo, mission_dir, '', code=code)
+    d.require(live['canonical'] == spec.get('canonical')
+              and live['sha256'] == spec.get('sha256')
+              and live['dev'] == spec.get('dev')
+              and live['ino'] == spec.get('ino'), code)
+    return live['exec_path']
+
+
+def _verify_runner_state(directory, repo, expected_sha256=None, expected_identity=None,
+                         code='GUIDED_VERIFY_RUNNER_UNSAFE'):
+    directory = d.safe_path(directory)
+    repo = d.safe_path(repo)
+    d.require(not _path_overlaps(directory, repo), code)
+    d.require(d.present(directory), code)
+    dir_st = directory.lstat()
+    d.require(stat.S_ISDIR(dir_st.st_mode) and not stat.S_ISLNK(dir_st.st_mode), code)
+    if hasattr(os, 'geteuid'):
+        d.require(dir_st.st_uid == os.geteuid(), code)
+    d.require((dir_st.st_mode & 0o077) == 0, code)
+    runner = directory / 'verify-runner'
+    fail_code = 'GUIDED_VERIFY_RUNNER_TAMPERED' if expected_sha256 else code
+    d.require(d.present(runner), fail_code)
+    try:
+        file_st = runner.lstat()
+    except OSError:
+        raise d.Rejected(fail_code) from None
+    d.require(stat.S_ISREG(file_st.st_mode) and not stat.S_ISLNK(file_st.st_mode) and file_st.st_nlink == 1, fail_code)
+    if hasattr(os, 'geteuid'):
+        d.require(file_st.st_uid == os.geteuid(), fail_code)
+    # Mode 0500 is defense-in-depth only, not an immutability boundary for same-UID processes.
+    d.require((file_st.st_mode & 0o277) == 0 and (file_st.st_mode & 0o100) != 0, fail_code)
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+    try:
+        fd = os.open(str(runner), flags)
+    except OSError:
+        raise d.Rejected(fail_code) from None
+    with os.fdopen(fd, 'rb') as stream:
+        open_st = os.fstat(stream.fileno())
+        d.require(stat.S_ISREG(open_st.st_mode) and (open_st.st_dev, open_st.st_ino) == (file_st.st_dev, file_st.st_ino),
+                  fail_code)
+        data = stream.read()
+    digest = hashlib.sha256(data).hexdigest()
+    identity = (file_st.st_dev, file_st.st_ino)
+    if expected_sha256 is not None:
+        d.require(digest == expected_sha256, 'GUIDED_VERIFY_RUNNER_TAMPERED')
+    if expected_identity is not None:
+        d.require(identity == expected_identity, 'GUIDED_VERIFY_RUNNER_TAMPERED')
+    return runner, digest, identity
+
+
+def _create_verify_runner(repo, directory, captured, verification):
+    parsed = _parse_verify_commands(verification)
+    directory = d.safe_path(directory)
+    repo = d.safe_path(repo)
+    d.require(not _path_overlaps(directory, repo), 'GUIDED_VERIFY_RUNNER_UNSAFE')
+    dir_st = directory.lstat()
+    d.require(stat.S_ISDIR(dir_st.st_mode) and not stat.S_ISLNK(dir_st.st_mode) and (dir_st.st_mode & 0o077) == 0,
+              'GUIDED_VERIFY_RUNNER_UNSAFE')
+    if hasattr(os, 'geteuid'):
+        d.require(dir_st.st_uid == os.geteuid(), 'GUIDED_VERIFY_RUNNER_UNSAFE')
+    runner = directory / 'verify-runner'
+    d.require(not d.present(runner), 'GUIDED_VERIFY_RUNNER_UNSAFE')
+    trusted_path = _trusted_launch_path(repo, directory)
+    d.require(bool(trusted_path), 'GUIDED_VERIFY_EXECUTABLE_UNSAFE')
+    interp_spec = _resolve_trusted_executable(sys.executable, repo, directory, trusted_path,
+                                              code='GUIDED_VERIFY_RUNNER_UNSAFE')
+    interp = interp_spec['canonical']
+    d.require(bool(interp) and not any(c.isspace() for c in interp), 'GUIDED_VERIFY_RUNNER_UNSAFE')
+    git_spec = _resolve_trusted_executable('git', repo, directory, trusted_path)
+    resolved_commands = []
+    for raw, argv in parsed:
+        exe_spec = _resolve_trusted_executable(argv[0], repo, directory, trusted_path)
+        resolved_commands.append((raw, exe_spec, argv[1:]))
+    pinned_env = _sanitized_verify_env(trusted_path)
+    kuwaken_root = str(Path(__file__).resolve().parents[1])
+    script = (
+        f'#!{interp} -I\n'
+        'import os, sys\n'
+        'if len(sys.argv) != 1:\n'
+        '    sys.stderr.write("verify-runner: unauthorized arguments rejected\\n")\n'
+        '    sys.exit(2)\n'
+        f'if os.path.realpath(__file__) != os.path.realpath({str(runner)!r}):\n'
+        '    sys.stderr.write("verify-runner: runner path mismatch\\n")\n'
+        '    sys.exit(2)\n'
+        f'sys.path.insert(0, {kuwaken_root!r})\n'
+        'from ai_sdlc import mission_run\n'
+        'sys.exit(mission_run.run_verify_runner(\n'
+        f'    {str(runner)!r}, {str(directory)!r}, {str(repo)!r},\n'
+        f'    {captured["digest"]!r}, {captured["base_sha"]!r}, {captured["branch"]!r},\n'
+        f'    {captured["repository"]!r}, {list(verification)!r},\n'
+        f'    {git_spec!r}, {resolved_commands!r}, {pinned_env!r},\n'
+        '))\n'
+    ).encode('utf-8')
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+    try:
+        fd = os.open(str(runner), flags, 0o500)
+    except OSError:
+        raise d.Rejected('GUIDED_VERIFY_RUNNER_UNSAFE') from None
+    with os.fdopen(fd, 'wb') as stream:
+        stream.write(script)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.chmod(str(runner), 0o500)
+    return _verify_runner_state(directory, repo)
+
+
+def _pinned_git_line(git_exe, repo, git_env, *args, ok=(0,)):
+    done = subprocess.run([git_exe, '-C', str(repo), *args], env=git_env, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True)
+    d.require(done.returncode in ok, 'GIT_UNAVAILABLE')
+    return done.stdout.strip()
+
+
+def run_verify_runner(expected_runner, expected_mission, expected_repo, expected_grant_sha256,
+                      expected_base_sha, expected_branch, expected_repository, expected_verification,
+                      git_spec, resolved_commands, pinned_env, clock=time.time):
+    """Revalidate live mission authority and execute only the exact launch-pinned Gate-1 verification commands."""
+    try:
+        mission_dir = Path(expected_mission)
+        repo = Path(expected_repo)
+        runner_path, _, _ = _verify_runner_state(mission_dir, repo)
+        d.require(str(runner_path) == str(expected_runner), 'GUIDED_VERIFY_RUNNER_UNSAFE')
+        d.require(isinstance(pinned_env, dict) and isinstance(pinned_env.get('PATH'), str) and bool(pinned_env['PATH']),
+                  'GUIDED_VERIFY_RUNNER_UNSAFE')
+        # Re-apply explicit allowlist defensively in case of tampered runner arguments.
+        clean_env = _sanitized_verify_env(pinned_env['PATH'], base_env=pinned_env, git_mode=False)
+        git_env = _sanitized_verify_env(pinned_env['PATH'], base_env=pinned_env, git_mode=True)
+        git_exe = _verify_executable_identity(git_spec, repo, mission_dir)
+        with m.Mission(repo, mission_dir, clock=clock) as held:
+            held._live()
+            grant_live = held.grant
+            d.require(grant_live['digest'] == expected_grant_sha256
+                      and grant_live['base_sha'] == expected_base_sha
+                      and grant_live['branch'] == expected_branch
+                      and grant_live['repository'] == expected_repository, 'GRANT_BINDING_CHANGED')
+            context = _context(mission_dir, grant_live)
+        branch = _pinned_git_line(git_exe, repo, git_env, 'symbolic-ref', '--quiet', '--short', 'HEAD', ok=(0, 1))
+        head = _pinned_git_line(git_exe, repo, git_env, 'rev-parse', '--verify', 'HEAD')
+        d.require(branch == expected_branch and head == expected_base_sha, 'GRANT_BINDING_CHANGED')
+        origin = _pinned_git_line(git_exe, repo, git_env, 'config', '--local', '--get', 'remote.origin.url', ok=(0, 1))
+        repo_url = origin[:-4] if origin.endswith('.git') else origin
+        d.require(repo_url == expected_repository, 'GRANT_REPOSITORY_MISMATCH')
+        d.require(_private(mission_dir / 'baseline.json', 'GUIDED_BASELINE_UNSAFE').get('baseline_sha')
+                  == expected_base_sha, 'GUIDED_BASELINE_MISMATCH')
+        d.require(context.get('verification') == list(expected_verification), 'MISSION_CONTEXT_MISMATCH')
+        parsed = _parse_verify_commands(context['verification'])
+        d.require(isinstance(resolved_commands, list) and len(resolved_commands) == len(parsed),
+                  'GUIDED_VERIFY_RUNNER_TAMPERED')
+        plan = []
+        for (raw, argv), item in zip(parsed, resolved_commands):
+            d.require(isinstance(item, (list, tuple)) and len(item) == 3, 'GUIDED_VERIFY_RUNNER_TAMPERED')
+            item_raw, exe_spec, item_args = item
+            d.require(item_raw == raw and list(item_args) == argv[1:], 'GUIDED_VERIFY_RUNNER_TAMPERED')
+            verified_exe = _verify_executable_identity(exe_spec, repo, mission_dir)
+            plan.append((raw, [verified_exe, *argv[1:]]))
+    except (d.Rejected, OSError) as error:
+        sys.stderr.write('verify-runner: blocked (%s)\n' % error)
+        return 2
+    for raw, argv in plan:
+        sys.stdout.write('$ %s\n' % raw)
+        sys.stdout.flush()
+        try:
+            done = subprocess.run(argv, cwd=str(repo), env=clean_env, stdin=subprocess.DEVNULL, shell=False)
+        except FileNotFoundError:
+            sys.stderr.write('verify-runner: authorized executable not found\n')
+            return 127
+        if done.returncode != 0:
+            return done.returncode
+    return 0
+
+
 def _run_guided_worker(repo, directory, captured, executable, verification, provider='codex'):
     from . import adapters
     from .cli import _native_invocation, _resolve_profile, _usage_fingerprint
@@ -1361,6 +1676,7 @@ def _run_guided_worker(repo, directory, captured, executable, verification, prov
         f'required_verification list in {worker / "result.json"} under RESULT_CONTRACT.md. '
         'Use the exact allowed paths above. Finish only after verification.'
     )
+    runner_sha256, runner_identity = None, None
     if provider == 'codex':
         flags = ['--repo', str(repo), '--mission', str(directory), '--mode', 'implement', '--evidence', str(worker)]
         profile, _, _, meta, error = _resolve_profile('codex', flags, allow_mode_and_format=True)
@@ -1379,12 +1695,25 @@ def _run_guided_worker(repo, directory, captured, executable, verification, prov
             origin = _line(repo, 'config', '--local', '--get', 'remote.origin.url', ok=(0, 1))
             repo_url = origin[:-4] if origin.endswith('.git') else origin
             d.require(repo_url == grant_live['repository'], 'GRANT_REPOSITORY_MISMATCH')
+        verify_runner, runner_sha256, runner_identity = _create_verify_runner(repo, directory, captured, verification)
         profile, error = adapters.derive_profile(
             provider='copilot', repo=repo, mode='implement', grant=captured,
-            evidence_dir=worker, mission_dir=directory, no_auto_update=True, guided_evidence_write=True)
+            evidence_dir=worker, mission_dir=directory, no_auto_update=True, guided_evidence_write=True,
+            verify_runner=verify_runner)
         d.require(error is None and profile['grant_sha256'] == captured['digest'], error or 'GRANT_BINDING_CHANGED')
         d.require(not d.present(worker / 'result.json') and not d.present(worker / 'verification.log')
                   and not d.present(Path(profile['usage_file'])), 'GUIDED_STALE_ARTIFACT')
+        prompt = (
+            f'Implement this authorized mission: {objective}\n'
+            f'Allowed paths: {json.dumps(captured["allowed_paths"])}. Baseline: {baseline}. '
+            f'The owner handles all Git/GitHub delivery and gates. Do not commit, push, accept, launch '
+            f'another worker, or call mission resume. Run this mission-bound verification runner with no arguments '
+            f'on the final edits: {verify_runner} (executes authorized checks: {json.dumps(verification)}). '
+            f'Save actual check output in {worker / "verification.log"} and use this exact '
+            f'required_verification list in {worker / "result.json"} under RESULT_CONTRACT.md with actual exit '
+            f'codes (never claim PASS if any check failed or did not run). '
+            'Use the exact allowed paths above. Finish only after verification.'
+        )
         usage_before = _usage_fingerprint(profile['usage_file'])
         argv, env = _native_invocation('copilot', executable, repo, profile, None,
                                        ('--output-format', 'json', '-p', prompt))
@@ -1410,10 +1739,18 @@ def _run_guided_worker(repo, directory, captured, executable, verification, prov
                                                   reported_usage=usage, native_approval_prompts='UNKNOWN'))
     else:
         usage, usage_status, denials = _parse_copilot_observations(log_path, profile['usage_file'], usage_before)
+        runner_intact = True
+        try:
+            _verify_runner_state(directory, repo, expected_sha256=runner_sha256, expected_identity=runner_identity)
+        except d.Rejected:
+            runner_intact = False
         _evidence(directory, 'guided-worker', dict(provider=provider, worker_commands=1, exit_code=exit_code,
                                                   elapsed_ms=int((time.monotonic() - started) * 1000),
                                                   reported_usage=usage, usage_artifact=usage_status,
-                                                  runtime_denials=denials, native_approval_prompts='UNKNOWN'))
+                                                  runtime_denials=denials, native_approval_prompts='UNKNOWN',
+                                                  verify_runner_sha256=runner_sha256,
+                                                  verify_runner_integrity='INTACT' if runner_intact else 'TAMPERED'))
+        d.require(runner_intact, 'GUIDED_VERIFY_RUNNER_TAMPERED')
         d.require(not usage_status.startswith(('STALE', 'INVALID')), 'GUIDED_USAGE_ARTIFACT_INVALID')
     d.require(exit_code == 0, 'GUIDED_WORKER_FAILED')
 
@@ -1428,10 +1765,16 @@ def _guided(repo, directory, values, seconds):
     executable = shutil.which(provider)
     d.require(executable is not None, 'CODEX_UNAVAILABLE' if provider == 'codex' else 'COPILOT_UNAVAILABLE')
     if provider == 'copilot':
+        parsed_checks = _parse_verify_commands(checks['verification'])
         _, err = adapters._copilot_context(repo)
         if err:
             raise d.Rejected('COPILOT_CONTEXT_INVALID' if 'COPILOT_CONTEXT_INVALID' in err
                              else 'COPILOT_CONTEXT_UNAVAILABLE')
+        trusted_path = _trusted_launch_path(repo, directory)
+        d.require(bool(trusted_path), 'GUIDED_VERIFY_EXECUTABLE_UNSAFE')
+        _resolve_trusted_executable('git', repo, directory, trusted_path)
+        for _, argv in parsed_checks:
+            _resolve_trusted_executable(argv[0], repo, directory, trusted_path)
     captured, _ = grant(repo, directory, values['--mission-text'], values['--allow'], values['--check'],
                         base=values['--base'], guided_checks=checks)
     _scope_command('baseline', repo, directory, out=directory / 'baseline.json')
@@ -1660,6 +2003,8 @@ def main(argv):
             directory = Path(result['mission_dir'])
         elif guided:
             seconds = _count(values.get('--wait'), 900, MAX_WAIT)
+            if values.get('--provider', 'codex') == 'copilot':
+                _parse_verify_commands(values['--verify-command'])
             target = Path(values['--checkout']).expanduser().absolute()
             _guided_checkout(repo, target, values['--start-sha'], values['--branch'], values['--base'])
             repo = target
