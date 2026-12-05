@@ -706,10 +706,12 @@ class AncestorMarker(JournalCase):
         self.assertEqual(count_during, sum(row['done'] for row in phases[0]), report)
         # Stricter than "journal_in_repo or lock_failed": the marker is refused before any lock is tried.
         self.assertEqual(phases[1], [{'done': 0, 'codes': {'journal_in_repo': attempts}}] * 2, report)
-        for row in phases[0] + phases[2]:  # negative control: without the marker only lock loss is allowed
-            self.assertLessEqual(set(row['codes']), {'lock_failed'}, report)
-            self.assertGreater(row['done'], 0, report)
-            self.assertEqual(row['done'] + sum(row['codes'].values()), attempts, report)
+        for phase in (phases[0], phases[2]):  # negative control: without the marker only lock loss is allowed
+            # One writer may lose every lock wait; the two together must still have appended.
+            self.assertGreater(sum(row['done'] for row in phase), 0, report)
+            for row in phase:
+                self.assertLessEqual(set(row['codes']), {'lock_failed'}, report)
+                self.assertEqual(row['done'] + sum(row['codes'].values()), attempts, report)
 
 
 class SpecialFileValidation(unittest.TestCase):
