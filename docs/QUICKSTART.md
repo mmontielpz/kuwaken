@@ -54,6 +54,8 @@ From a checkout you can still install in place with `pip install --no-build-isol
 python3 -B -m kuwaken --help
 ```
 
+Upgrades and rollbacks: finish or abandon any guided verification run before you replace, upgrade or roll back the installed package, and before you switch the checkout it uses. A verification runner is written for one run and imports the package layout that existed when it was created (`ai_sdlc` before the namespace change, `kuwaken` after). A runner that meets the other layout fails with `ModuleNotFoundError` before it runs any authorized check; start a new run after the change.
+
 ### Native `uv` tool lifecycle (optional)
 
 With `uv` and a compatible Python already installed, install or upgrade from a local reviewed wheel. KUWAKEN is awaiting PyPI publication.
