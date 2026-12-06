@@ -199,7 +199,8 @@ class NativeRemote:
         d.require(separator and len(body) <= self.BODY_LIMIT and re.fullmatch(rb'HTTP/[0-9.]+ 200( .*)?', lines[0])
                   and not any(line.lower().startswith(b'link:') for line in lines), 'REMOTE_REF_UNKNOWN')
         try:
-            rows = json.loads(body, object_pairs_hook=d.object_pairs)
+            rows = json.loads(body, object_pairs_hook=d.object_pairs,
+                              parse_constant=lambda value: (_ for _ in ()).throw(d.Rejected('REMOTE_REF_UNKNOWN')))
         except (ValueError, UnicodeError, RecursionError, d.Rejected):
             raise d.Rejected('REMOTE_REF_UNKNOWN') from None
         # A page below the requested size cannot have been cut off; a full one may have been.
@@ -234,8 +235,8 @@ class NativeRemote:
             info = self.gh_json('api', 'repos/' + self.name)
         except d.Rejected:
             raise d.Rejected('REMOTE_REF_UNKNOWN') from None
-        d.require(isinstance(info, dict) and isinstance(info.get('full_name'), str)
-                  and info['full_name'].casefold() == self.name.casefold(), 'REMOTE_REF_UNKNOWN')
+        full = info.get('full_name') if isinstance(info, dict) else None
+        d.require(d.text(full) and d.text(self.name) and full.lower() == self.name.lower(), 'REMOTE_REF_UNKNOWN')
         d.require(self.confirmed_ref('refs/heads/' + self.request['pull_request']['base']) is not None,
                   'REMOTE_REF_UNKNOWN')
         return True
@@ -243,6 +244,9 @@ class NativeRemote:
     def confirmed_ref(self, ref):
         """The hosted answer, refused when Git transport to the destination says otherwise."""
         value = self.hosted_ref(ref)
+        # Git configuration in the repository can rewrite the destination to another repository.
+        url = d.decode_ref(self.git_transport('ls-remote', '--get-url', '--', self.destination), 'ascii')
+        d.require(url.rstrip('\n') == self.destination, 'REMOTE_REF_AMBIGUOUS')
         d.require(self.ref(self.destination, ref) == value, 'REMOTE_REF_DISAGREEMENT')
         return value
 
@@ -321,8 +325,9 @@ class NativeRemote:
         return result
 
     def contains(self, sha, base):
-        """True only when the base branch is observed to contain the commit, judged by the hosted API alone."""
-        tip = self.hosted_ref('refs/heads/' + base)
+        """True only when the base branch is observed to contain the commit: its tip agreed by both channels,
+        the comparison made by the API."""
+        tip = self.confirmed_ref('refs/heads/' + base)
         d.require(tip is not None and d.oid(sha), 'REMOTE_BASE_UNKNOWN')
         value = self.api('compare/' + sha + '...' + tip)
         d.require(isinstance(value, dict) and d.text(value.get('status')), 'GH_RESPONSE_INVALID')

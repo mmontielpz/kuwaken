@@ -41,6 +41,7 @@ class LifecycleDouble(fx.HostedDouble):
         self.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
         self.hosted, self.transport = {}, {}  # per-ref overrides: what the API, or Git transport, claims
         self.queries = []  # the query string of every listing read
+        self.transport_url = None  # where the repository's Git configuration really sends the destination
         self.on_repository_read = None  # called when the repository's own name is read
         self.reported_name = None  # the full name the API reports for the repository; None means the requested one
 
@@ -104,7 +105,7 @@ class LifecycleDouble(fx.HostedDouble):
         if args[0] == 'api' and args[1] == 'repos/' + self.name:
             if self.on_repository_read:
                 self.on_repository_read()
-            return {'full_name': self.reported_name or self.name}
+            return {'full_name': self.name if self.reported_name is None else self.reported_name}
         if args[0] == 'api':
             path = args[1].split('/', 3)[3]
             if path.startswith('git/commits/'):
@@ -1624,6 +1625,8 @@ class Wire:
         if tool == '/wire/git':
             if args[:2] == ['config', '--get']:
                 return done(code=1)
+            if '--get-url' in args:
+                return done(((self.host.transport_url or args[-1]) + '\n').encode())
             if 'ls-remote' in args:
                 value = self.host.transport.get(args[-1], self.host._truth(args[-1]))
                 return done(b'' if value is None else f'{value}\t{args[-1]}\n'.encode())
@@ -1825,7 +1828,15 @@ class SharedClosureInvariantTests(unittest.TestCase):
         self.here('resume')
         self.host.trunk = {'ci-gate': ('completed', 'success')}
         self.host.hosted['refs/heads/master'] = 'f' * 40  # transport still reports the merge
+        self.assertEqual(self.here('resume')[1]['reasons'], ['REMOTE_REF_DISAGREEMENT'])  # one channel is not enough
+        self.assertFalse((self.directory / 'closure-receipt.json').exists())
+        self.host.transport['refs/heads/master'] = 'f' * 40  # both channels now agree the base moved on
         self.assertEqual(self.here('resume')[1]['reasons'], ['TRUNK_MERGE_NOT_ON_BASE'])
+        self.assertFalse((self.directory / 'closure-receipt.json').exists())
+        self.host.hosted.clear()
+        self.host.transport.clear()
+        self.host.transport_url = 'https://github.com/other/r.git'  # a redirected transport cannot supply the base
+        self.assertEqual(self.here('resume')[1]['reasons'], ['REMOTE_REF_AMBIGUOUS'])
         self.assertFalse((self.directory / 'closure-receipt.json').exists())
 
     def retained(self):
@@ -1880,7 +1891,10 @@ class SharedClosureInvariantTests(unittest.TestCase):
             'absent_anchor_unreadable': ({head: None}, {head: None}, None, 'RETAINED:REMOTE_REF_UNKNOWN', 0),
             'absent_anchor_disagrees': ({head: None}, {head: None}, None, 'RETAINED:REMOTE_REF_DISAGREEMENT', 0),
             'absent_anchor_missing': ({head: None}, {head: None}, None, 'RETAINED:REMOTE_REF_UNKNOWN', 0),
-            'absent_identity_differs': ({head: None}, {head: None}, 'x/y', 'RETAINED:REMOTE_REF_UNKNOWN', 0)}
+            'absent_identity_differs': ({head: None}, {head: None}, 'x/y', 'RETAINED:REMOTE_REF_UNKNOWN', 0),
+            'absent_identity_empty': ({head: None}, {head: None}, '', 'RETAINED:REMOTE_REF_UNKNOWN', 0),
+            'absent_transport_rewritten': ({head: None}, {head: None}, None, 'RETAINED:REMOTE_REF_AMBIGUOUS', 0),
+            'present_transport_rewritten': ({}, {}, None, 'RETAINED:REMOTE_REF_AMBIGUOUS', 0)}
         for name, (hosted, transport, identity, expected, deletes) in cases.items():
             with self.subTest(case=name):
                 self.fresh()
@@ -1888,12 +1902,19 @@ class SharedClosureInvariantTests(unittest.TestCase):
                 self.host.hosted.update(hosted)
                 self.host.transport.update(transport)
                 self.host.reported_name = identity
+                self.host.transport_url = 'https://github.com/other/r.git' if 'rewritten' in name else None
                 anchor = {'absent_anchor_unreadable': {base: 'UNKNOWN'}, 'absent_anchor_disagrees': {base: 'f' * 40},
                           'absent_anchor_missing': {base: None}}.get(name)
                 if anchor:  # the base is read for the anchor only after the repository's own name
                     self.host.on_repository_read = lambda: (self.host.hosted.update(anchor),
                                                             self.host.transport.update(
                                                                 {base: None} if name == 'absent_anchor_missing' else {}))
+                if 'rewritten' in name:  # the base containment read fails first: the closure itself refuses
+                    self.assertEqual(self.here('resume', '--mission', str(self.directory))[1]['reasons'],
+                                     ['REMOTE_REF_AMBIGUOUS'])
+                    self.assertEqual(self.host.mutations.count('delete'), 0)
+                    self.assertNotIn('retire', [e['step'] for e in self.events() if e['event'] == 'done'])
+                    continue
                 self.assertEqual(self.retirement(), expected)
                 self.assertEqual(self.host.mutations.count('delete'), deletes)
                 done = [e['step'] for e in self.events() if e['event'] == 'done']
@@ -1904,11 +1925,14 @@ class SharedClosureInvariantTests(unittest.TestCase):
         self.host.transport[head] = None
         real = self.host.git_transport
 
+        armed = []
+
         def failing(*args, **kwargs):
-            if args[0] == 'ls-remote' and args[-1] == base:
+            if armed and args[0] == 'ls-remote' and args[-1] == base:
                 raise native.d.Rejected('NATIVE_COMMAND_FAILED')
             return real(*args, **kwargs)
 
+        self.host.on_repository_read = lambda: armed.append(1)
         with patch.object(self.host, 'git_transport', failing):  # the anchor read by transport fails
             self.assertTrue(self.retirement().startswith('RETAINED:'))
         self.assertEqual(self.host.mutations.count('delete'), 0)

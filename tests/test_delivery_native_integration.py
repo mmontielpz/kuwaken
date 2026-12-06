@@ -605,7 +605,11 @@ class HostedDouble(native.NativeRemote):
     def gh_json(self, *args):
         return self.gh_response(*args)
 
+    transport_url = None  # what the repository's Git configuration turns the destination into
+
     def git_transport(self, *args, **kwargs):
+        if args[0] == 'ls-remote' and '--get-url' in args:
+            return ((self.transport_url or args[-1]) + '\n').encode()
         if args[0] == 'ls-remote':
             value = self.remote_head if args[-1] == self.ref_name else self.request['base_sha']
             return f'{value}\t{args[-1]}\n'.encode() if value is not None else b''
@@ -988,6 +992,62 @@ class NativeCLITests(unittest.TestCase):
                 trailing_garbage=b'[] x', empty_body=b'').items():
             with self.subTest(body=name), self.assertRaisesRegex(d.Rejected, '^REMOTE_REF_UNKNOWN$'):
                 self.listing(body=body)
+
+    def test_non_json_constants_make_the_answer_unknown(self):
+        row = '{"ref": "refs/heads/feature/test-2", "object": {"type": "commit", "sha": "%s"%s}%s}' % ('b' * 40, '%s', '%s')
+        for constant in ('NaN', 'Infinity', '-Infinity'):
+            for name, body in dict(
+                    object_field=('[' + row % (', "x": ' + constant, '') + ']'),
+                    row_field=('[' + row % ('', ', "x": ' + constant) + ']'),
+                    beside_exact=('[' + json.dumps(self.row()) + ', ' + row % ('', ', "x": ' + constant) + ']'),
+                    whole_answer=constant).items():
+                with self.subTest(constant=constant, where=name), \
+                        self.assertRaisesRegex(d.Rejected, '^REMOTE_REF_UNKNOWN$'):
+                    self.listing(body=body.encode())
+
+    def corroborate(self, reported, name='o/r', confirmed=(None, 'a' * 40)):
+        with patch('ai_sdlc.delivery_native.shutil.which', side_effect=['/bin/git', '/bin/gh']):
+            remote = native.NativeRemote(self.repo, self.request, self.private)
+        remote.name = name
+        answer = (reported if isinstance(reported, Exception) else None)
+        with patch.object(remote, 'confirmed_ref', side_effect=list(confirmed)), \
+                patch.object(remote, 'gh_json', side_effect=answer, return_value=reported):
+            return remote.corroborated_absence('refs/heads/feature/test')
+
+    def test_the_canonical_name_is_compared_as_ascii_text(self):
+        self.assertTrue(self.corroborate({'full_name': 'o/r'}))
+        self.assertTrue(self.corroborate({'full_name': 'O/R'}))  # GitHub reports its own capitalisation
+        for name, reported in dict(
+                kelvin_sign=('o/k', {'full_name': 'o/\u212a'}), dotless_i=('o/i', {'full_name': 'o/\u0131'}),
+                sharp_s=('o/ss', {'full_name': 'o/\u00df'}), other_repo=('o/r', {'full_name': 'o/s'}),
+                trailing_space=('o/r', {'full_name': 'o/r '}), newline=('o/r', {'full_name': 'o/r\n'}),
+                empty=('o/r', {'full_name': ''}), none=('o/r', {'full_name': None}), absent_key=('o/r', {}),
+                not_a_mapping=('o/r', ['o/r']), no_answer=('o/r', native.d.Rejected('NATIVE_COMMAND_FAILED'))).items():
+            with self.subTest(name=name), self.assertRaisesRegex(d.Rejected, '^REMOTE_REF_UNKNOWN$'):
+                self.corroborate(reported[1], name=reported[0])
+
+    def test_the_transport_must_reach_the_named_destination(self):
+        with patch('ai_sdlc.delivery_native.shutil.which', side_effect=['/bin/git', '/bin/gh']):
+            remote = native.NativeRemote(self.repo, self.request, self.private)
+        seen = []
+
+        def transport(*args, **kwargs):
+            seen.append(args)
+            if '--get-url' in args:
+                return (rewritten + '\n').encode()
+            return b''
+
+        for rewritten, ok in ((remote.destination, True), ('https://github.com/other/r.git', False),
+                              (remote.destination + '/', False), ('', False)):
+            seen.clear()
+            with self.subTest(url=rewritten), patch.object(remote, 'git_transport', transport), \
+                    patch.object(remote, 'hosted_ref', return_value=None):
+                if ok:
+                    self.assertIsNone(remote.confirmed_ref('refs/heads/feature/test'))
+                else:
+                    with self.assertRaisesRegex(d.Rejected, '^REMOTE_REF_AMBIGUOUS$'):
+                        remote.confirmed_ref('refs/heads/feature/test')
+                    self.assertFalse([a for a in seen if '--get-url' not in a])  # no ref is read from it
 
     def test_the_requested_branch_is_held_to_the_same_name_rules(self):
         with patch('ai_sdlc.delivery_native.shutil.which', side_effect=['/bin/git', '/bin/gh']):
