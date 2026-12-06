@@ -215,15 +215,19 @@ def _sync(path):
 
 
 def _sync_names(directory):
-    """Sync every parent that may hold a name this user created, up to the first directory it does not own."""
-    current = directory
-    while current != current.parent and current.lstat().st_uid == os.geteuid():
+    """Sync every directory above this one, up to the filesystem root.
+
+    Who owns a directory now, or may write to it, says nothing about whether a name below it was ever made
+    durable. Any directory that cannot be synced therefore leaves durability unknown."""
+    for path in directory.resolve().parents:
         try:
-            _sync(current.parent)
-        except PermissionError:
-            if os.access(str(current.parent), os.W_OK):
-                raise  # unreadable, yet a name could have been created there
-        current = current.parent
+            fd = os.open(str(path), os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError:
+            raise d.Rejected('ACCEPTANCE_DURABILITY_UNKNOWN') from None
 
 
 @contextlib.contextmanager
@@ -913,7 +917,8 @@ class Closure:
                   and self.accepted['base_sha'] == gate1['base_sha'], 'ACCEPTANCE_GRANT_MISMATCH')
         self.journal = ClosureJournal(directory / 'closure.jsonl', gate1['repository'], repo, create=False)
         accepted = self._events('accept')
-        if len(accepted) != 1 or accepted[0]['grant_sha256'] != self.accepted['digest']:
+        if len(accepted) != 1 or (accepted[0]['grant_sha256'], accepted[0]['candidate']) != (
+                self.accepted['digest'], self.accepted['candidate_sha']):
             self.journal.close()
             raise d.Rejected('GRANT_ALTERED')
         try:  # an acceptance never carries over to a different delivered candidate

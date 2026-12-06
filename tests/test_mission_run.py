@@ -2,6 +2,7 @@
 import contextlib
 import copy
 import fcntl
+import itertools
 import json
 import os
 from pathlib import Path
@@ -1864,7 +1865,33 @@ class SharedClosureInvariantTests(unittest.TestCase):
         self.host.hosted.clear()
         self.assertEqual((self.retirement(), self.host.mutations.count('delete')), ('RETIRED', 1))
 
+    def test_a_partly_malformed_listing_never_certifies_retirement(self):
+        self.retained()
+        self.host.remote_head = None  # transport reports the branch gone
+        rows = json.dumps([{'ref': 'refs/heads/feature/test-2', 'object': {}}]).encode()
+        real = self.host.listing
+
+        def listing(path):
+            if path.endswith('/feature/test'):
+                return b'HTTP/2.0 200 OK\n\r\n\r\n' + rows
+            return real(path)
+
+        with patch.object(self.host, 'listing', listing):
+            self.assertEqual(self.retirement(), 'RETAINED:REMOTE_REF_UNKNOWN')
+        self.assertNotIn('retire', [e['step'] for e in self.events() if e['event'] == 'done'])
+
     # ---- 4. serialized, durable publication ----
+
+    def test_a_pair_that_names_different_candidates_is_refused_and_preserved(self):
+        self.accepted()
+        journal = self.directory / 'closure.jsonl'
+        grant = json.loads((self.directory / 'acceptance.json').read_bytes())['digest']
+        journal.unlink()
+        with run.ClosureJournal(journal, self.request['repository'], self.repo) as local:
+            local.append('accept', grant_sha256=grant, candidate='f' * 40)
+        data, before = journal.read_bytes(), list(self.host.mutations)
+        self.assertEqual(self.here('resume')[1]['reasons'], ['GRANT_ALTERED'])
+        self.assertEqual((journal.read_bytes(), self.host.mutations), (data, before))
 
     @contextlib.contextmanager
     def locked(self):
@@ -1968,12 +1995,13 @@ class SharedClosureInvariantTests(unittest.TestCase):
         return json.loads(stdout.getvalue().splitlines()[-1])
 
     def test_a_fault_at_any_publication_step_leaves_a_recoverable_state(self):
-        for mode in ('before', 'after', 'partial'):
+        for mode, orphaned in itertools.product(('before', 'after', 'partial'), (False, True)):
             nth = 0
             while True:
                 nth += 1
                 self.fresh()
                 self.delivered()
+                orphan = self.journal_alone() if orphaned else None
                 before = list(self.host.mutations)
                 with self.fault(nth, mode) as (seen, stdin_type):
                     result = self.capture_with(stdin_type)
@@ -1983,7 +2011,7 @@ class SharedClosureInvariantTests(unittest.TestCase):
                 operation = seen[-1]
                 if mode == 'partial' and operation != 'write':
                     continue
-                with self.subTest(mode=mode, nth=nth, operation=operation):
+                with self.subTest(mode=mode, orphaned=orphaned, nth=nth, operation=operation):
                     self.assertEqual((result['phase'], self.host.mutations), ('UNKNOWN', before), result)
                     if (self.directory / 'acceptance.json').exists():
                         _, result, _ = self.here('resume')
@@ -1991,6 +2019,9 @@ class SharedClosureInvariantTests(unittest.TestCase):
                         _, result, _ = self.accept()
                     self.assertEqual(result.get('phase'), 'CLOSED', result)
                     self.assertEqual(self.host.mutations, before + ['ready', 'merge'])
+                    if orphaned:  # an earlier journal is moved aside whole, never lost
+                        kept = [p.read_bytes() for p in self.directory.glob('closure*.jsonl')]
+                        self.assertIn(orphan, [data[:len(orphan)] for data in kept])
             self.assertGreater(nth, 8, 'the publication window was not exercised')
 
     def journal_alone(self):
@@ -2125,12 +2156,6 @@ class SharedClosureInvariantTests(unittest.TestCase):
         info = os.stat(path)
         return info.st_dev, info.st_ino
 
-    def owned_parents(self):
-        current, found = self.directory, []
-        while current.stat().st_uid == os.geteuid():
-            current = current.parent
-            found.append(current)
-        return found
 
     def test_names_are_durable_before_closure_launches_anything(self):
         self.accepted()  # a pair that this process did not sync, as one written by the baseline
@@ -2139,7 +2164,7 @@ class SharedClosureInvariantTests(unittest.TestCase):
             self.assertEqual(self.here('resume')[1]['phase'], 'CLOSED')
         early = trail[:trail.index('ready')]
         wanted = [self.directory / 'acceptance.json', self.directory / 'closure.jsonl', self.directory,
-                  *self.owned_parents()]
+                  *self.directory.parents]  # up to the root, whoever owns them
         self.assertEqual([str(p) for p in wanted if self.inode(p) not in early], [])
 
     def test_the_receipt_is_durable_before_the_branch_is_deleted(self):
@@ -2156,27 +2181,35 @@ class SharedClosureInvariantTests(unittest.TestCase):
     def test_unconfirmed_durability_admits_nothing(self):
         self.accepted()
         before = list(self.host.mutations)
-        parent, real_open, real_access = str(self.directory.parent), os.open, os.access
-        real_sync = os.fsync
+        top = self.directory.parents[len(self.directory.parents) - 2]  # just below the root: not this user's
+        real_open, real_access, real_sync = os.open, os.access, os.fsync
 
-        def sync(fd):
-            if os.fstat(fd).st_ino == os.stat(self.directory).st_ino:
-                raise OSError(5, 'io')
-            return real_sync(fd)
+        def sync_failing(target):
+            def sync(fd):
+                info = os.fstat(fd)
+                if (info.st_dev, info.st_ino) == self.inode(target):
+                    raise OSError(5, 'io')
+                return real_sync(fd)
+            return sync
 
-        def denied(path, *args, **kwargs):
-            if str(path) == parent:
-                raise PermissionError(13, 'denied')
-            return real_open(path, *args, **kwargs)
+        def unreadable(target):
+            def denied(path, *args, **kwargs):
+                if str(path) == str(target):
+                    raise PermissionError(13, 'denied')
+                return real_open(path, *args, **kwargs)
+            return denied
 
-        with patch.object(os, 'fsync', sync):
-            self.assertEqual(self.here('resume')[1]['reasons'], ['ACCEPTANCE_DURABILITY_UNKNOWN'])
-        with patch.object(os, 'open', denied):  # unreadable although this user can create names in it
-            self.assertEqual(self.here('resume')[1]['reasons'], ['ACCEPTANCE_DURABILITY_UNKNOWN'])
+        for target in (self.directory, self.directory.parent, top):
+            with self.subTest(sync=str(target)), patch.object(os, 'fsync', sync_failing(target)):
+                self.assertEqual(self.here('resume')[1]['reasons'], ['ACCEPTANCE_DURABILITY_UNKNOWN'])
+        for target, writable in itertools.product((self.directory.parent, top), (True, False)):
+            access = lambda p, mode, t=target: writable if str(p) == str(t) else real_access(p, mode)
+            with self.subTest(unreadable=str(target), writable=writable), \
+                    patch.object(os, 'open', unreadable(target)), patch.object(os, 'access', access):
+                # present permissions say nothing about whether a name beneath was ever made durable
+                self.assertEqual(self.here('resume')[1]['reasons'], ['ACCEPTANCE_DURABILITY_UNKNOWN'])
         self.assertEqual(self.host.mutations, before)
-        with patch.object(os, 'open', denied), patch.object(
-                os, 'access', lambda p, mode: False if str(p) == parent else real_access(p, mode)):
-            self.assertEqual(self.here('resume')[1]['phase'], 'CLOSED')  # nothing there could be ours to create
+        self.assertEqual(self.here('resume')[1]['phase'], 'CLOSED')
 
     # ---- 6. compatibility ----
 

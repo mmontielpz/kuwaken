@@ -194,15 +194,15 @@ class NativeRemote:
             rows = json.loads(body, object_pairs_hook=d.object_pairs)
         except (ValueError, UnicodeError, RecursionError, d.Rejected):
             raise d.Rejected('REMOTE_REF_UNKNOWN') from None
-        d.require(isinstance(rows, list) and all(
-            isinstance(row, dict) and isinstance(row.get('ref'), str) and row['ref'].startswith(ref)
-            and isinstance(row.get('object'), dict) for row in rows), 'REMOTE_REF_UNKNOWN')
-        found = [row['object'] for row in rows if row['ref'] == ref]
-        if not found:
-            return None
-        d.require(len(found) == 1 and found[0].get('type') == 'commit' and d.oid(found[0].get('sha')),
-                  'REMOTE_REF_UNKNOWN')
-        return found[0]['sha']
+        tips = {}
+        d.require(isinstance(rows, list), 'REMOTE_REF_UNKNOWN')
+        for row in rows:  # every row, not only the one asked for: a partly malformed answer proves nothing
+            name, target = (row.get('ref'), row.get('object')) if isinstance(row, dict) else (None, None)
+            d.require(isinstance(name, str) and name.startswith(ref) and d.ref(name) and name not in tips
+                      and isinstance(target, dict) and target.get('type') == 'commit' and d.oid(target.get('sha')),
+                      'REMOTE_REF_UNKNOWN')
+            tips[name] = target['sha']
+        return tips.get(ref)
 
     def confirmed_ref(self, ref):
         """The hosted answer, refused when Git transport to the destination says otherwise."""

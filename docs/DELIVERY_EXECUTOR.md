@@ -498,7 +498,7 @@ neither; none binds base, checks, holds or expiry at the host.
 
 **Hosted facts.** The accepted base, merge containment, and the mission branch's
 presence, tip and containment for retirement are read from the named repository's
-API (`git/matching-refs`). A branch is present when exactly that name is listed,
+API (`git/matching-refs`). Every listed row must be well formed. A branch is present when exactly that name is listed,
 absent only when a successful unpaginated listing does not hold it, and otherwise
 unknown (`REMOTE_REF_UNKNOWN`), which authorizes and certifies nothing. Where Git
 transport is also read and disagrees, closure refuses (`REMOTE_REF_DISAGREEMENT`).
@@ -511,8 +511,11 @@ wait or stop while the host cannot be read.
 mission directory (`ACCEPTANCE_LOCKED`). The journal and then `acceptance.json`
 are each staged, synced and renamed into place; the record is published last.
 Before closure uses a pair, including one written by an older version, it syncs
-both files, the directory and the parents that may hold names this user created,
-or refuses with `ACCEPTANCE_DURABILITY_UNKNOWN`.
+both files, the mission directory and every directory above it up to the
+filesystem root, or refuses with
+`ACCEPTANCE_DURABILITY_UNKNOWN`. A directory on that path that this user cannot
+read or sync therefore blocks both capture and closure. The record and the
+journal's `accept` entry must name the same acceptance and candidate.
 
 | Found after an interruption | Behaviour |
 |---|---|

@@ -939,7 +939,15 @@ class NativeCLITests(unittest.TestCase):
             not_a_row=dict(rows=['x']), foreign_ref=dict(rows=[row('refs/heads/other')]),
             duplicate=dict(rows=[exact, exact]), tag=dict(rows=[row('refs/heads/feature/test', kind='tag')]),
             bad_sha=dict(rows=[row('refs/heads/feature/test', 'xyz')]),
-            no_object=dict(rows=[{'ref': 'refs/heads/feature/test'}]))
+            no_object=dict(rows=[{'ref': 'refs/heads/feature/test'}]),
+            # one malformed row spoils the listing, whether or not it names the branch asked for
+            sibling_empty_object=dict(rows=[{'ref': other['ref'], 'object': {}}]),
+            sibling_without_sha=dict(rows=[{'ref': other['ref'], 'object': {'type': 'commit'}}]),
+            sibling_bad_sha=dict(rows=[row(other['ref'], 'xyz')]),
+            sibling_tag=dict(rows=[row(other['ref'], kind='tag')]),
+            sibling_beside_a_match=dict(rows=[exact, {'ref': other['ref'], 'object': {}}]),
+            sibling_twice=dict(rows=[other, other]),
+            sibling_not_a_ref=dict(rows=[row('refs/heads/feature/test x')]))
         for name, answer in unknown.items():
             with self.subTest(name=name), self.assertRaisesRegex(d.Rejected, '^REMOTE_REF_UNKNOWN$'):
                 self.listing(**answer)
