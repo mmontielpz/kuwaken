@@ -1132,6 +1132,8 @@ class Closure:
         guard()
         d.require(self.clock() < self.accepted['expires_at'], 'GRANT_EXPIRED')  # the guard itself takes time
         self._append('begin', step=name)
+        # Last check before dispatch: writing the durable entry takes time too. The recorded attempt stays.
+        d.require(self.clock() < self.accepted['expires_at'], 'GRANT_EXPIRED')
         cause = None
         try:
             mutate()

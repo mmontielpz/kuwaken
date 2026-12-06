@@ -355,15 +355,16 @@ contract and commit chain, carries both `NOT_OBSERVED` labels and has no
 The base tip must be the same from Git transport and from the GitHub API, so a
 local URL rewrite cannot supply it, and the post-merge containment check uses the
 GitHub API alone. (Native and imported closure still read that containment tip
-through Git transport.) Acceptance expiry is checked again after the guard, so
-slow reads cannot carry a mutation past it. Before ready and merge, the chain is read
-first and the pull request, base and checks last. A change between that last read
+through Git transport.) Before ready and merge, the chain is read first and the
+pull request, base and checks last. [Acceptance expiry](#acceptance-expiry)
+applies. A change between that last read
 and the hosted mutation is still possible: ready has no head condition, and merge
 is conditioned on the head only. A base that moved in that window is detected
 afterwards by the merge-parent check, which writes no receipt but does not undo
 the merge.
 
-`mission resume` continues an interrupted closure. A mutation whose effect is
+`mission resume` continues an interrupted closure, unless its
+[journal is damaged](#damaged-closure-journal). A mutation whose effect is
 observed is not repeated; one that was attempted with no observed effect stops as
 `CLOSURE_OUTCOME_UNRESOLVED` for manual inspection. An interrupted capture can be
 repeated. Branch retirement is not offered. If the base moves after acceptance,
@@ -545,6 +546,46 @@ is outside volatile locations and holds no `hold` file. The checkout that delive
 usually still holds the branch: it must leave that branch before a later `resume`
 can retire it. Deletion is a non-force push guarded by the expected tip; the local
 branch is never deleted. A retained branch leaves the closure complete.
+
+### Acceptance expiry
+
+For every closure, whether native, imported or adopted, expiry is checked before
+the guard, after it, and again after the durable `begin` entry, immediately before
+ready, merge or branch deletion is dispatched. If it has passed, nothing is
+dispatched and the result is `GRANT_EXPIRED` (a retained branch reports
+`RETAINED:GRANT_EXPIRED`). When expiry is found after `begin`, that entry remains:
+a later run observes the remote state and, seeing no effect, stops as
+`CLOSURE_OUTCOME_UNRESOLVED` without attempting the step.
+
+A window remains between this last check and the moment the hosted service applies
+the mutation. Process start, local preparation (branch deletion runs its push
+guard first), network delay and hosted processing all happen after the check, and
+neither ready nor merge carries the expiry to the host. A mutation can therefore
+take effect shortly after expiry. The check uses the local clock.
+
+### Damaged closure journal
+
+A partial or altered `closure.jsonl`, for example after a crash or a full disk
+during an append, is refused as `JOURNAL_TORN_TAIL`, `JOURNAL_INVALID` or
+`JOURNAL_CHAIN_BROKEN`. Nothing is dispatched from such a journal. KUWAKEN has no
+command that repairs it, and does not repair it automatically. Recover by hand, in
+this order:
+
+1. Stop. Do not run `mission accept` in the same directory, delivery recovery
+   commands against this file, or any ready, merge or delete command.
+2. Preserve the evidence: copy the whole mission directory to a private location
+   outside the repository and record SHA-256 digests of the copies. Do not edit,
+   truncate, rename or delete the originals.
+3. Reconcile the remote state, read-only: the pull request state and head; if
+   merged, the merge commit, its parents and tree; the base branch tip and whether
+   it contains the merge; the mission branch ref; and the required and security
+   checks on the candidate and merge commits. The last readable entries say what
+   may have been attempted, not what took effect.
+4. Record those observations, with their source and time, beside the copies. Do not
+   write or complete a `closure-receipt.json` by hand.
+5. Only then decide whether anything further is needed. Any further mutation needs
+   the owner's new, explicit authorization against the reconciled state; the damaged
+   record authorizes nothing more. A step already applied is not repeated.
 
 ### Limits
 

@@ -160,6 +160,25 @@ def _clock_expiring(expired):
     return patch.object(run.Closure, '__init__', init)
 
 
+@contextlib.contextmanager
+def _expiring_after_begin(step):
+    """Authority runs out while the durable begin entry of `step` is being written."""
+    written, real = [], run.ClosureJournal.append
+
+    def append(journal, event, **fields):
+        entry = real(journal, event, **fields)
+        if event == 'begin' and fields.get('step') == step:
+            written.append(1)
+        return entry
+
+    with patch.object(run.ClosureJournal, 'append', append), _clock_expiring(lambda: bool(written)):
+        yield
+
+
+def _closure_events(directory):
+    return [json.loads(line) for line in (directory / 'closure.jsonl').read_text().splitlines()]
+
+
 class LifecycleTests(unittest.TestCase):
     git = fx.NativeCLITests.git
 
@@ -236,6 +255,48 @@ class LifecycleTests(unittest.TestCase):
         with patch.object(run, '_acceptable', side_effect=acceptable), _clock_expiring(lambda: len(seen) >= 2):
             code, result, _ = self.accept()  # the first call is Gate 2 itself; the second precedes ready
         self.assertEqual((result['reasons'], self.host.mutations), (['GRANT_EXPIRED'], before), result)
+
+    def test_native_authority_that_expires_during_the_begin_write_starts_no_mutation(self):
+        for step, done in (('ready', []), ('merge', ['ready'])):
+            with self.subTest(step=step):
+                self.fresh()
+                self.delivered()
+                before = list(self.host.mutations)
+                with _expiring_after_begin(step):
+                    _, result, _ = self.accept()
+                self.assertEqual((result['reasons'], self.host.mutations), (['GRANT_EXPIRED'], before + done), result)
+                self.assertFalse((self.directory / 'closure-receipt.json').exists())
+                # The attempt stays recorded, so even a clock that reads earlier does not repeat or start it.
+                _, result, _ = self.here('resume')
+                self.assertEqual((result['reasons'], self.host.mutations),
+                                 (['CLOSURE_OUTCOME_UNRESOLVED'], before + done), result)
+
+    def test_authority_that_expires_during_the_retire_begin_write_keeps_the_branch(self):
+        self.merged_with_retirement()
+        self.git('switch', '--detach')
+        with _expiring_after_begin('retire'):
+            self.assertEqual(self.retirement(), 'RETAINED:GRANT_EXPIRED')
+        self.assertNotIn('delete', self.host.mutations)
+        self.assertEqual(self.retirement(), 'RETAINED:CLOSURE_OUTCOME_UNRESOLVED')
+        self.assertNotIn('delete', self.host.mutations)
+
+    def test_a_damaged_closure_journal_is_refused_and_left_as_found(self):
+        self.delivered()
+        self.host.trunk = {}
+        self.accept()
+        path = self.directory / 'closure.jsonl'
+        intact = path.read_bytes()
+        before = list(self.host.mutations)
+        for name, damaged, reason in (
+            ('torn tail', intact + b'{"v":1,"seq"', 'JOURNAL_TORN_TAIL'),
+            ('cut entry', intact[:-7], 'JOURNAL_TORN_TAIL'),
+            ('garbled entry', intact.replace(b'"event":"done"', b'"event":"gone"', 1), 'JOURNAL_INVALID'),
+        ):
+            with self.subTest(name=name):
+                path.write_bytes(damaged)
+                _, result, _ = self.here('resume')
+                self.assertEqual((result['reasons'], self.host.mutations, path.read_bytes()),
+                                 ([reason], before, damaged), result)
 
     def test_grant_resume_accept_reaches_verified_closure_without_prompts_or_files(self):
         candidate = self.delivered()
@@ -2168,6 +2229,21 @@ class AdoptionTests(unittest.TestCase):
                 self.assertEqual((result['reasons'], self.host.mutations), (['GRANT_EXPIRED'], done), result)
                 begun = [json.loads(line) for line in (self.directory / 'closure.jsonl').read_text().splitlines()]
                 self.assertEqual([e['step'] for e in begun if e['event'] == 'begin'], done)
+
+    def test_authority_that_expires_during_the_begin_write_starts_no_adopted_mutation(self):
+        for step, done in (('ready', []), ('merge', ['ready'])):
+            with self.subTest(step=step):
+                self.fresh()
+                self.ready_chain()
+                with _expiring_after_begin(step):
+                    _, result, _ = self.adopt()
+                self.assertEqual((result['reasons'], self.host.mutations), (['GRANT_EXPIRED'], done), result)
+                self.assertEqual([e['step'] for e in _closure_events(self.directory) if e['event'] == 'begin'],
+                                 done + [step])
+                self.assertFalse((self.directory / 'closure-receipt.json').exists())
+                _, result, _ = self.resume()
+                self.assertEqual((result['reasons'], self.host.mutations), (['CLOSURE_OUTCOME_UNRESOLVED'], done),
+                                 result)
 
     def test_an_interrupted_journal_write_does_not_block_recapture(self):
         for which, keep in ((1, 0), (1, 2), (2, 2)):  # the header write or the accept write; nothing or half
