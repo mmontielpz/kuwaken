@@ -903,6 +903,8 @@ class Closure:
         accepted, request = self.accepted, self.request
         candidate, number = accepted['candidate_sha'], accepted['pr_number']
         remote = native.NativeRemote(self.repo, request, str(self.directory))
+        remote.requires_authority = True  # the acceptance must still hold when each mutating process is created
+        remote.authority = lambda: d.require(self.clock() < accepted['expires_at'], 'GRANT_EXPIRED')
         remote.preflight()
 
         def state():

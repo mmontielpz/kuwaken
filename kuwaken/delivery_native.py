@@ -113,11 +113,25 @@ class NativeRemote:
                     if not key.startswith('GIT_') and key not in ('GH_REPO', 'GH_DEBUG', 'GH_FORCE_TTY')}
         self.env.update(LC_ALL='C', GH_HOST='github.com', GH_PROMPT_DISABLED='1',
                         GH_NO_UPDATE_NOTIFIER='1', GH_NO_EXTENSION_UPDATE_NOTIFIER='1')
+        self.authority, self.requires_authority = None, False  # set by an owner whose grant must hold at launch
 
-    def run(self, tool, args, *, env=None, ok=(0,), input_data=None):
+    def _authorize(self):
+        """Ask the owner of this adapter whether its authorization still holds.
+
+        Called immediately before the application creates a process that can change hosted state. It controls
+        only that launch: a remote effect may happen later than the check, and a local clock cannot bound it."""
+        if self.requires_authority:
+            d.require(callable(self.authority), 'LAUNCH_AUTHORITY_MISSING')
+        if self.authority is not None:
+            self.authority()
+
+    def run(self, tool, args, *, env=None, ok=(0,), input_data=None, mutates=False):
+        argv, env = [tool, *args], self.env if env is None else env
+        input_data = input_data if input_data is not None else b''
+        if mutates:
+            self._authorize()  # after everything is prepared, directly before the process is created
         try:
-            result = subprocess.run([tool, *args], cwd=self.repo, env=self.env if env is None else env,
-                                    input=input_data if input_data is not None else b'', capture_output=True,
+            result = subprocess.run(argv, cwd=self.repo, env=env, input=input_data, capture_output=True,
                                     timeout=60, check=False)
         except (OSError, subprocess.SubprocessError):
             raise d.Rejected('NATIVE_COMMAND_OUTCOME_UNKNOWN') from None
@@ -125,7 +139,7 @@ class NativeRemote:
         d.require(result.returncode in ok, 'NATIVE_COMMAND_FAILED')
         return result
 
-    def git_transport(self, *args, hooks=None, guard=None):
+    def git_transport(self, *args, hooks=None, guard=None, mutates=False):
         env = dict(self.env, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
                    GIT_TERMINAL_PROMPT='0', GIT_NO_REPLACE_OBJECTS='1')
         argv = ['--no-optional-locks', '-c', 'http.followRedirects=false', '-c', 'credential.helper=',
@@ -134,7 +148,7 @@ class NativeRemote:
         if hooks is not None:
             argv.extend(['-c', 'core.hooksPath=' + str(hooks)])
             env.update(guard)
-        return self.run(self.git, [*argv, *args], env=env).stdout
+        return self.run(self.git, [*argv, *args], env=env, mutates=mutates).stdout
 
     def gh_json(self, *args):
         data = self.run(self.gh, args).stdout
@@ -192,7 +206,7 @@ class NativeRemote:
             self.run(str(hook), [destination, destination], env=dict(self.env, **guard), input_data=line)
             source = '' if set(sha) == {'0'} else sha  # an all-zero object is a deletion
             self.git_transport('push', '--porcelain', '--', destination, source + ':' + ref,
-                               hooks=folder, guard=guard)
+                               hooks=folder, guard=guard, mutates=True)
 
     def push(self, destination, ref, sha, expected):
         d.require(destination == self.destination and ref == self.ref_name and d.oid(sha)
@@ -228,12 +242,12 @@ class NativeRemote:
                 'merge_sha': merged.get('oid') if isinstance(merged, dict) else None}
 
     def mark_ready(self, number):
-        self.run(self.gh, ['pr', 'ready', str(number), '-R', 'github.com/' + self.name])
+        self.run(self.gh, ['pr', 'ready', str(number), '-R', 'github.com/' + self.name], mutates=True)
 
     def merge(self, number, sha):
         d.require(d.oid(sha), 'INVALID_SHA')
         self.run(self.gh, ['pr', 'merge', str(number), '-R', 'github.com/' + self.name, '--merge',
-                           '--match-head-commit', sha])
+                           '--match-head-commit', sha], mutates=True)
 
     def commit_object(self, sha):
         d.require(d.oid(sha), 'INVALID_SHA')
@@ -323,7 +337,7 @@ class NativeRemote:
         if self.find_pr(identity) is None:
             self.run(self.gh, ['pr', 'create', '-R', 'github.com/' + self.name, '--draft',
                                '--head=' + self.head, '--base=' + identity['base'],
-                               '--title=' + identity['title'], '--body=' + identity['body']])
+                               '--title=' + identity['title'], '--body=' + identity['body']], mutates=True)
 
     def ci(self, number):
         needed = set(self.request['required_ci'])
@@ -418,6 +432,8 @@ def _execute(argv):
 def _deliver(repo, path, source, value, name, email, attempt, candidate, mission):
     request = value['request']
     remote = NativeRemote(repo, request, path.parent)
+    if mission is not None:  # the grant must still hold when each mutating process is created
+        remote.requires_authority, remote.authority = True, mission._live
     expected = request['remote']['expected_sha']
 
     def settle():

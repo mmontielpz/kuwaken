@@ -1092,5 +1092,87 @@ class NativeCLITests(unittest.TestCase):
         self.assertEqual(list(self.private.glob('kuwaken-push-*')), [])
 
 
+class RealAdapterLaunchTests(unittest.TestCase):
+    """The real adapter asks its authority immediately before creating any mutating process."""
+    git = NativeCLITests.git
+
+    def setUp(self):
+        NativeCLITests.setUp(self)
+        with patch('kuwaken.delivery_native.shutil.which', side_effect=['/bin/git', '/bin/gh']):
+            self.remote = native.NativeRemote(self.repo, self.request, self.private)
+        self.calls, self.asked = [], []
+        self.remote.requires_authority, self.remote.authority = True, self.authority
+        self.remote.check_base = lambda sha: None
+        self.remote.ref = lambda *a: self.sha
+        self.remote.find_pr = lambda identity: None
+        self.remote.check_hooks = lambda: None
+        self.sha = 'a' * 40
+        self.expired = False
+
+    def authority(self):
+        self.asked.append(len(self.calls))  # how many processes already existed when authority was asked
+        if self.expired:
+            raise d.Rejected('GRANT_EXPIRED')
+
+    def fake_run(self, argv, **kwargs):
+        self.calls.append([str(a) for a in argv])
+        return subprocess.CompletedProcess(argv, 0, b'', b'')
+
+    def launch(self, action):
+        with patch('kuwaken.delivery_native.subprocess.run', self.fake_run):
+            if action == 'ready':
+                self.remote.mark_ready(7)
+            elif action == 'merge':
+                self.remote.merge(7, self.sha)
+            elif action == 'create_pr':
+                self.remote.create_pr(self.remote.identity(self.sha))
+            elif action == 'push':
+                self.remote._guarded_push(self.remote.destination, self.remote.ref_name, self.sha, None)
+            else:
+                self.remote.delete_ref(self.sha)
+
+    MUTATING = {'ready': ('pr', 'ready'), 'merge': ('pr', 'merge'), 'create_pr': ('pr', 'create'),
+                'push': ('push',), 'delete_ref': ('push',)}
+
+    def mutating(self, action):
+        return [c for c in self.calls if all(w in c for w in self.MUTATING[action])]
+
+    def test_each_launch_asks_authority_first_and_expiry_creates_no_process(self):
+        for action in self.MUTATING:
+            for expired in (False, True):
+                self.calls.clear()
+                self.asked.clear()
+                self.expired = expired
+                with self.subTest(action=action, expired=expired):
+                    if expired:
+                        with self.assertRaisesRegex(d.Rejected, '^GRANT_EXPIRED$'):
+                            self.launch(action)
+                        self.assertEqual(self.mutating(action), [])  # no mutating process was ever created
+                    else:  # healthy control: the same launch goes through, asked after everything before it
+                        self.launch(action)
+                        self.assertEqual(len(self.mutating(action)), 1)
+                        self.assertEqual(self.asked[-1], self.calls.index(self.mutating(action)[0]))
+
+    def test_a_missing_or_invalid_authority_fails_closed_without_a_process(self):
+        for action in self.MUTATING:
+            for authority in (None, 'not callable'):
+                self.calls.clear()
+                self.remote.authority = authority
+                with self.subTest(action=action, authority=authority):
+                    with self.assertRaisesRegex(d.Rejected, '^LAUNCH_AUTHORITY_MISSING$'):
+                        self.launch(action)
+                    self.assertEqual(self.mutating(action), [])
+
+    def test_an_adapter_without_a_grant_still_launches_and_read_only_calls_never_ask(self):
+        self.remote.requires_authority, self.remote.authority = False, None
+        self.launch('ready')
+        self.assertEqual(len(self.mutating('ready')), 1)
+        self.remote.requires_authority, self.remote.authority = True, self.authority
+        self.expired = True
+        with patch('kuwaken.delivery_native.subprocess.run', self.fake_run):
+            self.remote.run('/bin/gh', ['pr', 'view', '7'])  # an observation is not a mutating launch
+        self.assertEqual(self.asked, [])
+
+
 if __name__ == '__main__':
     unittest.main()
