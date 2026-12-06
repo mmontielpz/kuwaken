@@ -16,10 +16,10 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import experience_support as sup
-from ai_sdlc import experience
-from ai_sdlc import experience_events as ev
-from ai_sdlc import experience_journal as jr
-from ai_sdlc import initializer as init
+from kuwaken import experience
+from kuwaken import experience_events as ev
+from kuwaken import experience_journal as jr
+from kuwaken import initializer as init
 
 ROOT = sup.ROOT
 EXPECTED_REASONS = set(ev.INIT_REASONS)
@@ -313,7 +313,7 @@ class UsageAndIsolation(InitJournalCase):
         self.assertFalse(self.journal.exists())
 
     def test_default_init_never_imports_the_experience_modules(self):  # J-16, CP-05
-        script = ('import sys\nfrom ai_sdlc import cli\n'
+        script = ('import sys\nfrom kuwaken import cli\n'
                   'repo = sys.argv[1]\n'
                   'for argv in (["init", "--help"], ["init", "--repo", repo], ["init", "--repo", repo, "--check"],\n'
                   '             ["init", "--repo", repo, "--apply"], ["init", "--repo", repo, "--apply"]):\n'
@@ -324,14 +324,14 @@ class UsageAndIsolation(InitJournalCase):
         self.assertEqual(done.stdout.strip().splitlines()[-1], '[]', done.stdout + done.stderr)
         self.assertTrue((self.destination / self.installer.MANIFEST).exists())
         used = subprocess.run([sys.executable, '-B', '-c',
-                               'import sys\nfrom ai_sdlc import cli\n'
+                               'import sys\nfrom kuwaken import cli\n'
                                'cli.main(["init", "--repo", sys.argv[1], "--check", "--journal", sys.argv[2], '
                                '"--repo-classification", "synthetic"])\n'
                                'print(sorted(m for m in sys.modules if "experience" in m))\n',
                                str(self.repo), str(self.journal)],
                               capture_output=True, text=True, cwd=str(ROOT),
                               env=dict(os.environ, PYTHONPATH=str(ROOT)), timeout=60)
-        self.assertIn('ai_sdlc.experience', used.stdout)
+        self.assertIn('kuwaken.experience', used.stdout)
         self.assertEqual(jr.validate_journal(str(self.journal)).count, 1)
 
     def test_bundle_is_unchanged_by_the_feature(self):  # J-16

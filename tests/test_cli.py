@@ -1,6 +1,6 @@
-"""Tests for the V2 command line (ai_sdlc): verifier parity, golden regression, fail-closed and no-write gates.
+"""Tests for the V2 command line (kuwaken): verifier parity, golden regression, fail-closed and no-write gates.
 
-Everything here is deterministic and offline. The CLI is exercised in subprocesses ("python3 -B -m ai_sdlc") so that
+Everything here is deterministic and offline. The CLI is exercised in subprocesses ("python3 -B -m kuwaken") so that
 real stdout, stderr and exit codes are compared with the existing verifier run directly.
 """
 
@@ -58,7 +58,7 @@ def cli_env(**extra):
 
 
 def run_cli(*args, cwd=None, env=None):
-    done = subprocess.run([sys.executable, '-B', '-m', 'ai_sdlc', *args], cwd=cwd, env=env or cli_env(),
+    done = subprocess.run([sys.executable, '-B', '-m', 'kuwaken', *args], cwd=cwd, env=env or cli_env(),
                           capture_output=True)
     return done.returncode, done.stdout, done.stderr
 
@@ -204,7 +204,7 @@ class CliPaths(unittest.TestCase):
         # a copy of the package whose parent has no scripts/verify_scope.py; the cwd holds a decoy verifier that
         # would print DECOY if the CLI resolved the verifier from the working directory instead of the module
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as decoy:
-            shutil.copytree(ROOT / 'ai_sdlc', Path(tmp) / 'ai_sdlc', ignore=shutil.ignore_patterns('__pycache__'))
+            shutil.copytree(ROOT / 'kuwaken', Path(tmp) / 'kuwaken', ignore=shutil.ignore_patterns('__pycache__'))
             (Path(decoy) / 'scripts').mkdir()
             (Path(decoy) / 'scripts' / 'verify_scope.py').write_text('print("DECOY")\n')
             code, out, err = run_cli('codes', cwd=decoy, env=cli_env(PYTHONPATH=tmp))
@@ -213,7 +213,7 @@ class CliPaths(unittest.TestCase):
         self.assertIn(b'verifier', err)
 
     def test_in_process_missing_or_symlinked_verifier_is_blocked(self):
-        from ai_sdlc import cli
+        from kuwaken import cli
         with tempfile.TemporaryDirectory() as tmp:
             missing = Path(tmp) / 'absent.py'
             link = Path(tmp) / 'link.py'
@@ -230,7 +230,7 @@ class CliPaths(unittest.TestCase):
                 self.assertIn('BLOCKED', err.getvalue())
 
     def test_signal_or_start_failure_is_blocked(self):
-        from ai_sdlc import cli
+        from kuwaken import cli
         err = io.StringIO()
         with mock.patch.object(cli.subprocess, 'run', side_effect=OSError('x')), mock.patch.object(sys, 'stderr', err):
             self.assertEqual(cli.main(['codes']), 2)
@@ -589,7 +589,7 @@ class CliGitMetadata(base_tests.Fixture):
         self.assertFalse(marker.exists(), 'a repository-defined program ran')
 
     def test_validators_unit_table(self):
-        from ai_sdlc import cli
+        from kuwaken import cli
         self.assertTrue(cli._oid_ok('0' * 40) and cli._oid_ok('f' * 64))
         for bad in ('', 'F' * 40, 'f' * 41, 'g' * 40, None, 5, ' ' + 'a' * 39, 'a' * 39 + '\n'):
             self.assertFalse(cli._oid_ok(bad), repr(bad))
@@ -643,7 +643,7 @@ class CliUnicodeDisplay(base_tests.Fixture):
 
     def run_status_inprocess(self, repo=None):
         import contextlib, io
-        from ai_sdlc import cli as cli_mod
+        from kuwaken import cli as cli_mod
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = cli_mod.main(['status', '--repo', str(repo or self.target)])
@@ -693,7 +693,7 @@ class CliUnicodeDisplay(base_tests.Fixture):
         self.assertIn('branch: UNKNOWN', text)
         self.assertNotIn('\ufffd', text)
         # in-process: a str holding a surrogate is unsafe, and printing never raises
-        from ai_sdlc import cli
+        from kuwaken import cli
         self.assertFalse(cli._display_safe('a\ud800b'))
         self.assertFalse(cli._ref_ok('refs/heads/a\ud800b'))
         self.assertIsNone(cli._safe_pointer('tasks/\ud800'))
@@ -755,7 +755,7 @@ class CliUnicodeDisplay(base_tests.Fixture):
                 self.assertNotIn(tail, text)
 
     def test_display_rules_unit_table(self):
-        from ai_sdlc import cli
+        from kuwaken import cli
         for label, char in UNSAFE_CHARS.items():
             self.assertFalse(cli._display_safe(f'a{char}b'), label)
             self.assertFalse(cli._ref_ok(f'refs/heads/a{char}b'), label)
@@ -771,7 +771,7 @@ class PreflightRemediation(unittest.TestCase):
     """Deterministic, offline coverage of the bounded preflight helpers (no provider or model is run)."""
 
     def setUp(self):
-        from ai_sdlc import preflight
+        from kuwaken import preflight
         self.pf = preflight
 
     def python_run(self, code, **kw):
@@ -1035,7 +1035,7 @@ class PreflightRemediation(unittest.TestCase):
     def test_preflight_output_is_identical_under_available_shells(self):
         shells = [path for path in (shutil.which('bash'), shutil.which('fish')) if path]
         self.assertTrue(shells, 'at least one of bash or fish must be present')
-        command = '%s -B -m ai_sdlc doctor preflight --declared agy=1.5.22' % sys.executable
+        command = '%s -B -m kuwaken doctor preflight --declared agy=1.5.22' % sys.executable
         outputs = [subprocess.run([shell, '-c', command], env=cli_env(), capture_output=True).stdout
                    for shell in shells]
         for output in outputs:
@@ -1045,7 +1045,7 @@ class PreflightRemediation(unittest.TestCase):
 
 class DeliveryCliRouting(unittest.TestCase):
     def test_delivery_routes_without_verifier_or_git(self):
-        from ai_sdlc import cli, delivery
+        from kuwaken import cli, delivery
         from unittest.mock import patch
         with patch.object(delivery, 'main', return_value=3) as handler, \
              patch.object(cli, '_passthrough', side_effect=AssertionError('verifier')), \
@@ -1057,11 +1057,11 @@ class DeliveryCliRouting(unittest.TestCase):
 class CliSourceGuards(unittest.TestCase):
     FILES = ('__init__.py', '__main__.py', 'cli.py', 'initializer.py')
     STDLIB = {'hashlib', 'json', 'os', 'stat', 'subprocess', 'sys', 'pathlib', 'shutil', 'unicodedata',
-              '__future__', 'ai_sdlc', 'contextlib', 'importlib'}
+              '__future__', 'kuwaken', 'contextlib', 'importlib'}
 
     def trees(self, **kwargs):
         for name in self.FILES:
-            path = ROOT / 'ai_sdlc' / name
+            path = ROOT / 'kuwaken' / name
             yield name, ast.parse(path.read_text(encoding='utf-8'), filename=str(path), **kwargs)
 
     def test_python_39_syntax(self):
@@ -1078,16 +1078,16 @@ class CliSourceGuards(unittest.TestCase):
                     modules = [(node.module or '').split('.')[0]]
                 for module in modules:
                     self.assertIn(module, self.STDLIB, f'{name} imports {module}')
-        text = (ROOT / 'ai_sdlc' / 'cli.py').read_text(encoding='utf-8')
+        text = (ROOT / 'kuwaken' / 'cli.py').read_text(encoding='utf-8')
         for banned in ('socket', 'urllib', 'http', 'ssl'):
             self.assertNotRegex(text, rf'^\s*(import|from)\s+{banned}\b', banned)
 
     def test_verifier_is_invoked_with_current_interpreter_and_bytecode_off(self):
-        text = (ROOT / 'ai_sdlc' / 'cli.py').read_text(encoding='utf-8')
+        text = (ROOT / 'kuwaken' / 'cli.py').read_text(encoding='utf-8')
         self.assertIn("[sys.executable, '-B', str(VERIFIER), command, *rest]", text)
 
     def test_verifier_logic_is_not_duplicated(self):
-        text = (ROOT / 'ai_sdlc' / 'cli.py').read_text(encoding='utf-8')
+        text = (ROOT / 'kuwaken' / 'cli.py').read_text(encoding='utf-8')
         for marker in ('ai-sdlc-lite-result/1', 'out_of_scope_modification', 'allowed_paths'):
             self.assertNotIn(marker, text)
 

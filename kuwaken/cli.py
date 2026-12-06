@@ -55,7 +55,7 @@ SKILL_SCOPES = (
     ('project-github', ('.github', 'skills')),
 )
 USAGE = (
-    'usage: python3 -m ai_sdlc <command> [args]\n'
+    'usage: python3 -m kuwaken <command> [args]\n'
     '  verify|baseline|seal|codes   run scripts/verify_scope.py with the same arguments (verify supports --format summary|json)\n'
     '  doctor                       read-only environment and framework check\n'
     '  status [--repo PATH]         read-only HEAD and active-task report\n'
@@ -83,20 +83,20 @@ def _err(text):
 def _passthrough(command, rest):
     """Run the existing verifier unchanged; stdout and stderr are inherited, so nothing is rewritten."""
     if not sys.executable:
-        _err('ai_sdlc: BLOCKED: no Python interpreter path is available (sys.executable is empty).')
+        _err('kuwaken: BLOCKED: no Python interpreter path is available (sys.executable is empty).')
         return 2
     if VERIFIER.is_symlink() or not VERIFIER.is_file():
-        _err(f'ai_sdlc: BLOCKED: verifier not found as a regular file: {VERIFIER}')
+        _err(f'kuwaken: BLOCKED: verifier not found as a regular file: {VERIFIER}')
         return 2
     sys.stdout.flush()
     sys.stderr.flush()
     try:
         completed = subprocess.run([sys.executable, '-B', str(VERIFIER), command, *rest])
     except OSError as exc:
-        _err(f'ai_sdlc: BLOCKED: could not start the verifier: {exc.__class__.__name__}')
+        _err(f'kuwaken: BLOCKED: could not start the verifier: {exc.__class__.__name__}')
         return 2
     if completed.returncode < 0:
-        _err(f'ai_sdlc: BLOCKED: verifier ended by signal {-completed.returncode}.')
+        _err(f'kuwaken: BLOCKED: verifier ended by signal {-completed.returncode}.')
         return 2
     return completed.returncode
 
@@ -185,7 +185,7 @@ def _doctor():
     else:
         failed = True
         row('python', 'FAIL', f'{version}; minimum {MIN_PYTHON[0]}.{MIN_PYTHON[1]}')
-        lines.append('action: activate Python 3.9 or newer and run `python -m ai_sdlc doctor`.')
+        lines.append('action: activate Python 3.9 or newer and run `python -m kuwaken doctor`.')
     git = _git_version()
     if git:
         row('git', 'OK', git)
@@ -390,7 +390,7 @@ def _status(rest):
         if len(args) == 2 and args[0] == '--repo':
             repo = Path(args[1])
         else:
-            _err('usage: python3 -m ai_sdlc status [--repo PATH]')
+            _err('usage: python3 -m kuwaken status [--repo PATH]')
             return 2
     repo = repo.resolve()
     shown = str(repo) if _display_safe(str(repo)) else str(repo).encode('unicode_escape').decode('ascii')
@@ -436,7 +436,7 @@ def _status(rest):
 
 def _version_line():
     """Source-tree version in a checkout; installed distribution version in a wheel. Reads no repository."""
-    from ai_sdlc import __version__
+    from kuwaken import __version__
     if (Path(__file__).resolve().parent.parent / 'scripts' / 'verify_scope.py').is_file():
         return 'kuwaken %s (source tree)' % __version__
     try:
@@ -472,7 +472,7 @@ def _resolve_kuwaken_bin():
 
 
 def _resolve_profile(provider, args, allow_mode_and_format=False):
-    from ai_sdlc import adapters, delivery, mission, mission_run
+    from kuwaken import adapters, delivery, mission, mission_run
 
     repo_arg = '.'
     mission_arg = evidence_arg = mode_arg = None
@@ -671,7 +671,7 @@ def _probe_copilot_version(exe):
 
 
 def _cmd_adapter_profile(rest):
-    from ai_sdlc import adapters
+    from kuwaken import adapters
 
     if rest and rest[0] in ('-h', '--help', 'help'):
         sys.stdout.write(adapters.USAGE)
@@ -683,21 +683,21 @@ def _cmd_adapter_profile(rest):
         flag = items.pop(0)
         if flag == '--provider' and items:
             if provider is not None:
-                _err('ai_sdlc adapter profile: --provider given twice')
+                _err('kuwaken adapter profile: --provider given twice')
                 return 2
             provider = items.pop(0)
         else:
             filtered.append(flag)
     if not provider:
-        _err('ai_sdlc adapter profile: --provider is required')
+        _err('kuwaken adapter profile: --provider is required')
         return 2
     profile, _, fmt, meta, err = _resolve_profile(provider, filtered, allow_mode_and_format=True)
     if err:
-        _err('ai_sdlc adapter profile: BLOCKED: %s' % err)
+        _err('kuwaken adapter profile: BLOCKED: %s' % err)
         return 2
     skill_present, _ = meta
     if provider == 'codex' and fmt != 'json':
-        _err('ai_sdlc adapter profile: Codex profiles are diagnostic only; use --format json or kuwaken codex')
+        _err('kuwaken adapter profile: Codex profiles are diagnostic only; use --format json or kuwaken codex')
         return 2
     if fmt == 'json':
         out = dict(profile, skill='PRESENT' if skill_present else 'NOT_SEEN')
@@ -713,7 +713,7 @@ def _cmd_adapter_profile(rest):
 
 
 def _native_invocation(provider, exe, repo, profile, kuwaken_bin, mode_args=()):
-    from ai_sdlc import adapters, delivery, mission_run
+    from kuwaken import adapters, delivery, mission_run
 
     delivery.require(os.environ.get('KUWAKEN_SESSION') != '1', 'NESTED_NATIVE_LAUNCH')
     env = _session_env(profile, repo, kuwaken_bin)
@@ -739,7 +739,7 @@ def _native_invocation(provider, exe, repo, profile, kuwaken_bin, mode_args=()):
 
 
 def _cmd_native(provider, rest):
-    from ai_sdlc import delivery
+    from kuwaken import delivery
 
     codex = provider == 'codex'
     if rest and rest[0] in ('-h', '--help', 'help'):
@@ -803,7 +803,7 @@ def main(argv=None):
         return 0
     if command in ('-V', '--version', 'version'):
         if rest:
-            _err('usage: python3 -m ai_sdlc --version')
+            _err('usage: python3 -m kuwaken --version')
             return 2
         sys.stdout.write(_version_line() + '\n')
         return 0
@@ -811,7 +811,7 @@ def main(argv=None):
         return _passthrough(command, rest)
     if command == 'doctor':
         if rest and rest[0] == 'preflight':
-            from ai_sdlc import preflight
+            from kuwaken import preflight
             parsed = preflight.parse_arguments(rest[1:])
             if parsed is None:
                 _err(preflight.usage())
@@ -820,7 +820,7 @@ def main(argv=None):
                 _emit(line + '\n')
             return 0
         if rest:
-            _err('usage: python3 -m ai_sdlc doctor [preflight]')
+            _err('usage: python3 -m kuwaken doctor [preflight]')
             return 2
         return _doctor()
     if command == 'status':
@@ -828,28 +828,28 @@ def main(argv=None):
     if command == 'adapter':
         if rest and rest[0] == 'profile':
             return _cmd_adapter_profile(rest[1:])
-        from ai_sdlc import adapters  # imported lazily so the other commands are unaffected
+        from kuwaken import adapters  # imported lazily so the other commands are unaffected
         return adapters.main(rest)
     if command in ('copilot', 'codex'):
         return _cmd_native(command, rest)
     if command == 'delivery':
-        from ai_sdlc import delivery
+        from kuwaken import delivery
         return delivery.main(rest)
     if command == 'mission':
-        from ai_sdlc import mission
+        from kuwaken import mission
         return mission.main(rest)
     if command == 'result-template':
-        from ai_sdlc import result_template
+        from kuwaken import result_template
         return result_template.main(rest)
     if command == 'init':
-        from ai_sdlc import initializer
+        from kuwaken import initializer
         return initializer.main(rest)
     if command == 'experience':
-        from ai_sdlc import experience  # lazy: no other command imports the Experience modules
+        from kuwaken import experience  # lazy: no other command imports the Experience modules
         return experience.main(rest)
     if command == 'measure':
-        from ai_sdlc import measurement  # lazy: no other command imports it
+        from kuwaken import measurement  # lazy: no other command imports it
         return measurement.main(rest)
-    _err(f'ai_sdlc: unknown command {command!r}')
+    _err(f'kuwaken: unknown command {command!r}')
     sys.stderr.write(USAGE)
     return 2

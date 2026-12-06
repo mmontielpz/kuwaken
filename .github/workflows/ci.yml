@@ -82,7 +82,7 @@ jobs:
           LD_LIBRARY_PATH="$dest/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$dest/bin/python" -B - "$dest" <<'PY'
           import os, subprocess, sys, tempfile
           from pathlib import Path
-          from ai_sdlc import mission_run as mr
+          from kuwaken import mission_run as mr
 
           dest = Path(os.path.realpath(sys.argv[1]))
           if sys.version_info[:3] != (3, 14, 10):

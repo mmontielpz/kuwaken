@@ -16,12 +16,12 @@ CONTRACT = 'ai-sdlc-delivery/1'
 LIMIT = 16 * 1024 * 1024
 MAX_FILES = 10000
 USAGE = (
-    'usage: python3 -B -m ai_sdlc delivery plan|verify|report --repo PATH --input FILE\n'
-    '       python3 -B -m ai_sdlc delivery execute --repo PATH --input FILE --journal FILE '
+    'usage: python3 -B -m kuwaken delivery plan|verify|report --repo PATH --input FILE\n'
+    '       python3 -B -m kuwaken delivery execute --repo PATH --input FILE --journal FILE '
     '--author-name NAME --author-email EMAIL [--attempt 1-9]\n'
-    '       python3 -B -m ai_sdlc delivery execute --native --repo PATH --input FILE --journal FILE '
+    '       python3 -B -m kuwaken delivery execute --native --repo PATH --input FILE --journal FILE '
     '--author-name NAME --author-email EMAIL [--attempt 1-9] [--candidate SHA] [--mission DIR]\n'
-    '       python3 -B -m ai_sdlc delivery recover --repo PATH --journal FILE --repository ID --branch NAME\n'
+    '       python3 -B -m kuwaken delivery recover --repo PATH --journal FILE --repository ID --branch NAME\n'
 )
 
 

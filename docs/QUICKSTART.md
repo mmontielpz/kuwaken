@@ -51,7 +51,7 @@ Pip refuses missing and mismatched hashes. A local sdist uses the same hash opti
 From a checkout you can still install in place with `pip install --no-build-isolation --no-deps .`, or run without installing:
 
 ```bash
-python3 -B -m ai_sdlc --help
+python3 -B -m kuwaken --help
 ```
 
 ### Native `uv` tool lifecycle (optional)

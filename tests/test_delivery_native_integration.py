@@ -11,10 +11,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from ai_sdlc import delivery as d
-from ai_sdlc import native_git as ng
-from ai_sdlc import delivery_native as native
-from ai_sdlc.delivery_executor import Executor
+from kuwaken import delivery as d
+from kuwaken import native_git as ng
+from kuwaken import delivery_native as native
+from kuwaken.delivery_executor import Executor
 
 IDENTITY = ('Native Test', 'native@example.invalid')
 OPS = ('create_branch', 'stage', 'commit')
@@ -560,7 +560,7 @@ class HostedDouble(native.NativeRemote):
     """Scripted hosted observations. Git transport is exercised separately with a bare remote."""
 
     def __init__(self, repo, request):
-        with patch('ai_sdlc.delivery_native.shutil.which', side_effect=['/bin/git', '/bin/gh']):
+        with patch('kuwaken.delivery_native.shutil.which', side_effect=['/bin/git', '/bin/gh']):
             super().__init__(repo, request)
         self.mutations = []
         self.remote_head = None
@@ -664,7 +664,7 @@ class NativeCLITests(unittest.TestCase):
 
     def cli(self, *more, approvals='', tty=True, journal=None):
         stdin, stdout, stderr = io.StringIO(approvals), io.StringIO(), io.StringIO()
-        with patch('ai_sdlc.delivery_native.NativeRemote', return_value=self.host), \
+        with patch('kuwaken.delivery_native.NativeRemote', return_value=self.host), \
                 patch('sys.stdin', stdin), patch.object(stdin, 'isatty', return_value=tty), \
                 redirect_stdout(stdout), redirect_stderr(stderr):
             status = d.main(['execute', '--native', '--repo', str(self.repo), '--input', str(self.plan_path),
@@ -731,12 +731,12 @@ class NativeCLITests(unittest.TestCase):
         self.assertEqual(self.host.mutations, [])
 
     def probe(self, evidence=None, tty=True, missing=(), host=None):
-        from ai_sdlc import preflight
+        from kuwaken import preflight
 
         host = host or self.host
         stdin = io.StringIO()
-        with patch('ai_sdlc.delivery_native.NativeRemote', return_value=host), \
-                patch('ai_sdlc.preflight._validated_executable',
+        with patch('kuwaken.delivery_native.NativeRemote', return_value=host), \
+                patch('kuwaken.preflight._validated_executable',
                       side_effect=lambda name: None if name in missing else Path('/bin') / name), \
                 patch('sys.stdin', stdin), patch.object(stdin, 'isatty', return_value=tty):
             lines = preflight._delivery_lines('o/r', str(evidence or self.private))
@@ -788,7 +788,7 @@ class NativeCLITests(unittest.TestCase):
 
         def run(tool, args, **kwargs):
             if tool == host.gh:
-                with patch('ai_sdlc.delivery_native.subprocess.run',
+                with patch('kuwaken.delivery_native.subprocess.run',
                            return_value=subprocess.CompletedProcess(args, 1, secret.encode(), secret.encode())):
                     return REAL_RUN(host, tool, args, **kwargs)
             return original(tool, args, **kwargs)
@@ -801,9 +801,9 @@ class NativeCLITests(unittest.TestCase):
         self.assertEqual(host.mutations, [])
 
     def test_default_preflight_never_builds_a_remote_and_delivery_arguments_pair(self):
-        from ai_sdlc import preflight
+        from kuwaken import preflight
 
-        with patch('ai_sdlc.delivery_native.NativeRemote', side_effect=AssertionError('network path')):
+        with patch('kuwaken.delivery_native.NativeRemote', side_effect=AssertionError('network path')):
             self.assertNotIn('delivery.profile', '\n'.join(preflight.run()))
         self.assertEqual(preflight.parse_arguments([]), ({}, []))
         self.assertEqual(preflight.parse_arguments(['--delivery', 'o/r', '--evidence', 'd']), ({}, [], ('o/r', 'd')))
@@ -918,7 +918,7 @@ class NativeCLITests(unittest.TestCase):
         ref = self.request['remote']['expected_ref']
         self.git('push', str(bare), moved + ':' + ref)
         # Exercise the production subprocess, guard and Git argument templates with a local receiver.
-        with patch('ai_sdlc.delivery_native.shutil.which', side_effect=[shutil.which('git'), '/unused/gh']):
+        with patch('kuwaken.delivery_native.shutil.which', side_effect=[shutil.which('git'), '/unused/gh']):
             remote = native.NativeRemote(self.repo, self.request, self.private)
         with self.assertRaisesRegex(d.Rejected, 'NATIVE_COMMAND_FAILED'):
             remote._guarded_push(str(bare), ref, candidate, self.base)

@@ -11,7 +11,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
-from ai_sdlc import delivery as d
+from kuwaken import delivery as d
 
 
 class DeliveryTests(unittest.TestCase):
@@ -255,7 +255,7 @@ class DeliveryTests(unittest.TestCase):
             return original_open(path, flags, *args, **kwargs)
         import subprocess
         import socket
-        from ai_sdlc import cli
+        from kuwaken import cli
         with patch.object(subprocess, 'Popen', side_effect=AssertionError('subprocess')), \
              patch.object(socket, 'socket', side_effect=AssertionError('network')), \
              patch.object(os, 'open', side_effect=read_only_open), \

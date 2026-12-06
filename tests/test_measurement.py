@@ -19,7 +19,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from ai_sdlc import measurement as m  # noqa: E402
+from kuwaken import measurement as m  # noqa: E402
 
 _SPEC = importlib.util.spec_from_file_location('claude_extract_usage',
                                                ROOT / 'adapters/agents/claude-code/extract_usage.py')
@@ -574,7 +574,7 @@ class CommandLine(Case):
         env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
 
         def run(*args):
-            return subprocess.run([sys.executable, '-B', '-m', 'ai_sdlc', 'measure', *map(str, args)], cwd=ROOT,
+            return subprocess.run([sys.executable, '-B', '-m', 'kuwaken', 'measure', *map(str, args)], cwd=ROOT,
                                   env=env, capture_output=True, text=True)
 
         path = self.base / 'r.json'
@@ -643,14 +643,14 @@ class CommandLine(Case):
         self.assertEqual(self.run_main('export', '--out', repo / 'ok.csv', synthetic)[0], 0)
 
     def test_module_has_no_network_process_or_dynamic_execution_imports(self):
-        for path in (ROOT / 'ai_sdlc/measurement.py', ROOT / 'adapters/agents/claude-code/extract_usage.py'):
+        for path in (ROOT / 'kuwaken/measurement.py', ROOT / 'adapters/agents/claude-code/extract_usage.py'):
             imported = set()
             for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
                 if isinstance(node, ast.Import):
                     imported.update(alias.name.split('.')[0] for alias in node.names)
                 elif isinstance(node, ast.ImportFrom) and node.module:
                     imported.add(node.module.split('.')[0])
-            self.assertFalse(imported & {'socket', 'http', 'urllib', 'ssl', 'subprocess', 'sqlite3', 'ai_sdlc'}, path)
+            self.assertFalse(imported & {'socket', 'http', 'urllib', 'ssl', 'subprocess', 'sqlite3', 'kuwaken'}, path)
 
 
 class ClaudeCodeExtraction(Case):

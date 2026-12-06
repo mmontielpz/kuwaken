@@ -8,7 +8,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from ai_sdlc import experience_events as ev
+from kuwaken import experience_events as ev
 
 SHA = 'a' * 64
 CLOCK_TIME = '2026-11-18T22:00:00Z'

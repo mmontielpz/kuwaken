@@ -18,7 +18,7 @@ def doctor(cwd, path=None):
     env['PYTHONDONTWRITEBYTECODE'] = '1'
     if path is not None:
         env['PATH'] = str(path)
-    return subprocess.run([sys.executable, '-B', '-m', 'ai_sdlc', 'doctor'], cwd=cwd, env=env, capture_output=True)
+    return subprocess.run([sys.executable, '-B', '-m', 'kuwaken', 'doctor'], cwd=cwd, env=env, capture_output=True)
 
 
 class DoctorInventory(unittest.TestCase):

@@ -9,8 +9,8 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import experience_support as sup
-from ai_sdlc import experience_events as ev
-from ai_sdlc.experience_events import ExperienceError
+from kuwaken import experience_events as ev
+from kuwaken.experience_events import ExperienceError
 
 ROOT = sup.ROOT
 SCHEMA = json.loads((ROOT / 'docs/experience-event.schema.json').read_text(encoding='utf-8'))
@@ -397,7 +397,7 @@ class StaticBoundaries(unittest.TestCase):
 
     def modules(self):
         for name in ('experience_events', 'experience_journal', 'experience'):
-            yield name, ast.parse((ROOT / 'ai_sdlc' / (name + '.py')).read_text(encoding='utf-8'))
+            yield name, ast.parse((ROOT / 'kuwaken' / (name + '.py')).read_text(encoding='utf-8'))
 
     def test_no_network_process_or_dynamic_execution_imports(self):  # SEC-01
         for name, tree in self.modules():
@@ -414,10 +414,10 @@ class StaticBoundaries(unittest.TestCase):
 
     def test_modules_are_flat_in_the_shipped_package(self):  # packaging (F-31)
         for name in ('experience_events', 'experience_journal', 'experience'):
-            self.assertTrue((ROOT / 'ai_sdlc' / (name + '.py')).is_file())
+            self.assertTrue((ROOT / 'kuwaken' / (name + '.py')).is_file())
         pyproject = (ROOT / 'pyproject.toml').read_text(encoding='utf-8')
-        self.assertIn('packages = ["ai_sdlc", "ai_sdlc._framework"]', pyproject)
-        self.assertFalse((ROOT / 'ai_sdlc' / 'experience').exists())
+        self.assertIn('packages = ["kuwaken", "kuwaken._framework"]', pyproject)
+        self.assertFalse((ROOT / 'kuwaken' / 'experience').exists())
 
 
 if __name__ == '__main__':

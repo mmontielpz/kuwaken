@@ -187,7 +187,7 @@ class BaselineLimitTests(Helpers):
     def test_result_template_refuses_a_contract_the_verifier_would_reject(self):
         sys.path.insert(0, str(base.ROOT))
         self.addCleanup(sys.path.remove, str(base.ROOT))
-        from ai_sdlc import result_template
+        from kuwaken import result_template
         out = self.meta / 'template.json'
         err = io.StringIO()
         with mock.patch.object(result_template._vs, 'MAX_JSON', 100), contextlib.redirect_stderr(err):

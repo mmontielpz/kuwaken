@@ -3,7 +3,7 @@
 Reconstructed from V2-04E and mission AI-SDLC-LITE-V2-04F-CODEX-CLI-001;
 this is not a recovery of isolated commit 29d98d0.
 
-`ai_sdlc.delivery_executor.Executor(repo, plan, approve, journal, remote=None)`
+`kuwaken.delivery_executor.Executor(repo, plan, approve, journal, remote=None)`
 consumes the unchanged `ai-sdlc-delivery/1` sealed plan. The offline commands
 `delivery plan|verify|report` remain read-only. A separate `delivery execute`
 command performs a local stage and commit only: the plan's operations must be

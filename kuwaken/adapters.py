@@ -43,7 +43,7 @@ MAX_TEXT = 400
 MAX_DEPTH = 8
 UNSAFE_CATEGORIES = frozenset(('Cc', 'Cf', 'Cs', 'Co', 'Zl', 'Zp', 'Zs'))
 VERSION_RE = re.compile(r'^[0-9]+(\.[0-9]+){1,3}$')
-USAGE = ('usage: python3 -m ai_sdlc adapter <command>\n'
+USAGE = ('usage: python3 -m kuwaken adapter <command>\n'
          '  list                                 provider declarations and their state\n'
          '  validate [--config FILE --project DIR]   validate declarations (all three by default)\n'
          '  matrix [--json]                      capability matrix from the declarations\n'
@@ -805,7 +805,7 @@ def format_profile_command(executable, profile):
 
 def _usage_error(message=None):
     if message:
-        sys.stderr.write('ai_sdlc adapter: %s\n' % message)
+        sys.stderr.write('kuwaken adapter: %s\n' % message)
     sys.stderr.write(USAGE)
     return 2
 
@@ -862,7 +862,7 @@ def _cmd_matrix(vocab, args):
     results = load_defaults(vocab)
     bad = [p for p, (report, _) in results.items() if report['state'] != 'ADAPTER_DECLARATION_VALID']
     if bad:
-        sys.stderr.write('ai_sdlc adapter: BLOCKED: invalid declaration(s): %s; run "adapter validate" for details.\n' % ', '.join(bad))
+        sys.stderr.write('kuwaken adapter: BLOCKED: invalid declaration(s): %s; run "adapter validate" for details.\n' % ', '.join(bad))
         return 2
     _emit(render_matrix_json(vocab, results) if args else render_matrix(vocab, results))
     return 0
@@ -882,7 +882,7 @@ def main(argv):
         return _usage_error('list takes no arguments')
     vocab, error = load_vocabulary()
     if error:
-        sys.stderr.write('ai_sdlc adapter: BLOCKED: %s\n' % error)
+        sys.stderr.write('kuwaken adapter: BLOCKED: %s\n' % error)
         return 2
     if command == 'list':
         return _cmd_list(vocab)

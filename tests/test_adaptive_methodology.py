@@ -81,7 +81,7 @@ class AdaptiveMethodologyContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='forgi-me03-') as tmp:
             out_path = Path(tmp) / 'result.json'
             proc = subprocess.run(
-                [sys.executable, '-B', '-m', 'ai_sdlc', 'result-template', '--repo', str(ROOT), '--out', str(out_path)],
+                [sys.executable, '-B', '-m', 'kuwaken', 'result-template', '--repo', str(ROOT), '--out', str(out_path)],
                 cwd=ROOT, capture_output=True, text=True, check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)

@@ -32,7 +32,7 @@ _FIXTURE_QUOTED = 'quoted=a  b'
 _FIXTURE_OP = 'operation=print-and-cwd'
 _FIXTURE = (f"printf '{_FIXTURE_ID}\\n'; pwd; printf 'quoted=%s\\n' 'a  b'; printf '{_FIXTURE_OP}\\n'")
 _VERSION_NUMBER = re.compile(r'(?:^|[\s(v])([0-9]+(?:\.[0-9]+){1,3})(?=$|[\s(),.;])')
-_USAGE = ('usage: python3 -m ai_sdlc doctor preflight [--declared LAUNCHER=VERSION ...] [--path PATH ...]\n'
+_USAGE = ('usage: python3 -m kuwaken doctor preflight [--declared LAUNCHER=VERSION ...] [--path PATH ...]\n'
           '       [--delivery OWNER/NAME --evidence DIR]')
 _REPOSITORY = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*')
 _PROBE_BRANCH = 'kuwaken-preflight-probe'

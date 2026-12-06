@@ -110,7 +110,7 @@ class Classification(Repository):
                     {'BASE_SHA': 'f' * 40}, {'BASE_SHA': self.git('rev-parse', 'HEAD')}):
             values = dict({'EVENT': 'pull_request', 'BASE_SHA': self.base}, **env)
             self.assertEqual(self.decide('py39', **values), {'py39': 'run'}, env)
-        for name in ('ai_sdlc/x.py', 'tests/x.md', 'AGENTS.md', 'package.json', 'LICENSE'):
+        for name in ('kuwaken/x.py', 'tests/x.md', 'AGENTS.md', 'package.json', 'LICENSE'):
             base = self.git('rev-parse', 'HEAD')
             self.commit({name: 'y\n'})
             self.assertEqual(self.decide('py39', EVENT='pull_request', BASE_SHA=base), {'py39': 'run'}, name)

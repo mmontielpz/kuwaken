@@ -13,9 +13,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_delivery_native_integration as fx  # noqa: E402  (module import: its cases are not collected twice)
 
-from ai_sdlc import delivery as d  # noqa: E402
-from ai_sdlc import mission as m  # noqa: E402
-from ai_sdlc import native_git as ng  # noqa: E402
+from kuwaken import delivery as d  # noqa: E402
+from kuwaken import mission as m  # noqa: E402
+from kuwaken import native_git as ng  # noqa: E402
 
 OPERATIONS = ['stage', 'commit', 'push', 'pull_request']
 # One fresh interpreter per invocation; only the hosted double's state is carried between them.
@@ -26,13 +26,13 @@ from pathlib import Path
 from unittest.mock import patch
 sys.path[:0] = [sys.argv[1], os.path.join(sys.argv[1], 'tests')]
 import test_delivery_native_integration as fx
-from ai_sdlc import delivery as d
+from kuwaken import delivery as d
 spec = json.loads(Path(sys.argv[2]).read_text())
 host = fx.HostedDouble(Path(spec['repo']), spec['request'])
 for key, value in spec['host'].items():
     setattr(host, key, value)
 out = io.StringIO()
-with patch('ai_sdlc.delivery_native.NativeRemote', return_value=host), patch('sys.stdin', io.StringIO()), \\
+with patch('kuwaken.delivery_native.NativeRemote', return_value=host), patch('sys.stdin', io.StringIO()), \\
         redirect_stdout(out), redirect_stderr(io.StringIO()):
     code = d.main(spec['argv'])
 spec['host'] = {k: getattr(host, k) for k in ('remote_head', 'pr', 'mutations')}

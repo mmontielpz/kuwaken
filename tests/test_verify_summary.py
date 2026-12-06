@@ -31,7 +31,7 @@ def run_ai_sdlc(*args):
     env = dict(os.environ)
     env['PYTHONPATH'] = str(ROOT)
     return subprocess.run(
-        [sys.executable, '-B', '-m', 'ai_sdlc', *args],
+        [sys.executable, '-B', '-m', 'kuwaken', *args],
         cwd=ROOT,
         env=env,
         capture_output=True,

@@ -18,9 +18,9 @@ CLI_MODULES = (
 class InstallWheelFiles(install_lib):
     def install(self):
         # setuptools normally copies the entire build/lib tree, including stale resources.
-        files = {Path('ai_sdlc/_framework') / name: ROOT / name for name in RESOURCES}
+        files = {Path('kuwaken/_framework') / name: ROOT / name for name in RESOURCES}
         for module in CLI_MODULES:
-            relative = Path('ai_sdlc') / (module + '.py')
+            relative = Path('kuwaken') / (module + '.py')
             files[relative] = ROOT / relative
         outputs = []
         for relative, source in sorted(files.items()):
@@ -31,4 +31,4 @@ class InstallWheelFiles(install_lib):
         return outputs
 
 
-setup(package_data={'ai_sdlc._framework': RESOURCES}, cmdclass={'install_lib': InstallWheelFiles})
+setup(package_data={'kuwaken._framework': RESOURCES}, cmdclass={'install_lib': InstallWheelFiles})

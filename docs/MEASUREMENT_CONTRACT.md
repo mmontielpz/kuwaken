@@ -20,7 +20,7 @@ Exit 0 is success. Exit 2 is a refusal: `MEASUREMENT-INVALID: <code> (<input pos
 
 ## Record rules
 
-- **Closed schema.** Every field is required unless marked optional below; an unrecognised field is refused. The code in `ai_sdlc/measurement.py` is the validator.
+- **Closed schema.** Every field is required unless marked optional below; an unrecognised field is refused. The code in `kuwaken/measurement.py` is the validator.
 - **No content.** Strings are enums, digests, timestamps or identifiers matching `[A-Za-z0-9][A-Za-z0-9._+-]{0,95}`. There is no free-text field and an identifier cannot hold a path, a sentence or an email address. An identifier can still hold a sensitive name or a token-like string: choose non-sensitive values.
 - **Integers only.** Money is an integer number of millionths of a US dollar. Durations are milliseconds.
 - **Timestamps** are UTC, `YYYY-MM-DDTHH:MM:SS[.ffffff]Z`, or `unknown` where allowed. A truncated recording clock covers only its stated tick (one second without a fraction, one millisecond with three decimal places).
