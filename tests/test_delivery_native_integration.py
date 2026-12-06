@@ -341,9 +341,14 @@ class IntegrationTests(unittest.TestCase):
                 with self.sync_fails_on_end(journal, 'commit'):
                     with self.assertRaises(OSError):
                         executor.commit()
+                self.assertTrue(journal.failed)  # the injected sync failure really happened
                 sha, approvals = self.git('rev-parse', 'HEAD').strip(), len(self.approvals)
+                tail = json.loads(self.jpath.read_bytes().splitlines()[-1])  # written, unconfirmed
+                self.assertEqual(tail['event'], 'end')
+                self.assertTrue(tail['operation_id'].endswith('commit-a1'), tail)
                 if lost:
-                    self.assertIn(b'"end"', self.drop_last_line())
+                    self.assertEqual(json.loads(self.drop_last_line()), tail)
+                    self.assertNotEqual(json.loads(self.jpath.read_bytes().splitlines()[-1]), tail)
                 else:
                     journal.close()
                 fresh = self.executor(adapter=self.adapter(journal=self.journal()))
@@ -355,13 +360,17 @@ class IntegrationTests(unittest.TestCase):
         executor = self.executor()
         executor.commit()
         self.journals[-1].close()
-        self.git('reset', '--hard', self.base)  # the journal says applied; Git no longer shows it
-        approvals = len(self.approvals)
+        self.git('reset', '--soft', self.base)  # HEAD goes back, the staged change stays: replay is reached, not an earlier refusal
+        self.assertIn('"end"', self.jpath.read_text())  # the journal still records the commit as applied
+        approvals, natives = len(self.approvals), len(self.native)
         fresh = self.executor(adapter=self.adapter(journal=self.journal()))
         with self.assertRaises(d.Rejected) as context:
             fresh.commit()
-        self.assertNotEqual(str(context.exception), '')
-        self.assertEqual((self.git('rev-parse', 'HEAD').strip(), len(self.approvals)), (self.base, approvals))
+        self.assertEqual(str(context.exception), 'COMMIT_NOT_OBSERVED')
+        # observed existing behavior: the host is asked once more for the commit intent before replay is reached;
+        # no native authorization is issued, nothing is committed, and success is refused by observation
+        self.assertEqual([i['operation'] for i in self.approvals[approvals:]], ['commit'])
+        self.assertEqual((self.git('rev-parse', 'HEAD').strip(), len(self.native)), (self.base, natives))
 
     def test_a_healthy_journal_keeps_its_same_object_behavior(self):
         journal = self.journal()
