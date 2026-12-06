@@ -279,6 +279,37 @@ class IntegrationTests(unittest.TestCase):
         self.rejected(executor.commit, 'JOURNAL_APPEND_FAILED')
         self.rejected(adapter.recover, 'JOURNAL_APPEND_FAILED')
 
+    def failed_journal(self):
+        journal = self.journal()
+        with patch.object(os, 'fsync', side_effect=OSError(5, 'injected')):
+            with self.assertRaises(OSError):
+                journal.append('denied', operation_id='x1', operation='stage', intent_sha256='a' * 64,
+                               reason='REASON', authorization_id='a1')
+        self.assertTrue(journal.failed)
+        return journal
+
+    def test_remote_step_on_a_failed_journal_observes_writes_and_mutates_nothing(self):
+        journal = self.failed_journal()
+        remote, trap = object(), AssertionError('nothing may run')
+        executor = Executor(self.repo, self.plan, self.approve, SimpleJournal(), remote,
+                            git_adapter=self.adapter(journal=journal))
+        calls = []
+        step = lambda: executor._remote_step('push', {'head_sha': 'a' * 40}, lambda: calls.append('observe'),
+                                             lambda actual: calls.append('mutate'), lambda actual: False)
+        self.rejected(step, 'JOURNAL_APPEND_FAILED')
+        self.assertEqual(calls, [])
+
+    def test_an_adapter_free_executor_refuses_a_failed_native_journal_it_holds(self):
+        journal = self.failed_journal()
+        executor = Executor(self.repo, self.plan, self.approve, journal, None)
+        with patch.object(executor, '_git', side_effect=AssertionError('no Git process may be launched')):
+            self.rejected(lambda: executor.prove_commit('a' * 40), 'JOURNAL_APPEND_FAILED')
+            self.rejected(executor.commit, 'JOURNAL_APPEND_FAILED')
+        healthy = ng.Journal(self.jpath.with_name('healthy.jsonl'), self.request['repository'], self.repo)
+        self.addCleanup(healthy.close)
+        self.rejected(lambda: Executor(self.repo, self.plan, self.approve, healthy, None).prove_commit(self.base),
+                      'COMMIT_IDENTITY_MISMATCH')  # healthy: the guard lets it through to the real check
+
     def test_a_healthy_journal_keeps_its_same_object_behavior(self):
         journal = self.journal()
         adapter = self.adapter(journal=journal)

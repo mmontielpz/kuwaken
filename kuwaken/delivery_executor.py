@@ -64,7 +64,8 @@ class Executor:
 
     def _journal_usable(self):
         """An unconfirmed result is not a base to continue from: refuse before any read, write or launch."""
-        d.require(self.git_adapter is None or not self.git_adapter.journal.failed, 'JOURNAL_APPEND_FAILED')
+        journals = (self.journal, getattr(self.git_adapter, 'journal', None))  # only a native Journal has `failed`
+        d.require(not any(getattr(journal, 'failed', False) for journal in journals), 'JOURNAL_APPEND_FAILED')
 
     def _reconcile(self):
         """Verify the durable journal and reconcile interrupted operations; ambiguity blocks."""
@@ -182,6 +183,7 @@ class Executor:
         return self.commit()
 
     def commit(self):
+        self._journal_usable()  # also for an executor without an adapter that holds a native journal
         if self.git_adapter is not None:
             self._check_adapter()
             self._reconcile()
@@ -238,6 +240,7 @@ class Executor:
         return head
 
     def _remote_step(self, operation, identity, observe, mutate, desired):
+        self._journal_usable()
         d.require(operation in self.request['operations'] and self.remote is not None, 'REMOTE_UNAVAILABLE')
         key = self.plan['digest'] + ':' + operation
         try:
