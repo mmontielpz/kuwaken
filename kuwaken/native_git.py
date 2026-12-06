@@ -138,6 +138,11 @@ class Journal:
     state, results and recovery status only. Commit messages are stored as digests.
     The file must live outside the checkout. Entries are never rewritten; the only
     mutation besides appending is the explicit truncation of an incomplete final line.
+
+    Append integrity: memory follows the file. An entry is remembered as soon as its whole line has been written, and
+    any failure or interruption of the write, the bookkeeping or the sync makes this object refuse every later append
+    (`JOURNAL_APPEND_FAILED`): the file may hold an entry that was not confirmed, so the chain is only safe to continue
+    from a freshly loaded journal. Assumes one cooperating writer; it does not defend against another process.
     """
 
     FIELDS = {
@@ -148,6 +153,7 @@ class Journal:
         'recovery': 'operation_id status observed',
     }
     RECOVERY = ('RECONCILED_APPLIED', 'RECONCILED_NOT_APPLIED', 'AMBIGUOUS')
+    failed = False
 
     def __init__(self, path, repository, root, clock=None, repair_torn_tail=False, create=True):
         self.repository = repository
@@ -274,6 +280,7 @@ class Journal:
                           'AMBIGUOUS': 'ambiguous'}[entry['status']]
 
     def append(self, event, **fields):
+        d.require(not self.failed, 'JOURNAL_APPEND_FAILED')
         d.require(event in self.FIELDS and self.fd is not None, 'JOURNAL_INVALID')
         entry = {'v': 1, 'seq': len(self.entries), 'prev': self.last, 'ts': int(self.clock()), 'event': event}
         entry.update(fields)
@@ -282,12 +289,16 @@ class Journal:
         # Validate the would-be journal state before touching the file.
         self._check(entry, self.statuses() if event != 'header' else {})
         d.require(len(line) <= LINE_LIMIT, 'JOURNAL_INVALID')
-        written = 0
-        while written < len(line):
-            written += os.write(self.fd, line[written:])
-        os.fsync(self.fd)
-        self.entries.append(entry)
-        self.last = entry['hash']
+        try:
+            written = 0
+            while written < len(line):
+                written += os.write(self.fd, line[written:])
+            self.entries.append(entry)  # the whole line is in the file: memory agrees before anything can interrupt
+            self.last = entry['hash']
+            os.fsync(self.fd)
+        except BaseException:
+            self.failed = True  # a partial, unsynced or interrupted entry: appending again would fork the chain
+            raise
         return entry
 
     def statuses(self):
