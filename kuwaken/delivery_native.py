@@ -307,8 +307,12 @@ class NativeRemote:
                       and all(type(n) is int for n in numbers) and numbers == (0, ahead, 0), 'GH_RESPONSE_INVALID')
         return status in ('identical', 'ahead')
 
-    def commit_checks(self, sha, required):
-        """Each required check on one commit as pass, fail or pending. A skipped required check fails."""
+    def commit_checks(self, sha, required, unique=False):
+        """Each required check run on one commit as pass, fail or pending. A skipped required check fails.
+
+        The default check-runs filter is `latest`, so a rerun replaces its earlier run. Only check runs are read:
+        a legacy commit status is not seen and its name stays pending. `unique` refuses a name that two runs
+        report (the owner named trunk checks), decided from this one response."""
         value = self.api('commits/' + sha + '/check-runs?per_page=100')
         try:
             rows = value['check_runs']
@@ -319,6 +323,7 @@ class NativeRemote:
             result = {}
             for name in required:
                 found = [r for r in rows if r['name'] == name]
+                d.require(not unique or len(found) <= 1, 'TRUNK_CHECK_AMBIGUOUS')
                 if any(r['status'] == 'completed' and r['conclusion'] != 'success' for r in found):
                     result[name] = 'fail'
                 else:

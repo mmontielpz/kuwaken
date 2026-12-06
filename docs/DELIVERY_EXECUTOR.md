@@ -477,6 +477,17 @@ usually still holds the branch: it must leave that branch before a later `resume
 can retire it. Deletion is a non-force push guarded by the expected tip; the local
 branch is never deleted. A retained branch leaves the closure complete.
 
+### Required checks
+
+Pull request CI is read by `gh pr checks --required`, so it covers what branch protection requires and the names the
+grant lists. The read is bound to the candidate by observing the pull request head before and after it. Named
+candidate security checks and trunk checks use one reader of `commits/<sha>/check-runs`, bound to the exact commit:
+`pass` needs every run of the name completed with `success`; `skipped`, `cancelled` and `neutral` fail; a missing
+name or an unfinished run is pending. The default `filter=latest` makes a rerun replace its earlier run (observed
+on a commit with reruns: 16 latest of 40 total). Only check runs are read, so a legacy commit status is never seen
+and its name stays pending. Trunk names the owner lists also refuse a name that two runs report. A check is
+identified by name; binding it to the posting app is a registered hardening item, not part of this contract.
+
 ### Limits
 
 Both gates are `POLICY_ONLY`. A process running as the same user can forge either

@@ -1366,10 +1366,46 @@ class RemoteIdentityTests(unittest.TestCase):
             row['head_sha'] = head
         return {'total_count': 1, 'check_runs': [row]}
 
+    def rows(self, *pairs):
+        return {'total_count': len(pairs), 'check_runs': [
+            {'name': name, 'status': status, 'conclusion': conclusion, 'head_sha': self.sha}
+            for name, status, conclusion in pairs]}
+
+    def read(self, value, *names, unique=False):
+        with patch.object(self.remote, 'api', lambda path: value):
+            return self.remote.commit_checks(self.sha, list(names), unique=unique)
+
+    def test_one_reader_maps_each_run_state_to_pass_fail_or_pending(self):
+        for label, pairs, expect in (
+                ('success', [('a', 'completed', 'success')], 'pass'),
+                ('failure', [('a', 'completed', 'failure')], 'fail'),
+                ('cancelled', [('a', 'completed', 'cancelled')], 'fail'),
+                ('skipped counts as failing', [('a', 'completed', 'skipped')], 'fail'),
+                ('neutral counts as failing', [('a', 'completed', 'neutral')], 'fail'),
+                ('in progress', [('a', 'in_progress', None)], 'pending'),
+                ('queued', [('a', 'queued', None)], 'pending'),
+                ('missing, such as a legacy status the reader cannot see', [('b', 'completed', 'success')], 'pending'),
+                ('namesakes all succeeded', [('a', 'completed', 'success')] * 2, 'pass'),
+                ('namesakes one failed', [('a', 'completed', 'success'), ('a', 'completed', 'failure')], 'fail'),
+                ('namesakes one still running', [('a', 'completed', 'success'), ('a', 'in_progress', None)], 'pending')):
+            with self.subTest(label):
+                self.assertEqual(self.read(self.rows(*pairs), 'a'), {'a': expect})
+
+    def test_the_unique_option_refuses_a_required_name_reported_twice_and_nothing_else(self):
+        twice = self.rows(('a', 'completed', 'success'), ('a', 'completed', 'success'), ('b', 'completed', 'success'))
+        with self.assertRaisesRegex(d.Rejected, '^TRUNK_CHECK_AMBIGUOUS$'):
+            self.read(twice, 'a', unique=True)
+        with self.assertRaisesRegex(d.Rejected, '^TRUNK_CHECK_AMBIGUOUS$'):
+            self.read(self.rows(('a', 'completed', 'failure'), ('a', 'completed', 'success')), 'a', unique=True)
+        self.assertEqual(self.read(twice, 'b', unique=True), {'b': 'pass'})  # an unrelated namesake is not required
+        self.assertEqual(self.read(twice, 'a'), {'a': 'pass'})  # tolerated when uniqueness is not required
+        self.assertEqual(self.read(self.rows(('a', 'completed', 'failure')), 'a', unique=True), {'a': 'fail'})
+        self.assertEqual(self.read(self.rows(('a', 'in_progress', None)), 'a', unique=True), {'a': 'pending'})
+
     def test_check_rows_for_another_commit_are_refused_by_both_readers(self):
         from kuwaken import mission_run
         readers = (lambda: self.remote.commit_checks(self.sha, ['ci-gate']),
-                   lambda: mission_run._single_run_checks(self.remote, self.sha, ['ci-gate']))
+                   lambda: self.remote.commit_checks(self.sha, ['ci-gate'], unique=True))
         for reader in readers:
             for head, expect in ((self.sha, {'ci-gate': 'pass'}), ('b' * 40, None), (None, None)):
                 with self.subTest(head=head):

@@ -430,6 +430,20 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn(MERGE, heads)
         self.assertLessEqual(heads, {self.host.parents[1], MERGE})  # never another commit
 
+    def test_a_head_that_moves_while_required_checks_are_read_is_refused_before_acceptance(self):
+        self.delivered()
+        real = self.host.ci
+
+        def drifting(number):  # the pull request head moves while `gh pr checks` is read, after the first observation
+            value = real(number)
+            self.host.pr['headRefOid'] = 'f' * 40
+            return value
+        with patch.object(self.host, 'ci', drifting):
+            result = self.accept()[1]
+        self.assertEqual((result['phase'], result['reasons']), ('BLOCKED', ['REMOTE_HEAD_CHANGED']), result)
+        self.assertEqual(self.host.mutations, ['push', 'create'])  # nothing was readied or merged
+        self.assertFalse((self.directory / 'acceptance.json').exists())
+
     def test_closure_reads_remote_identity_only_for_the_merge_and_the_candidate(self):
         self.delivered()
         self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
