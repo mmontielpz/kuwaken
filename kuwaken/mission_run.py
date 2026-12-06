@@ -449,28 +449,6 @@ def _trunk_names(value):
     return value
 
 
-def _single_run_checks(remote, sha, required):
-    """Each required name as pass, fail or pending, refusing namesakes. Both are decided from one response."""
-    value = remote.api('commits/' + sha + '/check-runs?per_page=100')
-    try:
-        rows = value['check_runs']
-        d.require(type(rows) is list and len(rows) <= 100 and type(value['total_count']) is int,
-                  'GH_RESPONSE_INVALID')  # per_page=100
-        d.require(value['total_count'] == len(rows), 'CHECK_RUNS_INCOMPLETE')
-        d.require(all(isinstance(row, dict) and row.get('head_sha') == sha for row in rows), 'GH_RESPONSE_INVALID')
-        result = {}
-        for name in required:
-            found = [row for row in rows if row['name'] == name]
-            d.require(len(found) <= 1, 'TRUNK_CHECK_AMBIGUOUS')
-            if not found or found[0]['status'] != 'completed':
-                result[name] = 'pending'
-            else:
-                result[name] = 'pass' if found[0]['conclusion'] == 'success' else 'fail'
-    except (KeyError, TypeError):
-        raise d.Rejected('GH_RESPONSE_INVALID') from None
-    return result
-
-
 # ---- Gate 1 ----
 
 def grant(repo, directory, text, allowed, checks, base=None, approver=None, hours=72, clock=time.time, attempts=1,
@@ -666,6 +644,10 @@ def _acceptable(remote, request, accepted, draft, security=()):
     d.require(state['draft'] is draft, 'PR_DRAFT_STATE_UNEXPECTED')
     d.require(_base_tip(remote, request) == accepted['base_sha'], 'REMOTE_BASE_MOVED')
     ci = remote.ci(accepted['pr_number'])
+    d.require(remote.pr_state(accepted['pr_number'])['head'] == candidate, 'REMOTE_HEAD_CHANGED')  # ci read that head
+    named = remote.commit_checks(candidate, sorted(request['required_ci'])).values()  # the owner's names, this commit
+    d.require('fail' not in named, 'REQUIRED_CHECKS_FAILED')
+    d.require(set(named) <= {'pass'}, 'REQUIRED_CHECKS_PENDING')
     d.require(ci == 'CI_PASS', {'CI_PENDING': 'REQUIRED_CHECKS_PENDING',
                                 'CI_FAILED': 'REQUIRED_CHECKS_FAILED'}.get(ci, 'REQUIRED_CHECKS_UNKNOWN'))
     if security:
@@ -938,8 +920,7 @@ class Closure:
             d.require(remote.contains(merge, accepted['pr_base']), 'TRUNK_MERGE_NOT_ON_BASE')
             security = self.trunk_security or self.security  # candidate names unless the owner named trunk ones
             required = sorted(set(accepted['required_checks']) | set(security))
-            checks = (_single_run_checks(remote, merge, required) if self.trunk_security
-                      else remote.commit_checks(merge, required))
+            checks = remote.commit_checks(merge, required, unique=bool(self.trunk_security))
             _evidence(self.directory, 'trunk', dict(merge_sha=merge, checks=checks, observed_at=int(self.clock())))
             if any(v == 'fail' for v in checks.values()):
                 raise d.Rejected('TRUNK_CHECKS_FAILED')

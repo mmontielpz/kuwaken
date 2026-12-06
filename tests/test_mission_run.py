@@ -32,6 +32,7 @@ class LifecycleDouble(fx.HostedDouble):
         super().__init__(repo, request)
         self.draft, self.merged, self.base_tip = True, None, request['base_sha']
         self.trunk = {'ci-gate': ('completed', 'success')}
+        self.candidate_runs = {'ci-gate': ('completed', 'success')}  # the check runs of the delivered candidate
         self.security, self.trunk_namesakes, self.merge_reads, self.reads = None, [], 0, []
         self.tree = self.parents = None
         self.open_rows, self.fail, self.crash, self.deny = [], None, None, None
@@ -90,9 +91,9 @@ class LifecycleDouble(fx.HostedDouble):
                             'total_commits': 0 if same else 1, 'commits': [] if same else [{'sha': tip}]}
                 return {'status': 'diverged', 'base_commit': {'sha': sha}, 'merge_base_commit': {'sha': 'e' * 40},
                         'ahead_by': 1, 'behind_by': 1, 'total_commits': 1, 'commits': [{'sha': tip}]}
-            checks = self.trunk
+            checks = self.trunk if path.startswith('commits/' + MERGE + '/') else self.candidate_runs
             if self.security is not None and path.startswith('commits/' + str(self.remote_head) + '/'):
-                checks = self.security
+                checks = {**self.candidate_runs, **self.security}
             head = path.split('/')[1]  # the commit the rows are read for
             self.reads.append(path)
             rows = [{'name': n, 'status': s, 'conclusion': c, 'head_sha': head} for n, (s, c) in checks.items()]
@@ -430,6 +431,36 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn(MERGE, heads)
         self.assertLessEqual(heads, {self.host.parents[1], MERGE})  # never another commit
 
+    def test_a_head_that_moves_while_required_checks_are_read_is_refused_before_acceptance(self):
+        self.delivered()
+        real = self.host.ci
+
+        def drifting(number):  # the pull request head moves while `gh pr checks` is read, after the first observation
+            value = real(number)
+            self.host.pr['headRefOid'] = 'f' * 40
+            return value
+        with patch.object(self.host, 'ci', drifting):
+            result = self.accept()[1]
+        self.assertEqual((result['phase'], result['reasons']), ('BLOCKED', ['REMOTE_HEAD_CHANGED']), result)
+        self.assertEqual(self.host.mutations, ['push', 'create'])  # nothing was readied or merged
+        self.assertFalse((self.directory / 'acceptance.json').exists())
+
+    def test_the_grant_named_checks_are_decided_on_the_candidate_commit_not_the_pull_request_read(self):
+        # `gh pr checks` reports green (it may have read another head) while the candidate's own check run says otherwise
+        for label, runs, reason in (('failing', {'ci-gate': ('completed', 'failure')}, 'REQUIRED_CHECKS_FAILED'),
+                                    ('skipped', {'ci-gate': ('completed', 'skipped')}, 'REQUIRED_CHECKS_FAILED'),
+                                    ('unfinished', {'ci-gate': ('in_progress', None)}, 'REQUIRED_CHECKS_PENDING'),
+                                    ('absent, such as a legacy status', {}, 'REQUIRED_CHECKS_PENDING')):
+            with self.subTest(label):
+                self.delivered()
+                self.host.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
+                self.host.candidate_runs = runs
+                result = self.accept()[1]
+                self.assertEqual((result['phase'], result['reasons']), ('BLOCKED', [reason]), result)
+                self.assertEqual(self.host.mutations, ['push', 'create'])
+                self.assertFalse((self.directory / 'acceptance.json').exists())
+                self.fresh()
+
     def test_closure_reads_remote_identity_only_for_the_merge_and_the_candidate(self):
         self.delivered()
         self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
@@ -458,7 +489,7 @@ class LifecycleTests(unittest.TestCase):
         def foreign_rows(real):
             def gh_json(*args):
                 value = real(*args)
-                if args[0] == 'api' and '/check-runs' in args[1]:
+                if args[0] == 'api' and '/check-runs' in args[1] and MERGE in args[1]:  # the trunk read
                     for row in value['check_runs']:
                         row['head_sha'] = 'f' * 40  # successful rows that belong to another commit
                 return value
