@@ -3,12 +3,14 @@
 Each invocation observes, advances to the next gate, pending check or stop, and exits. Delivery reuses the
 native executor under the Gate 1 grant. Terminal capture is POLICY_ONLY for both gates."""
 import contextlib
+import fcntl
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import select
 import shlex
 import shutil
@@ -193,6 +195,80 @@ def _write(path, data):
         os.replace(name, str(path))
     finally:
         Path(name).unlink(missing_ok=True)
+
+
+def _sync(path):
+    """Make one file, or the entries of one directory, durable."""
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _sync_names(directory):
+    """Sync every directory from this one up to the filesystem root.
+
+    Who owns a directory, or may write to it, says nothing about whether a name below it is durable. A directory
+    that cannot be synced leaves durability unknown, and nothing is dispatched from names that could vanish."""
+    for path in (directory, *directory.resolve().parents):
+        try:
+            fd = os.open(str(path), os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError:
+            raise d.Rejected('ACCEPTANCE_DURABILITY_UNKNOWN') from None
+
+
+@contextlib.contextmanager
+def _mission_lock(directory):
+    """One publisher or closure admission at a time for a mission directory. No file is added.
+
+    A cooperating-process lock (flock on the directory): it orders honest writers on a local filesystem that
+    supports it. It does not stop a hostile process of the same user."""
+    fd = os.open(str(directory), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise d.Rejected('ACCEPTANCE_LOCKED') from None
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _publish_acceptance(repo, directory, value, now, recheck):
+    """Journal first, record last, each whole and made durable. Only the record makes an acceptance usable."""
+    journal, record = directory / 'closure.jsonl', directory / 'acceptance.json'
+    started, pending = directory / '.pending-closure.jsonl', directory / '.pending-acceptance.json'
+    with _mission_lock(directory) as folder:
+        d.require(not d.present(record), 'GRANT_EXISTS')  # a record that appeared meanwhile owns the journal
+        recheck()
+        for leftover in (started, pending):  # never published, so never authority
+            leftover.unlink(missing_ok=True)
+        interrupted = d.present(journal)
+        if interrupted:  # an earlier capture stopped before its record; only an unattempted journal may move
+            with ClosureJournal(journal, value['repository'], repo, create=False) as stale:
+                d.require(all(e['event'] == 'accept' for e in stale.entries[1:]), 'GRANT_EXISTS')
+        with ClosureJournal(started, value['repository'], repo) as local:
+            local.append('accept', grant_sha256=value['digest'], candidate=value['candidate_sha'])
+        fd = os.open(str(pending), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(d.canonical(value) + b'\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        if interrupted:
+            kept = directory / ('closure.interrupted-%d-%s.jsonl' % (now, secrets.token_hex(8)))
+            d.require(not d.present(kept), 'GRANT_EXISTS')
+            os.replace(str(journal), str(kept))
+            os.fsync(folder)
+        _sync_names(directory)
+        os.replace(str(started), str(journal))
+        os.fsync(folder)
+        os.replace(str(pending), str(record))
+        os.fsync(folder)
 
 
 def _private(path, code):
@@ -649,7 +725,8 @@ def _sidecar(repo, directory):
 
 
 def _base_tip(remote, request):
-    return remote.ref(remote.destination, 'refs/heads/' + request['pull_request']['base'])
+    """The base branch tip according to the bound repository's API, true only at the time of reading."""
+    return remote.api_ref('refs/heads/' + request['pull_request']['base'])
 
 
 def _acceptable(remote, request, accepted, draft, security=()):
@@ -657,8 +734,7 @@ def _acceptable(remote, request, accepted, draft, security=()):
     candidate = accepted['candidate_sha']
     state = remote.pr_state(accepted['pr_number'])
     d.require(state['state'] == 'OPEN', 'PR_NOT_OPEN')
-    d.require(state['head'] == candidate and remote.ref(remote.destination, remote.ref_name) == candidate,
-              'REMOTE_HEAD_CHANGED')
+    d.require(state['head'] == candidate and remote.api_ref(remote.ref_name) == candidate, 'REMOTE_HEAD_CHANGED')
     d.require(state['draft'] is draft, 'PR_DRAFT_STATE_UNEXPECTED')
     d.require(_base_tip(remote, request) == accepted['base_sha'], 'REMOTE_BASE_MOVED')
     ci = remote.ci(accepted['pr_number'])
@@ -674,7 +750,7 @@ def accept(repo, directory, retire=False, approver=None, hours=24, clock=time.ti
            trunk_security_checks=()):
     """Capture Gate 2 for the exact delivered candidate, from observations made now."""
     repo, directory = d.safe_path(repo), Path(os.path.abspath(str(directory)))
-    acceptance, journal = directory / 'acceptance.json', directory / 'closure.jsonl'
+    acceptance = directory / 'acceptance.json'
     d.require(not d.present(acceptance), 'GRANT_EXISTS')
     d.require(sys.stdin.isatty(), 'NON_INTERACTIVE_APPROVAL_REQUIRED')
     gate1, plan = _plan(directory, None, repo)
@@ -730,23 +806,14 @@ def accept(repo, directory, retire=False, approver=None, hours=24, clock=time.ti
               % gate1['branch'], file=sys.stderr)
     print('Type YES to accept: ', end='', flush=True, file=sys.stderr)
     d.require(sys.stdin.readline().rstrip('\r\n') == 'YES', 'APPROVAL_REQUIRED')
-    # A correction started while the question was open makes what was shown stale.
-    d.require(_plan(directory, gate1['digest'], repo)[1]['digest'] == plan['digest'], 'ACCEPTANCE_STALE')
-    if imported:
-        d.require(d.digest(_validate_imported_reconciliation(directory)) == value['reconciliation_digest'],
-                  'ACCEPTANCE_STALE')
-    if d.present(journal):
-        # An earlier capture was interrupted before its record existed. Keep it, only if nothing was attempted.
-        with ClosureJournal(journal, gate1['repository'], repo, create=False) as stale:
-            d.require(all(e['event'] == 'accept' for e in stale.entries[1:]), 'GRANT_EXISTS')
-        os.replace(str(journal), str(directory / ('closure.interrupted-%d.jsonl' % now)))
-    with ClosureJournal(journal, gate1['repository'], repo) as local:
-        local.append('accept', grant_sha256=value['digest'], candidate=candidate)
-        fd = os.open(str(acceptance), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(d.canonical(value) + b'\n')
-            stream.flush()
-            os.fsync(stream.fileno())
+
+    def recheck():  # a correction started while the question was open makes what was shown stale
+        d.require(_plan(directory, gate1['digest'], repo)[1]['digest'] == plan['digest'], 'ACCEPTANCE_STALE')
+        if imported:
+            d.require(d.digest(_validate_imported_reconciliation(directory)) == value['reconciliation_digest'],
+                      'ACCEPTANCE_STALE')
+
+    _publish_acceptance(repo, directory, value, now, recheck)
     return value
 
 
@@ -804,6 +871,22 @@ def _retirable(repo, directory, remote, accepted):
 class Closure:
     def __init__(self, repo, directory, clock=time.time):
         self.repo, self.directory, self.clock = repo, directory, clock
+        with _mission_lock(directory):
+            self._admit()
+            try:  # also for records this process did not write: nothing is dispatched from names that can vanish
+                for path in (directory / 'acceptance.json', directory / 'closure.jsonl'):
+                    _sync(path)
+                _sync_names(directory)
+            except OSError:
+                self.journal.close()
+                raise d.Rejected('ACCEPTANCE_DURABILITY_UNKNOWN') from None
+            except BaseException:
+                self.journal.close()
+                raise
+
+    def _admit(self):
+        """Load and bind one acceptance and its journal, holding the journal's lock on success."""
+        repo, directory = self.repo, self.directory
         self.accepted = _acceptance(directory)
         gate1, plan = _plan(directory, self.accepted['gate1_sha256'], repo)
         self.request = plan['request']
@@ -826,7 +909,8 @@ class Closure:
                   and self.accepted['base_sha'] == gate1['base_sha'], 'ACCEPTANCE_GRANT_MISMATCH')
         self.journal = ClosureJournal(directory / 'closure.jsonl', gate1['repository'], repo, create=False)
         accepted = self._events('accept')
-        if len(accepted) != 1 or accepted[0]['grant_sha256'] != self.accepted['digest']:
+        if len(accepted) != 1 or (accepted[0]['grant_sha256'], accepted[0]['candidate']) != (
+                self.accepted['digest'], self.accepted['candidate_sha']):
             self.journal.close()
             raise d.Rejected('GRANT_ALTERED')
         try:  # an acceptance never carries over to a different delivered candidate
@@ -847,6 +931,18 @@ class Closure:
         if not self._events('done', step):
             self._append('done', step=step, value=value)
 
+    def _live(self):
+        d.require(self.clock() < self.accepted['expires_at'], 'GRANT_EXPIRED')
+
+    refused = False
+
+    def _launch(self):
+        try:
+            self._live()
+        except d.Rejected:
+            self.refused = True
+            raise
+
     def step(self, name, observe, guard, mutate):
         """Observe, and mutate once only when no attempt was ever recorded. Nothing is replayed."""
         value = observe()
@@ -855,13 +951,16 @@ class Closure:
             return value
         d.require(not self._events('done', name), 'CLOSURE_STATE_REGRESSED')
         d.require(not self._events('begin', name), 'CLOSURE_OUTCOME_UNRESOLVED')
-        d.require(self.clock() < self.accepted['expires_at'], 'GRANT_EXPIRED')
+        self._live()
         guard()
+        self._live()  # the guard takes time; do not record an attempt that can no longer be made
         self._append('begin', step=name)
         cause = None
         try:
             mutate()
         except d.Rejected as error:
+            if self.refused:
+                raise  # nothing was launched: the recorded attempt stays and is never made later
             cause = str(error)  # the command may still have applied; observation decides
         value = observe()
         if value is None:
@@ -875,6 +974,7 @@ class Closure:
         accepted, request = self.accepted, self.request
         candidate, number = accepted['candidate_sha'], accepted['pr_number']
         remote = native.NativeRemote(self.repo, request, str(self.directory))
+        remote.authority = self._launch  # asked directly before each mutating process is created
         remote.preflight()
 
         def state():
@@ -925,6 +1025,8 @@ class Closure:
                 d.require(d.read(path) == data, 'RECEIPT_CONFLICT')
             else:
                 _write(path, data)
+            _sync(path)
+            _sync(self.directory)  # durable before anything, retirement included, relies on it
             self._done('receipt', hashlib.sha256(data).hexdigest())
             retirement = self.retire(remote) if accepted['retire'] else 'NOT_GRANTED'
             _evidence(self.directory, 'closure', dict(receipt=receipt, retirement=retirement))

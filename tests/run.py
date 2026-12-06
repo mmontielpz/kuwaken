@@ -39,7 +39,7 @@ EXPECTED_MODULES = frozenset((
     'test_verify_contract', 'test_verify_foundation', 'test_verify_scope', 'test_verify_summary',
     'test_adaptive_methodology', 'test_forgi_migration', 'test_m04_onboarding', 'test_measurement',
     'test_mission', 'test_mission_run', 'test_knowledge_foundation', 'test_measurement_review',
-    'test_verification_study', 'test_verify_cross_agent', 'test_runner',
+    'test_verification_study', 'test_verify_cross_agent', 'test_runner', 'test_essential_remediation',
 ))
 EXPECTED_SKIPS = frozenset((
     'test_install_skill.InstallerTests.test_native_cli_discovery_and_rollback',

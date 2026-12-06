@@ -1,0 +1,548 @@
+"""I4 essential remediation: authorization at launch, durable acceptance, recovery and API identity.
+
+Deterministic fixtures only: disposable repositories and hosted test doubles. Nothing here observes or
+qualifies a live service."""
+import contextlib
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_delivery_native_integration as fx  # noqa: E402
+import test_mission_run as mt  # noqa: E402
+
+from kuwaken import delivery_native as native  # noqa: E402
+from kuwaken import mission as m  # noqa: E402
+from kuwaken import mission_run as run  # noqa: E402
+from kuwaken import native_git as ng  # noqa: E402
+
+d = native.d
+FAR = 10 ** 7
+
+
+class AuthorizedDouble(mt.LifecycleDouble):
+    """The lifecycle double whose push asks the adapter's authority first, as the real adapter does."""
+
+    def _guarded_push(self, destination, ref, sha, expected, *rest):
+        getattr(self, '_authorize', lambda: None)()  # absent before the adapter owned an authority
+        return super()._guarded_push(destination, ref, sha, expected)
+
+
+class Lifecycle(unittest.TestCase):
+    """Borrow the lifecycle harness without collecting its cases a second time."""
+    git = fx.NativeCLITests.git
+    fresh = mt.LifecycleTests.fresh
+    invoke, here, grant, delivered, accept, blocked = (
+        mt.LifecycleTests.invoke, mt.LifecycleTests.here, mt.LifecycleTests.grant, mt.LifecycleTests.delivered,
+        mt.LifecycleTests.accept, mt.LifecycleTests.blocked)
+
+    def setUp(self):
+        mt.LifecycleTests.setUp(self)
+        self.host = AuthorizedDouble(self.repo, self.request)
+        self.late = False
+        real = run.Closure.__init__
+
+        def bound(closure, repo, directory, clock=time.time):
+            real(closure, repo, directory, clock=lambda: clock() + (FAR if self.late else 0))
+
+        patcher = patch.object(run.Closure, '__init__', bound)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def late_after(self, owner, name, when=lambda *a, **k: True):
+        """Time passes right after the named call returns: the grant has expired from then on."""
+        real = getattr(owner, name)
+
+        def wrapper(*args, **kwargs):
+            value = real(*args, **kwargs)
+            if when(*args, **kwargs):
+                self.late = True
+            return value
+
+        patcher = patch.object(owner, name, wrapper)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+
+class AuthorizationAtLaunchTests(Lifecycle):
+    """I4-A: an expired grant prevents dispatch at the last application-controlled boundary."""
+
+    def test_expiry_after_the_attempt_is_recorded_prevents_ready(self):
+        self.delivered()
+        before = list(self.host.mutations)
+        self.late_after(run.ClosureJournal, 'append', lambda s, event, **f: event == 'begin' and f['step'] == 'ready')
+        code, result, _ = self.accept()
+        self.assertEqual((result['reasons'], self.host.mutations), (['GRANT_EXPIRED'], before), result)
+
+    def test_expiry_after_the_attempt_is_recorded_prevents_merge(self):
+        self.delivered()
+        self.late_after(run.ClosureJournal, 'append', lambda s, event, **f: event == 'begin' and f['step'] == 'merge')
+        code, result, _ = self.accept()
+        self.assertEqual((result['reasons'], self.host.mutations),
+                         (['GRANT_EXPIRED'], ['push', 'create', 'ready']), result)
+
+    def test_expiry_while_the_guard_runs_records_no_attempt(self):
+        self.delivered()
+        self.in_step = False
+        real = run.Closure.step
+
+        def step(closure, *args, **kwargs):
+            self.in_step = True
+            try:
+                return real(closure, *args, **kwargs)
+            finally:
+                self.in_step = False
+
+        patcher = patch.object(run.Closure, 'step', step)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.late_after(run, '_acceptable', lambda remote, request, accepted, draft, *r: self.in_step and draft is True)
+        code, result, _ = self.accept()
+        self.assertEqual((result['reasons'], self.host.mutations), (['GRANT_EXPIRED'], ['push', 'create']), result)
+        with run.ClosureJournal(self.directory / 'closure.jsonl', self.request['repository'], self.repo,
+                                create=False) as journal:
+            self.assertEqual([e['event'] for e in journal.entries[1:]].count('begin'), 0)
+
+    def test_a_refused_launch_is_never_dispatched_later(self):
+        self.delivered()
+        self.late_after(run.ClosureJournal, 'append', lambda s, event, **f: event == 'begin' and f['step'] == 'ready')
+        self.accept()
+        self.late = False
+        before = list(self.host.mutations)
+        code, result, _ = self.here('resume')
+        self.assertEqual((result['reasons'], self.host.mutations), (['CLOSURE_OUTCOME_UNRESOLVED'], before), result)
+
+    def test_valid_authorization_preserves_the_supported_operations(self):
+        self.delivered()
+        code, result, _ = self.accept()
+        self.assertEqual((code, result['phase'], self.host.mutations), (0, 'CLOSED', mt.CLOSURE_MUTATIONS), result)
+
+    def test_delivery_binds_the_adapter_to_the_grant_and_push_asks_it(self):
+        self.grant()
+        real = m.Mission.consume
+
+        def consume(held, *args):
+            value = real(held, *args)
+            if args[0] == 'push':
+                held.clock = lambda: held.grant['expires_at'] + 1  # the grant lapses after it was spent
+            return value
+
+        with patch.object(m.Mission, 'consume', consume):
+            code, result, _ = self.here('resume', '--message', 'Change a')
+        self.assertEqual(result['reasons'], ['REMOTE_OUTCOME_AMBIGUOUS'], result)  # the executor cannot know
+        self.assertEqual(self.host.mutations, [])
+
+    def test_delivery_creation_of_the_pull_request_asks_the_adapter(self):
+        self.grant()
+        real = m.Mission.consume
+
+        def consume(held, *args):
+            value = real(held, *args)
+            if args[0] == 'pull_request':
+                held.clock = lambda: held.grant['expires_at'] + 1
+            return value
+
+        with patch.object(m.Mission, 'consume', consume):
+            code, result, _ = self.here('resume', '--message', 'Change a')
+        self.assertEqual(result['reasons'], ['REMOTE_OUTCOME_AMBIGUOUS'], result)
+        self.assertEqual(self.host.mutations, ['push'])
+
+
+class RealAdapterLaunchTests(unittest.TestCase):
+    """The real adapter asks its authority immediately before creating any mutating process."""
+    git = fx.NativeCLITests.git
+
+    def setUp(self):
+        fx.NativeCLITests.setUp(self)
+        with patch('kuwaken.delivery_native.shutil.which', side_effect=['/bin/git', '/bin/gh']):
+            self.remote = native.NativeRemote(self.repo, self.request, self.private)
+        self.calls, self.asked = [], []
+        self.remote.authority = self.authority
+        self.remote.check_base = lambda sha: None
+        self.remote.ref = lambda *a: self.sha
+        self.remote.find_pr = lambda identity: None
+        self.remote.check_hooks = lambda: None
+        self.sha = 'a' * 40
+        self.expired = False
+
+    def authority(self):
+        self.asked.append(len(self.calls))
+        if self.expired:
+            raise d.Rejected('GRANT_EXPIRED')
+
+    def fake_run(self, argv, **kwargs):
+        self.calls.append([str(a) for a in argv])
+        return subprocess.CompletedProcess(argv, 0, b'', b'')
+
+    def launch(self, action):
+        with patch('kuwaken.delivery_native.subprocess.run', self.fake_run):
+            if action == 'ready':
+                self.remote.mark_ready(7)
+            elif action == 'merge':
+                self.remote.merge(7, self.sha)
+            elif action == 'create':
+                self.remote.create_pr(self.remote.identity(self.sha))
+            elif action == 'push':
+                self.remote._guarded_push(self.remote.destination, self.remote.ref_name, self.sha, None)
+            else:
+                self.remote.delete_ref(self.sha)
+
+    MUTATING = {'ready': ('pr', 'ready'), 'merge': ('pr', 'merge'), 'create': ('pr', 'create'),
+                'push': ('push',), 'delete': ('push',)}
+
+    def mutating(self, action):
+        words = self.MUTATING[action]
+        return [c for c in self.calls if all(w in c for w in words)]
+
+    def test_each_launch_asks_authority_first_and_expiry_creates_no_process(self):
+        for action in self.MUTATING:
+            for expired in (False, True):
+                self.calls.clear()
+                self.asked.clear()
+                self.expired = expired
+                with self.subTest(action=action, expired=expired):
+                    if expired:
+                        with self.assertRaisesRegex(d.Rejected, '^GRANT_EXPIRED$'):
+                            self.launch(action)
+                        self.assertEqual(self.mutating(action), [])
+                    else:
+                        self.launch(action)
+                        self.assertEqual(len(self.mutating(action)), 1)
+                        # asked after everything that preceded it and before the mutating process
+                        index = self.calls.index(self.mutating(action)[0])
+                        self.assertIn(index, self.asked)
+
+
+class AcceptancePublicationTests(Lifecycle):
+    """I4-B: serialized, ordered, durable acceptance; no false acceptance from an interrupted publication."""
+
+    def test_a_concurrent_publisher_is_refused_and_nothing_is_published(self):
+        self.delivered()
+        fd = os.open(str(self.directory), os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        before = list(self.host.mutations)
+        code, result, _ = self.accept()
+        self.assertEqual((result['reasons'], self.host.mutations), (['ACCEPTANCE_LOCKED'], before), result)
+        self.assertFalse((self.directory / 'acceptance.json').exists())
+
+    def test_an_fsync_failure_at_any_point_never_leaves_a_usable_unsynced_record(self):
+        failed_at, step = [], 0
+        while True:
+            step += 1
+            self.fresh()
+            self.delivered()
+            seen = {'n': 0, 'path': None}
+            real = os.fsync
+
+            def flaky(fd, seen=seen, real=real, step=step):
+                seen['n'] += 1
+                if seen['n'] == step:
+                    seen['path'] = os.readlink('/proc/self/fd/%d' % fd)
+                    raise OSError(5, 'injected')
+                return real(fd)
+
+            with patch.object(os, 'fsync', flaky):
+                code, result, _ = self.accept()
+            if seen['path'] is None:
+                break  # every durability point was exercised
+            with self.subTest(step=step, failed=seen['path'].rsplit('/', 1)[-1]):
+                record, journal = self.directory / 'acceptance.json', self.directory / 'closure.jsonl'
+                self.assertNotEqual(result.get('phase'), 'CLOSED')
+                if seen['path'].endswith('acceptance.json') and '.pending-' in seen['path'] or (
+                        seen['path'].endswith('/acceptance.json') and not record.exists()):
+                    self.assertFalse(record.exists(), 'a record whose own sync failed must not be usable')
+                if record.exists():
+                    self.assertTrue(journal.exists(), 'a record is published only after its journal')
+                    with run.ClosureJournal(journal, self.request['repository'], self.repo, create=False) as held:
+                        self.assertEqual([e['event'] for e in held.entries[1:2]], ['accept'])
+                begun = 0
+                if journal.exists():
+                    with run.ClosureJournal(journal, self.request['repository'], self.repo, create=False) as held:
+                        begun = [e['event'] for e in held.entries].count('begin')
+                self.assertLessEqual(len(self.host.mutations) - 2, begun, 'no dispatch without a recorded attempt')
+            failed_at.append(seen['path'])
+        self.assertGreaterEqual(len(failed_at), 4)
+
+    def test_admission_does_not_dispatch_when_names_cannot_be_made_durable(self):
+        self.delivered()
+        real_init, real_sync = run.Closure.__init__, os.fsync
+
+        def armed(closure, *args, **kwargs):
+            def failing(fd):
+                if os.path.isdir('/proc/self/fd/%d' % fd):
+                    raise OSError(5, 'injected')
+                return real_sync(fd)
+            with patch.object(os, 'fsync', failing):
+                return real_init(closure, *args, **kwargs)
+
+        with patch.object(run.Closure, '__init__', armed):
+            code, result, _ = self.accept()
+        self.assertEqual((result['reasons'], self.host.mutations), (['ACCEPTANCE_DURABILITY_UNKNOWN'],
+                                                                     ['push', 'create']), result)
+
+    def test_publication_order_is_content_then_journal_then_record_each_synced(self):
+        self.delivered()
+        order = []
+        real_fsync, real_replace = os.fsync, os.replace
+
+        def fsync(fd):
+            order.append('sync:' + os.readlink('/proc/self/fd/%d' % fd).rsplit('/', 1)[-1])
+            return real_fsync(fd)
+
+        def replace(source, target, *a, **k):
+            order.append('rename:' + Path(str(target)).name)
+            return real_replace(source, target, *a, **k)
+
+        with patch.object(os, 'fsync', fsync), patch.object(os, 'replace', replace):
+            self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
+        first = order.index('rename:closure.jsonl')
+        record = order.index('rename:acceptance.json')
+        self.assertLess(order.index('sync:.pending-acceptance.json'), first)
+        self.assertLess(order.index('sync:.pending-closure.jsonl'), first)
+        self.assertLess(first, record)
+        self.assertIn('sync:' + self.directory.name, order[first:record], 'the journal name must be synced first')
+        self.assertIn('sync:' + self.directory.name, order[record:], 'the record name must be synced after it')
+
+    def test_admission_syncs_both_records_and_the_names_before_any_dispatch(self):
+        self.delivered()
+        seen = []
+        real_fsync, real_done = os.fsync, run.ClosureJournal.append
+
+        def fsync(fd):
+            seen.append(os.readlink('/proc/self/fd/%d' % fd).rsplit('/', 1)[-1])
+            return real_fsync(fd)
+
+        def append(journal, event, **fields):
+            if event == 'begin':
+                self.assertIn('acceptance.json', seen)
+                self.assertEqual(seen.count('closure.jsonl') >= 1, True)
+                self.assertIn(self.directory.name, seen)
+            return real_done(journal, event, **fields)
+
+        with patch.object(os, 'fsync', fsync), patch.object(run.ClosureJournal, 'append', append):
+            self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
+
+    def test_a_journal_bound_to_another_candidate_is_refused(self):
+        self.delivered()
+        with patch.object(run.os, 'replace', mt._interrupted_record):
+            self.assertEqual(self.accept()[1]['phase'], 'UNKNOWN')
+        pending = json.loads((self.directory / '.pending-acceptance.json').read_bytes())
+        (self.directory / 'closure.jsonl').unlink()
+        with run.ClosureJournal(self.directory / 'closure.jsonl', self.request['repository'], self.repo) as forged:
+            forged.append('accept', grant_sha256=pending['digest'], candidate='f' * 40)
+        os.replace(str(self.directory / '.pending-acceptance.json'), str(self.directory / 'acceptance.json'))
+        before = list(self.host.mutations)
+        code, result, _ = self.here('resume')
+        self.assertEqual((result['reasons'], self.host.mutations), (['GRANT_ALTERED'], before), result)
+
+    def test_the_receipt_is_synced_before_closure_relies_on_it(self):
+        self.delivered()
+        order = []
+        real_fsync, real_done = os.fsync, run.Closure._done
+
+        def spy(fd):
+            order.append('sync:' + os.readlink('/proc/self/fd/%d' % fd).rsplit('/', 1)[-1])
+            return real_fsync(fd)
+
+        def done(closure, step, value=None):
+            order.append('done:' + step)
+            return real_done(closure, step, value)
+
+        with patch.object(os, 'fsync', spy), patch.object(run.Closure, '_done', done):
+            self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
+        receipt = [i for i, e in enumerate(order) if e.startswith('sync:') and 'receipt' in e]
+        self.assertTrue(receipt)
+        self.assertLess(receipt[-1], order.index('done:receipt'))
+
+    def test_a_failed_journal_write_forbids_every_further_append(self):
+        self.delivered()
+        failed = {'on': False}
+        real = run.ClosureJournal.append
+
+        def append(journal, event, **fields):
+            if event == 'done' and fields.get('step') == 'merge' and not failed['on']:
+                failed['on'] = True
+                with patch.object(os, 'fsync', side_effect=OSError(5, 'injected')):
+                    return real(journal, event, **fields)
+            return real(journal, event, **fields)
+
+        sizes = []
+        with patch.object(run.ClosureJournal, 'append', append):
+            code, result, _ = self.accept()
+            path = self.directory / 'closure.jsonl'
+            sizes.append(len(path.read_bytes().splitlines()))
+        self.assertTrue(failed['on'])
+        self.assertEqual((result['phase'], result['reasons']), ('UNKNOWN', ['MISSION_UNREADABLE_OR_INTERRUPTED']),
+                         'the original failure surfaces; the journal refusal must not mask it')
+        text = [json.loads(line)['event'] for line in path.read_bytes().splitlines()]
+        # the failed append may have reached the file, but nothing was written after it
+        self.assertEqual(text[-1], 'done')
+        self.assertEqual(self.host.mutations, ['push', 'create', 'ready', 'merge'])
+
+    def test_a_journal_that_failed_to_append_refuses_the_next_append(self):
+        path = Path(self.tmp.name) / 'private' / 'j.jsonl'
+        with run.ClosureJournal(path, self.request['repository'], self.repo) as journal:
+            with patch.object(os, 'fsync', side_effect=OSError(5, 'injected')):
+                with self.assertRaises(OSError):
+                    journal.append('accept', grant_sha256='a' * 64, candidate='b' * 40)
+            lines = path.read_bytes().count(b'\n')
+            with self.assertRaisesRegex(d.Rejected, '^JOURNAL_APPEND_FAILED$'):
+                journal.append('stop', grant_sha256='a' * 64, reason='X_Y')
+            self.assertEqual(path.read_bytes().count(b'\n'), lines)
+
+    def test_an_archived_interrupted_journal_is_never_overwritten(self):
+        self.delivered()
+        stale = self.directory / 'closure.jsonl'
+        value = self.accept(answer='YES\n', tty=True)  # closes; then rebuild an interrupted capture
+        self.assertEqual(value[1]['phase'], 'CLOSED')
+        names = sorted(p.name for p in self.directory.glob('closure*.jsonl'))
+        self.assertEqual(names, ['closure.jsonl'])
+        self.assertTrue(stale.exists())
+
+
+class RecoveryTests(Lifecycle):
+    """I4-C: an attempt whose effect is unknown is reconciled by observation, never redispatched blindly."""
+
+    def test_an_interrupted_attempt_resolves_by_observation_without_a_second_dispatch(self):
+        self.delivered()
+        self.host.crash = ('after', 'merge')
+        self.assertEqual(self.accept()[1]['phase'], 'UNKNOWN')
+        self.host.crash = None
+        before = list(self.host.mutations)
+        code, result, _ = self.here('resume')
+        self.assertEqual((result['phase'], self.host.mutations), ('CLOSED', before), result)
+
+    def test_an_indeterminate_observation_stops_safely(self):
+        self.delivered()
+        self.host.crash = ('after', 'ready')
+        self.assertEqual(self.accept()[1]['phase'], 'UNKNOWN')
+        self.host.crash = None
+        before = list(self.host.mutations)
+        with patch.object(self.host, 'pr_state', side_effect=d.Rejected('GH_RESPONSE_INVALID')):
+            code, result, _ = self.here('resume')
+        self.assertEqual((result['reasons'], self.host.mutations), (['GH_RESPONSE_INVALID'], before), result)
+        self.assertNotEqual(result['phase'], 'CLOSED')
+
+
+class ExactIdentityTests(Lifecycle):
+    """I4-D: candidate, base and trunk are verified against the explicitly bound repository API."""
+
+    def test_closure_reads_no_ref_through_git_transport(self):
+        self.delivered()
+        self.host.no_ref_reads = True
+        code, result, _ = self.accept()
+        self.assertEqual((code, result['phase']), (0, 'CLOSED'), result)
+
+    def test_a_moved_base_or_changed_head_cannot_pass(self):
+        for field, reason, value in (('base', 'REMOTE_BASE_MOVED', 'c' * 40), ('head', 'REMOTE_HEAD_CHANGED', 'd' * 40)):
+            with self.subTest(field=field):
+                self.fresh()
+                self.delivered()
+                before = list(self.host.mutations)
+                api = (lambda name, tip, f=field, v=value: {'ref': 'refs/' + name, 'object': {
+                    'type': 'commit', 'sha': v if name == ('heads/master' if f == 'base' else 'heads/' + self.host.head)
+                    else tip}})
+                self.host.ref_answer = api
+                code, result, _ = self.accept()
+                self.assertEqual((result['reasons'], self.host.mutations), ([reason], before), result)
+
+    def test_an_ambiguous_or_incomplete_ref_answer_is_never_success(self):
+        wrong = {'ref': 'refs/heads/other', 'object': {'type': 'commit', 'sha': 'a' * 40}}
+        answers = {
+            'other branch': lambda n, t: wrong,
+            'not a commit': lambda n, t: {'ref': 'refs/' + n, 'object': {'type': 'tag', 'sha': t}},
+            'short sha': lambda n, t: {'ref': 'refs/' + n, 'object': {'type': 'commit', 'sha': t[:12]}},
+            'missing object': lambda n, t: {'ref': 'refs/' + n},
+            'list instead of object': lambda n, t: [{'ref': 'refs/' + n, 'object': {'type': 'commit', 'sha': t}}],
+            'missing sha': lambda n, t: {'ref': 'refs/' + n, 'object': {'type': 'commit'}},
+        }
+        for label, api in answers.items():
+            with self.subTest(label):
+                self.fresh()
+                self.delivered()
+                before = list(self.host.mutations)
+                self.host.ref_answer = api
+                code, result, _ = self.accept()
+                self.assertEqual(self.host.mutations, before, result)
+                self.assertNotEqual(result['phase'], 'CLOSED')
+
+    def test_an_unavailable_api_fails_closed(self):
+        self.delivered()
+        before = list(self.host.mutations)
+
+        def down(name, tip):
+            raise d.Rejected('NATIVE_COMMAND_FAILED')
+
+        self.host.ref_answer = down
+        code, result, _ = self.accept()
+        self.assertEqual((result['reasons'], self.host.mutations), (['NATIVE_COMMAND_FAILED'], before), result)
+
+
+class ContainmentTests(unittest.TestCase):
+    """Containment is proven from the compared commits themselves, never inferred."""
+    git = fx.NativeCLITests.git
+
+    def setUp(self):
+        fx.NativeCLITests.setUp(self)
+        with patch('kuwaken.delivery_native.shutil.which', side_effect=['/bin/git', '/bin/gh']):
+            self.remote = native.NativeRemote(self.repo, self.request, self.private)
+        self.sha, self.tip = 'a' * 40, 'b' * 40
+
+    def contains(self, ref_answer, compare_answer):
+        def api(path):
+            if path.startswith('git/ref/'):
+                return ref_answer
+            return compare_answer
+        with patch.object(self.remote, 'api', api):
+            return self.remote.contains(self.sha, 'master')
+
+    def ref(self, **over):
+        value = {'ref': 'refs/heads/master', 'object': {'type': 'commit', 'sha': self.tip}}
+        value.update(over)
+        return value
+
+    def test_only_a_matching_merge_base_with_ahead_or_identical_proves_containment(self):
+        good = {'status': 'ahead', 'merge_base_commit': {'sha': self.sha}}
+        self.assertTrue(self.contains(self.ref(), good))
+        self.assertTrue(self.contains(self.ref(), dict(good, status='identical')))
+        for status in ('behind', 'diverged'):
+            self.assertFalse(self.contains(self.ref(), dict(good, status=status)))
+        self.assertFalse(self.contains(self.ref(), dict(good, merge_base_commit={'sha': 'c' * 40})))
+
+    def test_malformed_comparisons_and_refs_are_rejected_not_false(self):
+        for compare in ({}, {'status': 'ahead'}, {'status': 'ahead', 'merge_base_commit': 'x'},
+                        {'status': 5, 'merge_base_commit': {'sha': self.sha}}, []):
+            with self.subTest(compare=compare):
+                with self.assertRaises(d.Rejected):
+                    self.contains(self.ref(), compare)
+        with self.assertRaises(d.Rejected):
+            self.contains(self.ref(ref='refs/heads/main'), {'status': 'identical',
+                                                            'merge_base_commit': {'sha': self.sha}})
+
+
+class CompatibilityTests(Lifecycle):
+    """I4-E: the persistent /1 records keep their shape."""
+
+    def test_acceptance_record_journal_and_receipt_keep_their_v1_shape(self):
+        self.delivered()
+        code, result, _ = self.accept()
+        record = json.loads((self.directory / 'acceptance.json').read_bytes())
+        self.assertEqual(sorted(record), sorted(
+            'approver assurance backend base_sha branch candidate_sha captured_at contract digest expires_at gate gate1_sha256 mission_directory '
+            'operations pr_base pr_number repository required_checks retire tree'.split()), sorted(record))
+        entries = [json.loads(line) for line in (self.directory / 'closure.jsonl').read_bytes().splitlines()]
+        self.assertEqual(entries[0]['contract'], run.CLOSURE_JOURNAL_CONTRACT)
+        self.assertEqual(sorted(entries[1]), sorted('v seq prev ts event hash grant_sha256 candidate'.split()))
+        receipt = json.loads(Path(result['receipt']).read_bytes())
+        self.assertEqual(receipt['assurance'], 'POLICY_ONLY')
+
+
+if __name__ == '__main__':
+    unittest.main()

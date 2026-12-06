@@ -101,6 +101,7 @@ Use the least that reliably does the job, without weakening correctness, safety,
 6. **Minimum sufficient reporting:** report the outcome, exact candidate SHA, evidence links, limits and next decision. Link canonical records instead of copying; keep unavailable facts `UNKNOWN`.
 7. **Zero local-only work at checkpoints (preservation is not acceptance):** screen, commit and push each meaningful checkpoint where authorized, confirming the remote SHA; otherwise state what exists only locally. A pushed branch, draft PR or passing check grants no merge, release or acceptance on its own.
 8. **Reuse existing measurement contracts:** record efficiency and quality (`M1`–`M5`, elapsed time, tokens, billed cost, retries, rework cycles, corrective vs. governance interventions) in the existing [RESULT.md Observations table](templates/RESULT.md#observations) and [measurement contract](docs/MEASUREMENT_CONTRACT.md) (`ai-sdlc-measurement/1`) rather than inventing duplicate metrics.
+9. **One active increment:** one authorized increment, one temporary branch, one pull request; the remote returns to `main` only afterwards. The policy is defined once in [CONTRIBUTING.md](https://github.com/mmontielpz/kuwaken/blob/main/CONTRIBUTING.md#branch--release-governance-d04).
 
 ### Experience-driven evolution
 

@@ -35,6 +35,7 @@ class LifecycleDouble(fx.HostedDouble):
         self.security, self.trunk_namesakes, self.merge_reads = None, [], 0
         self.tree = self.parents = None
         self.open_rows, self.fail, self.crash, self.deny = [], None, None, None
+        self.ref_answer, self.no_ref_reads = None, False
         self.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
 
     def _git_line(self, *args):
@@ -79,8 +80,17 @@ class LifecycleDouble(fx.HostedDouble):
             path = args[1].split('/', 3)[3]
             if path.startswith('git/commits/'):
                 return {'sha': MERGE, 'tree': {'sha': self.tree}, 'parents': [{'sha': p} for p in self.parents]}
+            if path.startswith('git/ref/heads/'):
+                name = path[len('git/ref/'):]
+                tip = {'heads/master': self.base_tip, 'heads/' + self.head: self.remote_head}.get(name)
+                if self.ref_answer is not None:
+                    return copy.deepcopy(self.ref_answer(name, tip))
+                if tip is None:
+                    raise native.d.Rejected('NATIVE_COMMAND_FAILED')
+                return {'ref': 'refs/' + name, 'object': {'type': 'commit', 'sha': tip}}
             if path.startswith('compare/'):
-                return {'status': 'ahead' if self.merged else 'diverged'}
+                left = path[len('compare/'):].split('...')[0]
+                return {'status': 'ahead' if self.merged else 'diverged', 'merge_base_commit': {'sha': left}}
             checks = self.trunk
             if self.security is not None and path.startswith('commits/' + str(self.remote_head) + '/'):
                 checks = self.security
@@ -92,6 +102,8 @@ class LifecycleDouble(fx.HostedDouble):
         return super().gh_json(*args)
 
     def git_transport(self, *args, **kwargs):
+        if args[0] == 'ls-remote' and self.no_ref_reads:
+            raise AssertionError('closure verification must not read refs through Git transport')
         if args[0] == 'ls-remote' and args[-1] == 'refs/heads/master':
             return f'{self.base_tip}\t{args[-1]}\n'.encode()
         return super().git_transport(*args, **kwargs)
@@ -128,13 +140,14 @@ print(json.dumps({'result': json.loads(out.getvalue().splitlines()[-1]), 'mutati
 """
 
 
-REAL_OPEN = os.open
+REAL_REPLACE = os.replace
 
 
-def _interrupted_record(path, *args, **kwargs):
-    if str(path).endswith('acceptance.json'):
+def _interrupted_record(source, target, *args, **kwargs):
+    """The capture stops as the record is published: its journal is already in place, the record is not."""
+    if str(target).endswith('acceptance.json'):
         raise KeyboardInterrupt
-    return REAL_OPEN(path, *args, **kwargs)
+    return REAL_REPLACE(source, target, *args, **kwargs)
 
 
 class LifecycleTests(unittest.TestCase):
@@ -470,7 +483,7 @@ class LifecycleTests(unittest.TestCase):
 
     def test_interrupted_gate_two_capture_is_preserved_and_captured_again(self):
         self.delivered()
-        with patch.object(run.os, 'open', _interrupted_record):
+        with patch.object(run.os, 'replace', _interrupted_record):
             self.assertEqual(self.accept()[1]['phase'], 'UNKNOWN')
         self.blocked('ACCEPTANCE_INCOMPLETE')
         self.assertEqual(self.accept()[1]['phase'], 'CLOSED')

@@ -477,6 +477,40 @@ usually still holds the branch: it must leave that branch before a later `resume
 can retire it. Deletion is a non-force push guarded by the expected tip; the local
 branch is never deleted. A retained branch leaves the closure complete.
 
+### Supported boundary and trust assumptions
+
+Supported for one supervised mission: Gate 1 grant, native commit, push and draft pull request, required-check
+observation, Gate 2 acceptance of one exact candidate, ready, merge with a head-match guard, verification on the merge
+commit, and the receipt and closure journal. Not supported, and not to be read as supported: adopting a pull request
+created outside a mission, absence certification, automated branch retirement (`--retire-branch` stays opt-in; its
+own observations are outside this contract), isolating Git transport, `delegated` or `standing` execution, and
+autonomous multi-mission operation. They were deferred, not weakened.
+
+- **Authorization at launch.** Grant expiry is checked when an attempt starts, again after its guard, and by the
+  adapter immediately before it creates a process that can change hosted state: push, pull request creation, ready
+  and merge. An expired grant creates no process. This controls only what this application launches; a remote effect
+  can still happen after the check, and a local clock cannot bound it. A launch refused at that last step leaves the
+  attempt recorded as unresolved: it is never dispatched later, and during delivery the executor reports it as
+  `REMOTE_OUTCOME_AMBIGUOUS`.
+- **Durable acceptance.** Publishing Gate 2 is serialized per mission directory (`ACCEPTANCE_LOCKED`). The journal
+  and the record are each written whole to a pending name and synced, the journal is renamed into place first and the
+  record last, and the directories up to the filesystem root are synced. Admission syncs both records and the names
+  again before anything is dispatched (`ACCEPTANCE_DURABILITY_UNKNOWN` otherwise). After a failed write or sync a
+  journal refuses every further append (`JOURNAL_APPEND_FAILED`). This assumes a local POSIX filesystem with working
+  `flock` and `fsync` and cooperating processes of one user. It is not protection against a hostile process of the
+  same user or against storage that corrupts data.
+- **Recovery.** Each attempt is journalled before it is made. When its effect cannot be observed the mission stops
+  at `CLOSURE_OUTCOME_UNRESOLVED` and does not redispatch; an observable effect is adopted on `resume`. No separate
+  recovery mechanism exists.
+- **Exact identity.** The head and base branch tips and the containment of the merge commit come from the GitHub API
+  of the repository named in the grant (`git/ref/heads/<name>`, `compare`, pull request and commit objects), not
+  from Git transport. The commit must be the compare's merge base and its status `ahead` or `identical`. An
+  unreadable, incomplete or differently named answer is a refusal, never an absent branch. Each observation is true
+  only when read. There is no cross-check against transport and no transport isolation; that is accepted only under
+  the `POLICY_ONLY` model below.
+- **Single writer.** Supervised operation assumes one writer per mission directory. That is a scope restriction and
+  does not resolve the open concurrent-writer finding.
+
 ### Limits
 
 Both gates are `POLICY_ONLY`. A process running as the same user can forge either

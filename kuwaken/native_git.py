@@ -148,6 +148,7 @@ class Journal:
         'recovery': 'operation_id status observed',
     }
     RECOVERY = ('RECONCILED_APPLIED', 'RECONCILED_NOT_APPLIED', 'AMBIGUOUS')
+    failed = False  # set when a write or sync did not complete: the file may hold an entry this object lacks
 
     def __init__(self, path, repository, root, clock=None, repair_torn_tail=False, create=True):
         self.repository = repository
@@ -274,6 +275,7 @@ class Journal:
                           'AMBIGUOUS': 'ambiguous'}[entry['status']]
 
     def append(self, event, **fields):
+        d.require(not self.failed, 'JOURNAL_APPEND_FAILED')
         d.require(event in self.FIELDS and self.fd is not None, 'JOURNAL_INVALID')
         entry = {'v': 1, 'seq': len(self.entries), 'prev': self.last, 'ts': int(self.clock()), 'event': event}
         entry.update(fields)
@@ -282,10 +284,14 @@ class Journal:
         # Validate the would-be journal state before touching the file.
         self._check(entry, self.statuses() if event != 'header' else {})
         d.require(len(line) <= LINE_LIMIT, 'JOURNAL_INVALID')
-        written = 0
-        while written < len(line):
-            written += os.write(self.fd, line[written:])
-        os.fsync(self.fd)
+        try:
+            written = 0
+            while written < len(line):
+                written += os.write(self.fd, line[written:])
+            os.fsync(self.fd)
+        except BaseException:
+            self.failed = True  # never append after a partial or unsynced entry: the chain would fork on disk
+            raise
         self.entries.append(entry)
         self.last = entry['hash']
         return entry

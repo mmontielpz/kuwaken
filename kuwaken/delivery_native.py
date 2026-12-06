@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from urllib.parse import quote
 
 from . import delivery as d
 from .delivery_executor import Executor
@@ -113,6 +114,15 @@ class NativeRemote:
                     if not key.startswith('GIT_') and key not in ('GH_REPO', 'GH_DEBUG', 'GH_FORCE_TTY')}
         self.env.update(LC_ALL='C', GH_HOST='github.com', GH_PROMPT_DISABLED='1',
                         GH_NO_UPDATE_NOTIFIER='1', GH_NO_EXTENSION_UPDATE_NOTIFIER='1')
+        self.authority = None
+
+    def _authorize(self):
+        """Ask the owner of this adapter whether its authorization still holds.
+
+        Called immediately before the application creates a process that can change hosted state. It controls
+        only that launch: a remote effect may happen later than the check, and a local clock cannot bound it."""
+        if self.authority is not None:
+            self.authority()
 
     def run(self, tool, args, *, env=None, ok=(0,), input_data=None):
         try:
@@ -191,6 +201,7 @@ class NativeRemote:
             line = f"{sha} {sha} {ref} {guard['KUWAKEN_OLD']}\n".encode('ascii')
             self.run(str(hook), [destination, destination], env=dict(self.env, **guard), input_data=line)
             source = '' if set(sha) == {'0'} else sha  # an all-zero object is a deletion
+            self._authorize()  # last: the push is the only process here that reaches the remote
             self.git_transport('push', '--porcelain', '--', destination, source + ':' + ref,
                                hooks=folder, guard=guard)
 
@@ -228,10 +239,12 @@ class NativeRemote:
                 'merge_sha': merged.get('oid') if isinstance(merged, dict) else None}
 
     def mark_ready(self, number):
+        self._authorize()
         self.run(self.gh, ['pr', 'ready', str(number), '-R', 'github.com/' + self.name])
 
     def merge(self, number, sha):
         d.require(d.oid(sha), 'INVALID_SHA')
+        self._authorize()
         self.run(self.gh, ['pr', 'merge', str(number), '-R', 'github.com/' + self.name, '--merge',
                            '--match-head-commit', sha])
 
@@ -245,13 +258,30 @@ class NativeRemote:
         d.require(value.get('sha') == sha, 'GH_RESPONSE_INVALID')
         return result
 
+    def api_ref(self, ref):
+        """The commit one named branch points at, according to the bound repository's API, at the time of reading.
+
+        The single-reference endpoint answers for exactly that name (a prefix is a 404), so there is no listing
+        to parse. An unreadable, malformed or differently named answer is an error, never an absent branch."""
+        d.require(ref.startswith('refs/heads/') and d.ref(ref) and '..' not in ref, 'REMOTE_REF_MISMATCH')
+        value = self.api('git/ref/' + quote(ref[len('refs/'):], safe='/'))
+        target = value.get('object') if isinstance(value, dict) else None
+        d.require(isinstance(target, dict) and value.get('ref') == ref and target.get('type') == 'commit'
+                  and d.oid(target.get('sha')), 'GH_RESPONSE_INVALID')
+        return target['sha']
+
     def contains(self, sha, base):
-        """True only when the base branch is observed to contain the commit."""
-        tip = self.ref(self.destination, 'refs/heads/' + base)
-        d.require(tip is not None and d.oid(sha), 'REMOTE_BASE_UNKNOWN')
+        """True only when the base branch is observed to contain the commit.
+
+        The tip comes from the bound repository's API, and the comparison must name the same commit as its merge
+        base: `ahead` or `identical` alone is not trusted to mean that this commit is contained."""
+        d.require(d.oid(sha), 'REMOTE_BASE_UNKNOWN')
+        tip = self.api_ref('refs/heads/' + base)
         value = self.api('compare/' + sha + '...' + tip)
-        d.require(isinstance(value, dict) and d.text(value.get('status')), 'GH_RESPONSE_INVALID')
-        return value['status'] in ('ahead', 'identical')
+        base_commit = value.get('merge_base_commit') if isinstance(value, dict) else None
+        d.require(isinstance(base_commit, dict) and d.oid(base_commit.get('sha')) and d.text(value.get('status')),
+                  'GH_RESPONSE_INVALID')
+        return value['status'] in ('ahead', 'identical') and base_commit['sha'] == sha
 
     def commit_checks(self, sha, required):
         """Each required check on one commit as pass, fail or pending. A skipped required check fails."""
@@ -321,6 +351,7 @@ class NativeRemote:
         d.require(self.ref(self.destination, self.ref_name) == identity['head_sha'], 'REMOTE_HEAD_CHANGED')
         # Explicit --head disables gh's own push and fork flow. The executor also reads back.
         if self.find_pr(identity) is None:
+            self._authorize()
             self.run(self.gh, ['pr', 'create', '-R', 'github.com/' + self.name, '--draft',
                                '--head=' + self.head, '--base=' + identity['base'],
                                '--title=' + identity['title'], '--body=' + identity['body']])
@@ -418,6 +449,8 @@ def _execute(argv):
 def _deliver(repo, path, source, value, name, email, attempt, candidate, mission):
     request = value['request']
     remote = NativeRemote(repo, request, path.parent)
+    if mission is not None:
+        remote.authority = mission._live  # the grant must still hold when each mutating process is created
     expected = request['remote']['expected_sha']
 
     def settle():
