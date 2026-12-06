@@ -325,6 +325,44 @@ class IntegrationTests(unittest.TestCase):
                 patch.object(os, 'fsync', side_effect=AssertionError('no sync')):
             self.rejected(lambda: journal._load(True), 'JOURNAL_APPEND_FAILED')
 
+    # ---- I4.2b contract: fresh load after a failed append; recorded completion is not an observed effect ----
+    def drop_last_line(self):
+        self.journals[-1].close()
+        lines = self.jpath.read_bytes().splitlines(keepends=True)
+        self.jpath.write_bytes(b''.join(lines[:-1]))
+        return lines[-1]
+
+    def test_fresh_load_after_a_failed_commit_sync_never_commits_twice_whether_the_end_survives_or_not(self):
+        for lost in (False, True):
+            with self.subTest(trailing_end='lost' if lost else 'survives'):
+                self.setUp()
+                journal = self.journal()
+                executor = self.executor(adapter=self.adapter(journal=journal))
+                with self.sync_fails_on_end(journal, 'commit'):
+                    with self.assertRaises(OSError):
+                        executor.commit()
+                sha, approvals = self.git('rev-parse', 'HEAD').strip(), len(self.approvals)
+                if lost:
+                    self.assertIn(b'"end"', self.drop_last_line())
+                else:
+                    journal.close()
+                fresh = self.executor(adapter=self.adapter(journal=self.journal()))
+                self.assertEqual(fresh.commit(), sha)  # observed in Git, whatever the journal kept
+                self.assertEqual((self.git('rev-list', '--count', 'HEAD').strip(), len(self.approvals)), ('2', approvals))
+                self.assertEqual([i['operation'] for i in self.native], ['stage', 'commit'])
+
+    def test_a_recorded_end_without_the_observed_commit_is_never_success(self):
+        executor = self.executor()
+        executor.commit()
+        self.journals[-1].close()
+        self.git('reset', '--hard', self.base)  # the journal says applied; Git no longer shows it
+        approvals = len(self.approvals)
+        fresh = self.executor(adapter=self.adapter(journal=self.journal()))
+        with self.assertRaises(d.Rejected) as context:
+            fresh.commit()
+        self.assertNotEqual(str(context.exception), '')
+        self.assertEqual((self.git('rev-parse', 'HEAD').strip(), len(self.approvals)), (self.base, approvals))
+
     def test_a_healthy_journal_keeps_its_same_object_behavior(self):
         journal = self.journal()
         adapter = self.adapter(journal=journal)
