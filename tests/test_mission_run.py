@@ -32,7 +32,7 @@ class LifecycleDouble(fx.HostedDouble):
         super().__init__(repo, request)
         self.draft, self.merged, self.base_tip = True, None, request['base_sha']
         self.trunk = {'ci-gate': ('completed', 'success')}
-        self.security, self.trunk_namesakes, self.merge_reads = None, [], 0
+        self.security, self.trunk_namesakes, self.merge_reads, self.reads = None, [], 0, []
         self.tree = self.parents = None
         self.open_rows, self.fail, self.crash, self.deny = [], None, None, None
         self.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
@@ -81,7 +81,9 @@ class LifecycleDouble(fx.HostedDouble):
                 return {'sha': MERGE, 'tree': {'sha': self.tree}, 'parents': [{'sha': p} for p in self.parents]}
             if path.startswith('compare/'):
                 sha, tip = path[len('compare/'):].split('...')
-                if self.merged:
+                self.reads.append(path)
+                # coherent only for the merge (or the delivered candidate) against the observed trunk tip
+                if self.merged and tip == self.base_tip and sha in (MERGE, self.parents[1]):
                     same = sha == tip
                     return {'status': 'identical' if same else 'ahead', 'base_commit': {'sha': sha},
                             'merge_base_commit': {'sha': sha}, 'ahead_by': 0 if same else 1, 'behind_by': 0,
@@ -92,6 +94,7 @@ class LifecycleDouble(fx.HostedDouble):
             if self.security is not None and path.startswith('commits/' + str(self.remote_head) + '/'):
                 checks = self.security
             head = path.split('/')[1]  # the commit the rows are read for
+            self.reads.append(path)
             rows = [{'name': n, 'status': s, 'conclusion': c, 'head_sha': head} for n, (s, c) in checks.items()]
             if path.startswith('commits/' + MERGE + '/'):
                 self.merge_reads += 1
@@ -419,6 +422,30 @@ class LifecycleTests(unittest.TestCase):
         with factory, launch:
             self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
         self.assertEqual(self.host.mutations, CLOSURE_MUTATIONS)
+
+    def test_closure_reads_remote_identity_only_for_the_merge_and_the_candidate(self):
+        self.delivered()
+        self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
+        candidate, tip = self.host.parents[1], self.host.base_tip
+        compares = {p for p in self.host.reads if p.startswith('compare/')}
+        self.assertEqual(compares, {'compare/%s...%s' % (MERGE, MERGE)})  # the merge against the observed tip
+        heads = {p.split('/')[1] for p in self.host.reads if p.startswith('commits/')}
+        self.assertIn(MERGE, heads)
+        self.assertLessEqual(heads, {candidate, MERGE})  # never another commit
+        self.assertEqual(tip, MERGE)
+
+    def test_closure_requesting_another_commit_is_refused_by_the_double(self):
+        self.delivered()
+        real = self.host.gh_json
+
+        def wrong_merge(*args):  # the closure asks about the candidate where it must ask about the merge
+            if args[0] == 'api' and '/compare/' in args[1]:
+                sha, tip = args[1].split('/compare/')[1].split('...')
+                args = (args[0], args[1].replace(sha, 'd' * 40, 1))
+            return real(*args)
+        with patch.object(self.host, 'gh_json', wrong_merge):
+            result = self.accept()[1]
+        self.assertEqual((result['phase'], result['reasons']), ('BLOCKED', ['GH_RESPONSE_INVALID']), result)  # the answer is for another commit
 
     def test_closure_refuses_contradictory_remote_identity_evidence(self):
         def contradictory_compare(real):

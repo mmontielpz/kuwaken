@@ -1237,6 +1237,22 @@ class RemoteIdentityTests(unittest.TestCase):
         self.assertEqual(self.paths, ['compare/%s...%s' % (self.sha, self.tip),
                                       'compare/%s...%s' % (self.tip, self.sha)])  # the exact immutable SHAs
 
+    def test_the_cap_boundary_is_healthy_in_both_directions(self):
+        full = self.compare('ahead', ahead=250, commits=[{'sha': 'c' * 40}] * 249 + [{'sha': self.tip}])
+        self.assertTrue(self.contains(full))  # exactly the cap, complete, ends at the tip: no second call
+        self.assertEqual(len(self.paths), 1)
+        self.assertTrue(self.contains(self.compare('ahead', ahead=251, commits=[{'sha': 'c' * 40}] * 250),
+                                      back=self.reverse(behind_by=251)))  # one past the cap is truncated
+
+    def test_a_list_outside_the_cap_contract_is_rejected_even_with_a_healthy_reverse_answer(self):
+        other = 'c' * 40
+        for label, commits in (('empty while 300 commits exist', []), ('251 entries', [{'sha': other}] * 251),
+                               ('300 entries ending at the tip', [{'sha': other}] * 299 + [{'sha': self.tip}])):
+            with self.subTest(label):
+                with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):
+                    self.contains(self.compare('ahead', ahead=300, commits=commits), back=self.reverse())
+                self.assertEqual(len(self.paths), 1)  # refused before any reverse call
+
     def test_a_truncated_comparison_without_coherent_reverse_evidence_is_rejected(self):
         other = 'c' * 40
         for label, back in (
@@ -1249,6 +1265,12 @@ class RemoteIdentityTests(unittest.TestCase):
                 ('reverse counts inconsistent', self.reverse(behind_by=299)),
                 ('reverse says ahead', self.reverse(ahead_by=1)),
                 ('reverse total_commits not zero', self.reverse(total_commits=1)),
+                ('reverse commits missing', {k: v for k, v in self.reverse().items() if k != 'commits'}),
+                ('reverse commits is an empty mapping', self.reverse(commits={})),
+                ('reverse commits is an empty string', self.reverse(commits='')),
+                ('reverse commits is none', self.reverse(commits=None)),
+                ('reverse commits names a foreign commit', self.reverse(commits=[{'sha': other}])),
+                ('reverse commits names the candidate', self.reverse(commits=[{'sha': self.sha}])),
                 ('reverse count is a bool', self.reverse(ahead_by=False)),
                 ('reverse count is a string', self.reverse(behind_by='300')),
                 ('reverse without base_commit', {k: v for k, v in self.reverse().items() if k != 'base_commit'}),
@@ -1289,6 +1311,11 @@ class RemoteIdentityTests(unittest.TestCase):
                 ('complete list shorter than total', self.compare('ahead', ahead=2, commits=[{'sha': self.tip}]), None),
                 ('list longer than total', self.compare('ahead', commits=[{'sha': other}, {'sha': self.tip}]), None),
                 ('commits not a list', dict(self.compare('ahead'), commits={'sha': self.tip}), None),
+                ('list over the 250 cap', self.compare('ahead', ahead=300, commits=[{'sha': other}] * 251), None),
+                ('whole 300-entry list ending at the tip',
+                 self.compare('ahead', ahead=300, commits=[{'sha': other}] * 299 + [{'sha': self.tip}]), None),
+                ('empty list while 300 commits exist', self.compare('ahead', ahead=300, commits=[]), None),
+                ('empty list while one commit exists', self.compare('ahead', commits=[]), None),
                 ('negative count', self.compare('ahead', ahead=-1), None),
                 ('count not an integer', dict(self.compare('ahead'), ahead_by='1'), None),
                 ('count is a bool', dict(self.compare('ahead'), ahead_by=True), None),
@@ -1335,7 +1362,9 @@ class RemoteIdentityTests(unittest.TestCase):
                                          ('mapping instead of a list', {'total_count': 0, 'check_runs': {}}, None),
                                          ('string instead of a list', {'total_count': 0, 'check_runs': ''}, None),
                                          ('no list', {'total_count': 0, 'check_runs': None}, None),
-                                         ('count is a bool', {'total_count': True, 'check_runs': [None]}, None)):
+                                         ('count is a bool', {'total_count': True, 'check_runs': [
+                                             {'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success',
+                                              'head_sha': self.sha}]}, None)):
                 with self.subTest(label):
                     with patch.object(self.remote, 'api', lambda path: value):
                         if expect is None:

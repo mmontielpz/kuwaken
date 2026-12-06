@@ -269,7 +269,8 @@ class NativeRemote:
           behind     sha != tip; only sha's side has commits; merge base is the tip
           diverged   sha != tip; both sides have commits; merge base is neither
         and always: the comparison starts at sha, counts are exact integers, total_commits equals ahead_by, and a
-        complete commit list ends at the tip. GitHub caps the list at 250, so an `ahead` answer whose list is cut
+        complete commit list ends at the tip; a list never exceeds the 250-entry cap and
+        is never empty while commits exist. GitHub caps the list at 250, so an `ahead` answer whose list is cut
         short cannot name the tip: it is confirmed by one reverse comparison of the same two immutable SHAs."""
         tip = self.ref(self.destination, 'refs/heads/' + base)
         d.require(tip is not None and d.oid(sha), 'REMOTE_BASE_UNKNOWN')
@@ -281,7 +282,8 @@ class NativeRemote:
                   and isinstance(merge_base, dict) and d.oid(merge_base.get('sha'))
                   and all(type(n) is int and n >= 0 for n in (ahead, behind, total))
                   and type(commits) is list and all(isinstance(c, dict) for c in commits)
-                  and len(commits) <= total and (total > 250 or len(commits) == total) and total == ahead,
+                  and len(commits) <= min(total, 250) and (total > 250 or len(commits) == total)
+                  and (total == 0 or commits) and total == ahead,
                   'GH_RESPONSE_INVALID')
         base_sha = merge_base['sha']
         shapes = {'identical': (sha == tip, ahead == 0 and behind == 0 and base_sha == sha),
@@ -296,6 +298,7 @@ class NativeRemote:
             d.require(isinstance(back, dict), 'GH_RESPONSE_INVALID')
             origin, merge_base = back.get('base_commit'), back.get('merge_base_commit')
             numbers = (back.get('ahead_by'), back.get('behind_by'), back.get('total_commits'))
+            d.require(type(back.get('commits')) is list and not back['commits'], 'GH_RESPONSE_INVALID')
             d.require(back.get('status') == 'behind' and isinstance(origin, dict) and origin.get('sha') == tip
                       and isinstance(merge_base, dict) and merge_base.get('sha') == sha
                       and all(type(n) is int for n in numbers) and numbers == (0, ahead, 0), 'GH_RESPONSE_INVALID')
