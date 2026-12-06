@@ -138,6 +138,12 @@ class Journal:
     state, results and recovery status only. Commit messages are stored as digests.
     The file must live outside the checkout. Entries are never rewritten; the only
     mutation besides appending is the explicit truncation of an incomplete final line.
+
+    Append integrity: the object is unusable from just before the first byte is written until the entry has been
+    written, remembered and synced; only then is it usable again. Any failure or interruption in between, wherever it
+    lands, leaves it refusing every later append (`JOURNAL_APPEND_FAILED`), because the file may then hold a partial or
+    unconfirmed entry. The chain is only safe to continue, and an operation's outcome only safe to report, from a
+    freshly loaded journal. Assumes one cooperating writer; it does not defend against another process.
     """
 
     FIELDS = {
@@ -148,6 +154,7 @@ class Journal:
         'recovery': 'operation_id status observed',
     }
     RECOVERY = ('RECONCILED_APPLIED', 'RECONCILED_NOT_APPLIED', 'AMBIGUOUS')
+    failed = False
 
     def __init__(self, path, repository, root, clock=None, repair_torn_tail=False, create=True):
         self.repository = repository
@@ -274,6 +281,7 @@ class Journal:
                           'AMBIGUOUS': 'ambiguous'}[entry['status']]
 
     def append(self, event, **fields):
+        d.require(not self.failed, 'JOURNAL_APPEND_FAILED')
         d.require(event in self.FIELDS and self.fd is not None, 'JOURNAL_INVALID')
         entry = {'v': 1, 'seq': len(self.entries), 'prev': self.last, 'ts': int(self.clock()), 'event': event}
         entry.update(fields)
@@ -282,12 +290,14 @@ class Journal:
         # Validate the would-be journal state before touching the file.
         self._check(entry, self.statuses() if event != 'header' else {})
         d.require(len(line) <= LINE_LIMIT, 'JOURNAL_INVALID')
+        self.failed = True  # set first, so no failure or interrupt can leave a half-written entry appendable
         written = 0
         while written < len(line):
             written += os.write(self.fd, line[written:])
-        os.fsync(self.fd)
         self.entries.append(entry)
         self.last = entry['hash']
+        os.fsync(self.fd)
+        self.failed = False  # written, remembered and synced
         return entry
 
     def statuses(self):
@@ -571,6 +581,7 @@ class GitAdapter:
         raise d.Rejected(reason)
 
     def _mutate(self, operation, operation_id, params):
+        d.require(not self.journal.failed, 'JOURNAL_APPEND_FAILED')  # an earlier result may be unconfirmed
         d.require(ident(operation_id), 'INVALID_OPERATION_ID')
         d.require(operation in OPERATIONS, 'OPERATION_NOT_SUPPORTED')
         status, begin = self.journal.operation(operation_id)

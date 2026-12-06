@@ -295,6 +295,124 @@ class NativeGitTests(unittest.TestCase):
         self.jpath.write_bytes(original)
         ng.Journal(self.jpath, ID, self.repo).close()
 
+    # ---- Journal append integrity: after an unresolved write or sync the object never appends again ----
+    DENIED = dict(operation_id='x1', operation='stage', intent_sha256='a' * 64, reason='REASON', authorization_id='a1')
+
+    def assert_poisoned(self, journal, expected_events):
+        """The journal refuses to append, writes nothing, and a reopened chain is intact up to what the file holds."""
+        before = self.jpath.read_bytes()
+        with self.assertRaisesRegex(d.Rejected, '^JOURNAL_APPEND_FAILED$'):
+            journal.append('denied', **dict(self.DENIED, operation_id='x2'))
+        self.assertEqual(self.jpath.read_bytes(), before)
+        journal.close()
+        reopened = ng.Journal(self.jpath, ID, self.repo, repair_torn_tail=True)
+        self.addCleanup(reopened.close)
+        self.assertEqual([e['event'] for e in reopened.entries], expected_events)
+
+    def test_a_failed_sync_refuses_every_further_append(self):
+        journal = self.journal()
+        with patch.object(os, 'fsync', side_effect=OSError(5, 'injected')):
+            with self.assertRaises(OSError):
+                journal.append('denied', **self.DENIED)
+        self.assertEqual(len(journal.entries), 2, 'memory agrees with the file, which now holds the entry')
+        self.assert_poisoned(journal, ['header', 'denied'])
+
+    def test_a_partial_write_refuses_every_further_append_and_leaves_a_repairable_tail(self):
+        journal = self.journal()
+        real = os.write
+
+        def partial(fd, data):
+            real(fd, data[:len(data) // 2])
+            raise OSError(28, 'injected')
+
+        with patch.object(os, 'write', partial):
+            with self.assertRaises(OSError):
+                journal.append('denied', **self.DENIED)
+        self.assertEqual(len(journal.entries), 1, 'an entry that did not reach the file is not remembered')
+        self.assertFalse(self.jpath.read_bytes().endswith(b'\n'))
+        self.assert_poisoned(journal, ['header'])
+
+    def test_an_interrupt_after_the_durable_write_cannot_fork_the_chain(self):
+        journal = self.journal()
+        real = os.fsync
+
+        def interrupted(fd):
+            real(fd)
+            raise KeyboardInterrupt  # durable, but the process is stopped before append can return
+
+        with patch.object(os, 'fsync', interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                journal.append('denied', **self.DENIED)
+        self.assertEqual(len(journal.entries), 2)
+        self.assert_poisoned(journal, ['header', 'denied'])
+
+    def test_an_interrupt_before_memory_is_updated_cannot_fork_the_chain(self):
+        journal = self.journal()
+
+        class Interrupting(list):
+            armed = True
+
+            def append(self, value):
+                if self.armed:
+                    self.armed = False
+                    raise KeyboardInterrupt  # once: the file already holds the entry
+                super().append(value)
+
+        journal.entries = Interrupting(journal.entries)
+        with self.assertRaises(KeyboardInterrupt):
+            journal.append('denied', **self.DENIED)
+        self.assert_poisoned(journal, ['header', 'denied'])
+
+    def test_the_journal_is_unusable_for_the_whole_duration_of_an_append(self):
+        """An interrupt can arrive anywhere, so the refusal cannot depend on a handler that runs after the failure."""
+        journal, seen = self.journal(), {}
+        real_write, real_fsync = os.write, os.fsync
+
+        def write(fd, data):
+            seen['write'] = journal.failed
+            return real_write(fd, data)
+
+        def fsync(fd):
+            seen['fsync'] = journal.failed
+            return real_fsync(fd)
+
+        class Watching(list):
+            def append(self, value):
+                seen['bookkeeping'] = journal.failed
+                super().append(value)
+
+        journal.entries = Watching(journal.entries)
+        with patch.object(os, 'write', write), patch.object(os, 'fsync', fsync):
+            journal.append('denied', **self.DENIED)
+        self.assertEqual(seen, {'write': True, 'bookkeeping': True, 'fsync': True})
+        self.assertFalse(journal.failed, 'a completed append leaves the journal usable')
+        self.assertEqual(journal.append('denied', **dict(self.DENIED, operation_id='x2'))['seq'], 2)
+
+    def test_a_retry_after_an_unsynced_result_is_never_reported_as_replayed(self):
+        journal = self.journal()
+        adapter = self.adapter(journal=journal)
+        files = self.write('a.txt', b'one\n')
+        real = journal.append
+
+        def append(event, **fields):
+            if event == 'end':
+                with patch.object(os, 'fsync', side_effect=OSError(5, 'injected')):
+                    return real(event, **fields)
+            return real(event, **fields)
+
+        with patch.object(journal, 'append', append):
+            with self.assertRaises(OSError):
+                adapter.stage('s1', files)
+        with self.assertRaisesRegex(d.Rejected, '^JOURNAL_APPEND_FAILED$'):
+            adapter.stage('s1', files)  # the result of s1 was never confirmed durable
+        self.assertEqual(self.events()[-1], 'end')
+
+    def test_a_rejected_entry_does_not_poison_the_journal(self):
+        journal = self.journal()
+        with self.assertRaises(d.Rejected):
+            journal.append('denied', **dict(self.DENIED, reason=''))
+        self.assertEqual(journal.append('denied', **self.DENIED)['seq'], 1)
+
     def test_journal_torn_tail_requires_explicit_repair(self):
         adapter = self.adapter()
         files = self.write('a.txt', b'one\n')

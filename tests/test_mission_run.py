@@ -266,6 +266,25 @@ class LifecycleTests(unittest.TestCase):
             self.blocked(reason, 'accept')
         self.assertEqual(self.host.mutations, ['push', 'create'])
 
+    def test_a_failed_closure_journal_sync_stops_closure_without_a_further_append(self):
+        self.delivered()
+        failed, real = {'on': False}, run.ClosureJournal.append
+
+        def append(journal, event, **fields):
+            if event == 'done' and fields.get('step') == 'merge' and not failed['on']:
+                failed['on'] = True
+                with patch.object(os, 'fsync', side_effect=OSError(5, 'injected')):
+                    return real(journal, event, **fields)
+            return real(journal, event, **fields)
+
+        with patch.object(run.ClosureJournal, 'append', append):
+            code, result, _ = self.accept()
+        events = [json.loads(line)['event'] for line in (self.directory / 'closure.jsonl').read_bytes().splitlines()]
+        self.assertTrue(failed['on'])
+        self.assertNotEqual(result['phase'], 'CLOSED')
+        self.assertEqual(events[-1], 'done', 'nothing was appended after the entry whose sync failed')
+        self.assertEqual(self.host.mutations, ['push', 'create', 'ready', 'merge'])
+
     def test_acceptance_drift_mutates_nothing(self):
         self.delivered()
         for change, restore, reason in (
