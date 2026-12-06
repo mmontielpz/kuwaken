@@ -124,15 +124,16 @@ flowchart TB
   classDef gate fill:#fff4d6,stroke:#b7791f,color:#0d1d36
 
   G1A{{"Guided: mission resume --guided<br/>Gate 1 with one attempt, private baseline"}} --> RUN["One native provider invocation<br/>Codex or Copilot, private worker directory"]
-  G1B{{"Separate grant: mission grant, attempts 1 or 2<br/>optional mission prepare first"}} --> EDIT["Edits in the prepared checkout<br/>by you or any agent"]
-  RUN --> VAL
-  EDIT --> VAL["mission resume: validate result against baseline<br/>verify scope and seal the plan"]
-  VAL --> DELIVER["Commit, push, draft pull request<br/>native git and gh"]
+  G1B{{"Separate grant: mission grant, attempts 1 or 2<br/>optional mission prepare first"}} --> EDIT["Edits in the mission checkout<br/>by you or any agent"]
+  RUN --> VAL["Guided only: validate result against baseline<br/>required checks recorded"]
+  VAL --> SEAL["mission resume: derive changes from Git<br/>check against the grant, seal the plan"]
+  EDIT --> SEAL
+  SEAL --> DELIVER["Commit, push, draft pull request<br/>native git and gh"]
   DELIVER --> CI["Observe required CI and security checks"]
   CI -->|"pass"| ACCEPT{{"mission accept: Gate 2<br/>exact candidate SHA, typed YES"}}
   CI -->|"fail"| STOP["Stop: owner-controlled recovery"]
   CI -.->|"fail, separate grant with attempts 2 only"| FIX["One corrective child commit<br/>edit within the same paths, resume"]
-  FIX --> VAL
+  FIX --> SEAL
   ACCEPT --> MERGE["Merge with head guard<br/>verify parents, tree, checks on merge SHA"]
   MERGE --> RECEIPT["closure-receipt.json<br/>closure journal"]
   MERGE -.->|"effect not observable"| UNRES["CLOSURE_OUTCOME_UNRESOLVED<br/>not retried; resume reconciles by observation"]
@@ -141,7 +142,7 @@ flowchart TB
 
   FUT["Worker-reviewer orchestration<br/>continuous backlog<br/>autonomous multi-mission<br/>policy-based acceptance in the CLI"]
 
-  class RUN,EDIT,VAL,DELIVER,CI,STOP,FIX,MERGE,RECEIPT,UNRES impl
+  class RUN,EDIT,VAL,SEAL,DELIVER,CI,STOP,FIX,MERGE,RECEIPT,UNRES impl
   class G1A,G1B,ACCEPT gate
   class MANUAL,VERDICT obs
   class FUT plan

@@ -26,7 +26,7 @@ KUWAKEN keeps your own agent CLI and adds the missing engineering control around
 
 ### Install
 
-Build the reproducible wheel from a reviewed commit and install it offline ([Quickstart](docs/QUICKSTART.md) covers hash-pinned installs, upgrade and uninstall):
+Build the wheel from a reviewed commit and install it offline. The digest is reproducible only with the same build-tool versions, file modes (`umask 022`), `SOURCE_DATE_EPOCH` and a fresh checkout ([Quickstart](docs/QUICKSTART.md) covers hash-pinned installs, upgrade and uninstall):
 
 ```bash
 umask 022
@@ -48,7 +48,8 @@ kuwaken init
 kuwaken baseline --repo /path/to/repo --out /safe/place/baseline.json
 # agree the scope and checks (Gate 1), let your native agent edit within that scope, and run the agreed checks
 kuwaken result-template --repo /path/to/repo --out /safe/place/result.json --baseline-record /safe/place/baseline.json
-# complete result.json: task id, allowed paths, each check you ran with its exit code and evidence file, claimed status
+# complete result.json: task id, allowed paths, each check you ran with its exit code and evidence file, claimed status,
+# and last of all execution_state set to "complete" (the template writes "in_progress", which verify reports as BLOCKED)
 kuwaken verify --repo /path/to/repo --result /safe/place/result.json --baseline-record /safe/place/baseline.json --format summary
 ```
 
