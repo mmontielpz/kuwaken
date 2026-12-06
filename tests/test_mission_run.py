@@ -33,6 +33,7 @@ class LifecycleDouble(fx.HostedDouble):
         self.draft, self.merged, self.base_tip = True, None, request['base_sha']
         self.trunk = {'ci-gate': ('completed', 'success')}
         self.security, self.trunk_namesakes, self.merge_reads = None, [], 0
+        self.objects = {}
         self.tree = self.parents = None
         self.open_rows, self.fail, self.crash, self.deny = [], None, None, None
         self.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
@@ -77,6 +78,12 @@ class LifecycleDouble(fx.HostedDouble):
             return self.open_rows
         if args[0] == 'api':
             path = args[1].split('/', 3)[3]
+            if path.startswith('git/commits/') and not path.endswith(MERGE):
+                sha = path.rsplit('/', 1)[1]
+                head = self._git_line('cat-file', 'commit', sha).split('\n\n')[0].split('\n')
+                row = {'sha': sha, 'tree': {'sha': head[0].split()[1]},
+                       'parents': [{'sha': line.split()[1]} for line in head if line.startswith('parent ')]}
+                return dict(row, **self.objects.get(sha, {}))
             if path.startswith('git/commits/'):
                 return {'sha': MERGE, 'tree': {'sha': self.tree}, 'parents': [{'sha': p} for p in self.parents]}
             if path.startswith('compare/'):
@@ -1570,6 +1577,468 @@ class LifecycleTests(unittest.TestCase):
                                        provider='copilot')
         tamp_ev = d.load(tamp_dir / 'evidence' / 'guided-worker.json')
         self.assertEqual(tamp_ev['verify_runner_integrity'], 'TAMPERED')
+
+
+ADOPTED_RECEIPT_KEYS = {
+    'contract', 'status', 'acceptance_contract', 'repository', 'candidate_sha', 'tree', 'base_sha', 'merge_sha',
+    'parents', 'pull_request', 'commits', 'allowed_paths', 'required_checks', 'security_checks',
+    'trunk_security_checks', 'trunk_checks', 'gate2_sha256', 'approver', 'assurance', 'implementation_authority',
+    'delivery', 'independent_review'}
+
+
+class AdoptionTests(unittest.TestCase):
+    """D2: Gate 2 over a pull request delivered with plain Git. Nothing historical is created for it."""
+
+    git = fx.NativeCLITests.git
+    invoke = LifecycleTests.invoke
+    here = LifecycleTests.here
+    fresh = LifecycleTests.fresh
+
+    def setUp(self):
+        LifecycleTests.setUp(self)
+        self.git('restore', '--', 'a.txt')
+        self.host.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
+        self.host.security = {'CodeQL': ('completed', 'success')}
+        self.host.trunk.update({name: ('completed', 'success') for name in ANALYSES})
+        self.chain = []
+
+    def write(self, name, text='x'):
+        path = self.repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        self.git('add', '-A')
+
+    def commit(self, message='step', *more):
+        self.git('commit', '--allow-empty', '-m', message, *more)
+        self.chain.append(self.git('rev-parse', 'HEAD').strip())
+        return self.chain[-1]
+
+    def three_commits(self):
+        self.write('a.txt', 'one'); self.commit()
+        self.write('dir/new.txt'); self.commit()
+        self.git('mv', 'dir/new.txt', 'dir/moved.txt'); self.commit()
+
+    def publish(self):
+        head = self.git('rev-parse', 'HEAD').strip()
+        self.host.remote_head = head
+        self.host.pr = dict(number=7, url='https://github.com/o/r/pull/7', state='OPEN', isDraft=True,
+                            isCrossRepository=False, headRefName='feature/test', headRefOid=head,
+                            headRepository={'name': 'r'}, headRepositoryOwner={'login': 'o'}, baseRefName='master')
+        return head
+
+    def flags(self, candidate=None, allow=('a.txt', 'dir/'), trunk=True):
+        out = ['--pull-request', '7', '--candidate', candidate or self.chain[-1], '--base', 'master',
+               '--check', 'ci-gate', '--security-check', 'CodeQL', *(TRUNK_FLAGS if trunk else ())]
+        for path in allow:
+            out += ['--allow', path]
+        return out
+
+    def adopt(self, *more, answer='YES\n', tty=True, **kwargs):
+        return self.here('accept', *self.flags(**kwargs), *more, answer=answer, tty=tty)
+
+    def resume(self):
+        return self.here('resume')
+
+    def refused(self, reason, **kwargs):
+        code, result, _ = self.adopt(**kwargs)
+        self.assertEqual((result['reasons'], self.host.mutations), ([reason], []), result)
+        self.assertNotEqual(code, 0)
+        self.assertNotIn('next', result)
+        self.assertFalse((self.directory / 'acceptance.json').exists())
+        self.assertFalse((self.directory / 'closure-receipt.json').exists())
+
+    def ready_chain(self):
+        self.three_commits()
+        return self.publish()
+
+    def accepted_waiting(self):
+        """Accepted and merged, waiting for the trunk analyses."""
+        self.ready_chain()
+        for name in ANALYSES:
+            self.host.trunk.pop(name)
+        code, result, _ = self.adopt()
+        self.assertEqual(result.get('phase'), 'AWAITING_TRUNK_CHECKS', result)
+
+    def accepted_before_ready(self):
+        """Accepted, interrupted before any hosted mutation was attempted."""
+        head = self.ready_chain()
+        with patch.object(run.Closure, 'run', side_effect=KeyboardInterrupt):
+            self.adopt()
+        self.assertTrue((self.directory / 'acceptance.json').exists())
+        self.assertEqual(self.host.mutations, [])
+        return head
+
+    def test_three_plain_git_commits_close_with_one_command_and_one_confirmation(self):
+        candidate = self.ready_chain()
+        code, result, prompts = self.adopt()
+        self.assertEqual((code, result.get('phase')), (0, 'CLOSED'), result)
+        self.assertEqual((prompts + self.summary).count('Type YES'), 1)
+        self.assertIn('did not authorize, observe or deliver', prompts)
+        self.assertIn('NOT_OBSERVED', self.summary)
+        self.assertEqual((result['acceptance_contract'], result['implementation_authority']),
+                         ('kuwaken-acceptance/2', 'NOT_OBSERVED'))
+        self.assertEqual(self.host.mutations, ['ready', 'merge'])
+        accepted = d.load(self.directory / 'acceptance.json')
+        self.assertEqual((accepted['contract'], accepted['repository'], accepted['pr_number'],
+                          accepted['candidate_sha'], accepted['base_sha'], accepted['allowed_paths'],
+                          accepted['required_checks'], accepted['security_checks'], accepted['retire']),
+                         ('kuwaken-acceptance/2', 'https://github.com/o/r', 7, candidate, self.base,
+                          ['a.txt', 'dir/'], ['ci-gate'], ['CodeQL'], None))
+        self.assertNotIn('gate1_sha256', accepted)
+        self.assertEqual((accepted['implementation_authority'], accepted['delivery']),
+                         ('NOT_OBSERVED', 'NOT_OBSERVED'))
+        self.assertEqual(accepted['provenance']['unobserved'], ['delivery', 'implementation_authority'])
+        self.assertEqual([row['sha'] for row in accepted['commits']], self.chain)
+        self.assertEqual([row['parent'] for row in accepted['commits']], [self.base, *self.chain[:-1]])
+        self.assertEqual(accepted['commits'][2]['paths'], [
+            dict(path='dir/moved.txt', old_mode='000000', new_mode='100644'),
+            dict(path='dir/new.txt', old_mode='100644', new_mode='000000')])
+        receipt = d.load(Path(result['receipt']))
+        self.assertEqual(set(receipt), ADOPTED_RECEIPT_KEYS)
+        self.assertEqual((receipt['contract'], receipt['status'], receipt['acceptance_contract'], receipt['parents'],
+                          receipt['commits'], receipt['implementation_authority'], receipt['delivery'],
+                          receipt['independent_review']),
+                         ('kuwaken-lifecycle/1', 'CLOSED_ADOPTED', 'kuwaken-acceptance/2', [self.base, candidate],
+                          self.chain, 'NOT_OBSERVED', 'NOT_OBSERVED', 'NOT_RUN'))
+        self.assertEqual(receipt['trunk_checks'], dict.fromkeys(['ci-gate', *ANALYSES], 'pass'))
+        names = sorted(p.name for p in self.directory.iterdir())
+        for forbidden in ('grant', 'mission', 'context', 'plan', 'delivery', 'external'):
+            self.assertFalse([n for n in names if n.startswith(forbidden)], names)
+
+    def test_native_acceptance_and_receipt_keep_their_exact_shape(self):
+        self.write('a.txt', 'native')
+        self.git('reset', '-q')
+        self.host.remote_head, self.host.pr = None, None
+        self.host.security, self.host.ci_rows = None, [{'name': 'ci-gate', 'bucket': 'pass'}]
+        code, result, _ = self.here('grant', '--mission-text', 'Change a', '--allow', 'a.txt', '--check', 'ci-gate',
+                                    '--base', 'master', answer='YES\n', tty=True)
+        self.assertEqual(code, 0, result)
+        self.here('resume', '--message', 'Change a')
+        code, result, _ = self.here('accept', answer='YES\n', tty=True)
+        self.assertEqual(result.get('phase'), 'CLOSED', result)
+        self.assertEqual(set(d.load(self.directory / 'acceptance.json')), set(run.ACCEPTANCE_KEYS.split()))
+        receipt = d.load(Path(result['receipt']))
+        self.assertEqual((receipt['status'], set(receipt)), ('CLOSED', {
+            'contract', 'status', 'repository', 'candidate_sha', 'tree', 'merge_sha', 'parents', 'pull_request',
+            'trunk_checks', 'gate1_sha256', 'gate2_sha256', 'approver', 'assurance', 'independent_review'}))
+        self.assertNotIn('implementation_authority', result)
+
+    def test_interruption_after_each_hosted_mutation_resumes_without_repeating_it(self):
+        for point in ('ready', 'merge'):
+            with self.subTest(point=point):
+                self.fresh()
+                self.ready_chain()
+                self.host.crash = ('after', point)
+                _, result, _ = self.adopt()
+                self.assertEqual(result['phase'], 'UNKNOWN', result)
+                self.host.crash = None
+                code, result, _ = self.resume()
+                self.assertEqual((code, result.get('phase')), (0, 'CLOSED'), result)
+                self.assertEqual(self.host.mutations, ['ready', 'merge'])
+
+    def test_an_attempt_without_an_observed_effect_is_never_repeated(self):
+        for point, done in (('ready', []), ('merge', ['ready'])):
+            with self.subTest(point=point):
+                self.fresh()
+                self.ready_chain()
+                self.host.crash = ('before', point)
+                self.adopt()
+                self.host.crash = None
+                _, result, _ = self.resume()
+                self.assertEqual(result['reasons'], ['CLOSURE_OUTCOME_UNRESOLVED'], result)
+                self.assertEqual(self.host.mutations, done)
+
+    def test_interrupted_capture_trunk_wait_and_receipt_recover(self):
+        self.ready_chain()
+        with patch.object(run.os, 'open', side_effect=_interrupted_record):
+            _, result, _ = self.adopt()
+        self.assertEqual(result['phase'], 'UNKNOWN', result)
+        for name in ANALYSES:
+            self.host.trunk.pop(name)
+        _, result, _ = self.adopt()
+        self.assertEqual(result.get('phase'), 'AWAITING_TRUNK_CHECKS', result)
+        self.assertEqual(len(list(self.directory.glob('closure.interrupted-*.jsonl'))), 1)
+        self.host.trunk.update({name: ('completed', 'success') for name in ANALYSES})
+        with patch.object(run, '_evidence', side_effect=lambda directory, name, value: (_ for _ in ()).throw(
+                KeyboardInterrupt) if name == 'closure' else None):
+            _, result, _ = self.resume()
+        self.assertEqual(result['phase'], 'UNKNOWN', result)
+        receipt = (self.directory / 'closure-receipt.json').read_bytes()
+        for _ in range(2):
+            code, result, _ = self.resume()
+            self.assertEqual((code, result.get('phase')), (0, 'CLOSED'), result)
+        self.assertEqual((self.directory / 'closure-receipt.json').read_bytes(), receipt)
+        self.assertEqual(self.host.mutations, ['ready', 'merge'])
+
+    def test_every_intermediate_commit_is_held_to_the_allowed_paths(self):
+        def added_then_removed():
+            self.write('secret.txt'); self.commit()
+            self.git('rm', '-q', 'secret.txt'); self.commit()
+
+        def renamed_out_and_back():
+            self.git('mv', 'a.txt', 'outside.txt'); self.commit()
+            self.git('mv', 'outside.txt', 'a.txt'); self.commit()
+
+        def renamed_in_from_outside():
+            self.write('outside.txt'); self.commit()
+            (self.repo / 'dir').mkdir()
+            self.git('mv', 'outside.txt', 'dir/inside.txt'); self.commit()
+
+        for case in (added_then_removed, renamed_out_and_back, renamed_in_from_outside):
+            with self.subTest(case=case.__name__):
+                self.fresh()
+                case()
+                self.publish()
+                self.refused('ADOPTION_PATH_OUTSIDE')
+
+    def test_symlinks_submodules_type_changes_and_unsupported_names_are_refused(self):
+        def symlink():
+            (self.repo / 'dir').mkdir()
+            os.symlink('../a.txt', self.repo / 'dir' / 'link')
+            self.git('add', '-A'); self.commit()
+            self.git('rm', '-q', 'dir/link'); self.commit()
+
+        def type_change():
+            (self.repo / 'a.txt').unlink()
+            os.symlink('elsewhere', self.repo / 'a.txt')
+            self.git('add', '-A'); self.commit()
+            (self.repo / 'a.txt').unlink()
+            self.write('a.txt', 'regular'); self.commit()
+
+        def submodule():
+            self.git('config', 'diff.ignoreSubmodules', 'all')
+            self.git('update-index', '--add', '--cacheinfo', '160000,%s,dir/sub' % self.base); self.commit()
+            self.git('update-index', '--force-remove', 'dir/sub'); self.commit()
+
+        for case in (symlink, type_change, submodule):
+            with self.subTest(case=case.__name__):
+                self.fresh()
+                case()
+                self.publish()
+                self.refused('ADOPTION_ENTRY_UNSUPPORTED')
+        self.fresh()
+        self.write('dir/caf\u00e9.txt'); self.commit(); self.publish()
+        self.refused('ADOPTION_PATH_UNSUPPORTED')
+
+    def test_executable_bit_changes_are_regular_files(self):
+        os.chmod(self.repo / 'a.txt', 0o755)
+        self.git('add', '-A'); self.commit(); self.publish()
+        _, result, _ = self.adopt()
+        self.assertEqual(result.get('phase'), 'CLOSED', result)
+
+    def test_chain_shape_length_and_agreement(self):
+        self.write('a.txt', 'main side'); first = self.commit()
+        self.git('checkout', '-q', '-b', 'side', self.base)
+        self.write('dir/side.txt'); self.commit()
+        self.git('checkout', '-q', 'feature/test')
+        self.git('merge', '-q', '--no-ff', '-m', 'merge', 'side')
+        self.chain.append(self.git('rev-parse', 'HEAD').strip()); self.publish()
+        self.refused('ADOPTION_CHAIN_NOT_LINEAR')
+        self.fresh()
+        self.ready_chain()
+        self.host.base_tip = 'f' * 40
+        self.refused('ADOPTION_BASE_NOT_REACHED')
+        for count, reason in ((51, 'ADOPTION_CHAIN_TOO_LONG'), (50, None)):
+            with self.subTest(count=count):
+                self.fresh()
+                for _ in range(count):
+                    self.commit()
+                self.publish()
+                if reason:
+                    self.refused(reason)
+                else:
+                    _, result, _ = self.adopt()
+                    self.assertEqual(result.get('phase'), 'CLOSED', result)
+        for key, value in (('tree', {'sha': 'a' * 40}), ('parents', [{'sha': 'a' * 40}])):
+            with self.subTest(key=key):
+                self.fresh()
+                self.ready_chain()
+                self.host.objects[self.chain[1]] = {key: value}
+                self.refused('ADOPTION_CHAIN_MISMATCH')
+
+    def test_local_and_remote_identity_must_match_before_acceptance(self):
+        cases = (
+            ('moved head', lambda: setattr(self.host, 'remote_head', 'f' * 40), 'REMOTE_HEAD_CHANGED'),
+            ('not draft', lambda: setattr(self.host, 'draft', False), 'PR_DRAFT_STATE_UNEXPECTED'),
+            ('fork', lambda: self.host.pr.update(isCrossRepository=True), 'PR_IDENTITY_MISMATCH'),
+            ('closed', lambda: self.host.pr.update(state='CLOSED'), 'PR_NOT_OPEN'),
+            ('other base', lambda: self.host.pr.update(baseRefName='other'), 'PR_IDENTITY_MISMATCH'),
+            ('dirty', lambda: (self.repo / 'a.txt').write_text('edited'), 'WORKTREE_CHANGED'),
+            ('local head', lambda: self.commit(), 'COMMIT_IDENTITY_MISMATCH'),
+            ('required CI', lambda: setattr(self.host, 'ci_rows', [{'name': 'ci-gate', 'bucket': 'fail'}]),
+             'REQUIRED_CHECKS_FAILED'),
+            ('security failed', lambda: self.host.security.update(CodeQL=('completed', 'failure')),
+             'SECURITY_CHECKS_FAILED'),
+            ('security missing', lambda: self.host.security.clear(), 'SECURITY_CHECKS_PENDING'),
+        )
+        for name, mutate, reason in cases:
+            with self.subTest(name=name):
+                self.fresh()
+                candidate = self.ready_chain()
+                mutate()
+                self.refused(reason, candidate=candidate)
+
+    def test_declined_non_interactive_and_stale_confirmations_persist_nothing(self):
+        self.ready_chain()
+        self.refused('APPROVAL_REQUIRED', answer='NO\n')
+        self.refused('NON_INTERACTIVE_APPROVAL_REQUIRED', tty=False)
+        for name, mutate, reason in (
+            ('base', lambda: setattr(self.host, 'base_tip', 'f' * 40), 'REMOTE_BASE_MOVED'),
+            ('head', lambda: setattr(self.host, 'remote_head', 'f' * 40), 'REMOTE_HEAD_CHANGED'),
+            ('chain', lambda: self.host.objects.update({self.chain[0]: {'tree': {'sha': 'a' * 40}}}),
+             'ADOPTION_CHAIN_MISMATCH'),
+        ):
+            with self.subTest(name=name):
+                self.fresh()
+                self.ready_chain()
+
+                class Answer(fx.io.StringIO):
+                    def readline(inner, *args):
+                        mutate()
+                        return 'YES\n'
+
+                with patch.object(fx.io, 'StringIO', side_effect=_first_call(Answer)):
+                    self.refused(reason)
+
+    def test_adoption_never_mixes_with_a_mission_or_repeats(self):
+        self.ready_chain()
+        self.directory.mkdir(mode=0o700, parents=True)
+        for name in ('grant.json', 'mission.jsonl', 'plan.json', 'context.json', 'external-reconciliation.json',
+                     'delivery.jsonl'):
+            with self.subTest(name=name):
+                (self.directory / name).write_text('{}')
+                self.refused('ADOPTION_MISSION_CONFLICT')
+                (self.directory / name).unlink()
+        _, result, _ = self.adopt()
+        self.assertEqual(result.get('phase'), 'CLOSED', result)
+        _, result, _ = self.adopt()
+        self.assertEqual(result['reasons'], ['GRANT_EXISTS'], result)
+
+    def test_mutable_remote_state_is_revalidated_before_ready_and_merge(self):
+        cases = (
+            ('base', lambda: setattr(self.host, 'base_tip', 'f' * 40), 'REMOTE_BASE_MOVED'),
+            ('head', lambda: setattr(self.host, 'remote_head', 'f' * 40), 'REMOTE_HEAD_CHANGED'),
+            ('ci', lambda: setattr(self.host, 'ci_rows', [{'name': 'ci-gate', 'bucket': 'fail'}]),
+             'REQUIRED_CHECKS_FAILED'),
+            ('security', lambda: self.host.security.update(CodeQL=('completed', 'skipped')),
+             'SECURITY_CHECKS_FAILED'),
+            ('chain', lambda: self.host.objects.update({self.chain[0]: {'tree': {'sha': 'a' * 40}}}),
+             'ADOPTION_CHAIN_MISMATCH'),
+        )
+        for name, mutate, reason in cases:
+            with self.subTest(name=name):
+                self.fresh()
+                self.accepted_before_ready()
+                mutate()
+                _, result, _ = self.resume()
+                self.assertEqual((result['reasons'], self.host.mutations), ([reason], []), result)
+        self.fresh()
+        self.ready_chain()
+        self.host.crash = ('after', 'ready')
+        self.adopt()
+        self.host.crash = None
+        self.host.base_tip = 'f' * 40
+        _, result, _ = self.resume()
+        self.assertEqual((result['reasons'], self.host.mutations), (['REMOTE_BASE_MOVED'], ['ready']), result)
+
+    def test_trunk_security_failures_never_produce_a_receipt(self):
+        self.accepted_waiting()
+        name = ANALYSES[0]
+        self.host.trunk.update({other: ('completed', 'success') for other in ANALYSES[1:]})
+        _, result, _ = self.resume()
+        self.assertEqual(result['checks'][name], 'pending', result)
+        self.host.trunk[name] = ('completed', 'skipped')
+        _, result, _ = self.resume()
+        self.assertEqual(result['reasons'], ['TRUNK_CHECKS_FAILED'], result)
+        self.host.trunk[name] = ('completed', 'success')
+        self.host.trunk_namesakes = [(name, 'completed', 'success')]
+        _, result, _ = self.resume()
+        self.assertEqual(result['reasons'], ['TRUNK_CHECK_AMBIGUOUS'], result)
+        self.assertFalse((self.directory / 'closure-receipt.json').exists())
+
+    def test_without_trunk_names_a_realistic_trunk_stays_pending(self):
+        self.ready_chain()
+        _, result, _ = self.adopt(trunk=False)
+        self.assertEqual((result.get('phase'), result['checks']['CodeQL']), ('AWAITING_TRUNK_CHECKS', 'pending'))
+
+    def test_altered_acceptance_records_are_refused(self):
+        self.accepted_before_ready()
+        path = self.directory / 'acceptance.json'
+        original = path.read_bytes()
+        edits = (
+            ('repository', lambda r: r.update(repository='https://github.com/o/other')),
+            ('number', lambda r: r.update(pr_number=8)),
+            ('candidate', lambda r: r.update(candidate_sha=self.chain[1])),
+            ('base', lambda r: r.update(base_sha=self.chain[0])),
+            ('order', lambda r: r['commits'].reverse()),
+            ('dropped commit', lambda r: r['commits'].pop(1)),
+            ('hidden path', lambda r: r['commits'][1].update(paths=[])),
+            ('widened', lambda r: r.update(allowed_paths=['a.txt', 'dir/', 'extra/'])),
+            ('checks', lambda r: r.update(required_checks=['other'])),
+            ('security', lambda r: r.update(security_checks=['other'])),
+            ('trunk', lambda r: r.pop('trunk_security_checks')),
+            ('authority', lambda r: r.update(implementation_authority='OBSERVED')),
+            ('provenance', lambda r: r.update(provenance={})),
+            ('retire', lambda r: r.update(retire={'ref': 'x'})),
+            ('as native', lambda r: r.update(contract='kuwaken-acceptance/1')),
+            ('gate one', lambda r: r.update(gate1_sha256='a' * 64)),
+        )
+        for name, edit in edits:
+            for resealed in (False, True):
+                with self.subTest(name=name, resealed=resealed):
+                    row = d.load(path)
+                    edit(row)
+                    if resealed:
+                        row['digest'] = d.digest({k: v for k, v in row.items() if k != 'digest'})
+                    path.write_bytes(d.canonical(row) + b'\n')
+                    code, result, _ = self.resume()
+                    self.assertNotIn(result['phase'], ('CLOSED', 'AWAITING_TRUNK_CHECKS'), result)
+                    self.assertTrue(result['reasons'], result)
+                    self.assertEqual(self.host.mutations, [])
+                    path.write_bytes(original)
+        self.git('remote', 'set-url', 'origin', 'https://github.com/o/other.git')
+        _, result, _ = self.resume()
+        self.assertEqual((result['reasons'], self.host.mutations), (['ADOPTION_REPOSITORY_MISMATCH'], []), result)
+
+    def test_adoption_flags_are_explicit_and_complete(self):
+        self.ready_chain()
+        full = self.flags(trunk=False)
+
+        def without(flag):
+            at = full.index(flag)
+            return full[:at] + full[at + 2:]
+
+        cases = [without(flag) for flag in ('--candidate', '--base', '--check', '--security-check')]
+        cases += [without('--allow')[:-2], full + ['--retire-branch'], ['--candidate', self.chain[-1]],
+                  ['--allow', 'a.txt'], ['--pull-request', 'x', *full[2:]]]
+        for argv in cases:
+            with self.subTest(argv=argv):
+                code, out, err = LifecycleTests.invoke_usage(self, 'accept', '--repo', str(self.repo), *argv)
+                self.assertEqual((code, out), (2, ''))
+                self.assertIn('usage:', err)
+        self.assertEqual(self.host.mutations, [])
+        for allow in (('../a',), ('a.txt/..',), ('.git/',)):
+            self.refused('ADOPTION_PATHS_INVALID', allow=allow)
+
+    def test_the_closure_target_satisfies_the_real_adapter_and_carries_no_plan(self):
+        target = run._adoption_target(dict(repository='https://github.com/o/r', branch='feature/test',
+                                           pr_base='master', required_checks=['ci-gate']))
+        self.assertEqual(set(target), {'repository', 'expected_branch', 'operations', 'remote', 'pull_request',
+                                       'required_ci'})
+        with patch('ai_sdlc.delivery_native.shutil.which', side_effect=['/bin/git', '/bin/gh']):
+            adapter = native.NativeRemote(self.repo, target)
+        self.assertEqual((adapter.head, adapter.name, adapter.destination),
+                         ('feature/test', 'o/r', 'https://github.com/o/r.git'))
+
+
+def _first_call(replacement):
+    """Replace only the first StringIO the helper builds: the terminal input."""
+    real, seen = fx.io.StringIO, []
+
+    def build(*args):
+        seen.append(1)
+        return (replacement if len(seen) == 1 else real)(*args)
+    return build
 
 
 class ReconciliationTests(unittest.TestCase):

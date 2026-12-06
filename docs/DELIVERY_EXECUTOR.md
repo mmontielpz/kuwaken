@@ -304,6 +304,61 @@ bound security list also blocks imported closure. If the merge commit reports
 different security check names, add one `--trunk-security-check NAME` for each on
 the same `mission accept`; see [trunk security names](#trunk-security-names).
 
+### Adopting an existing pull request
+
+Work delivered without a KUWAKEN mission, including several commits pushed with
+plain Git, can be accepted and closed at Gate 2. Run from a clean checkout of the
+pull request branch at the exact candidate:
+
+```sh
+kuwaken mission accept --pull-request 12 --candidate FULL_SHA --base main \
+  --allow src/ --allow tests/example.py --check ci-gate \
+  --security-check CodeQL --trunk-security-check 'Analyze (python)'
+```
+
+This is prospective acceptance only. It is not Gate 1, it does not authorize
+implementation or delivery that already happened, and it does not make up for a
+missing Gate 1 under your operating rules. KUWAKEN creates no plan, grant,
+mission journal, delivery journal or sidecar for it.
+
+| In the record | Source |
+|---|---|
+| Repository, branch, base SHA, tree, commit chain and changed entries | Observed from Git and GitHub at capture |
+| Pull request number, candidate, base branch, allowed paths, required and security check names | Stated by the owner at Gate 2 |
+| Implementation authority and delivery | `NOT_OBSERVED` |
+
+Requirements, all fail-closed:
+
+- The pull request is open, draft, from the same repository, with the candidate as
+  its head and the base unmoved.
+- The commits from the base to the candidate form one single-parent chain of at
+  most 50, and GitHub and local Git report the same tree and parent for each.
+- Every commit, not only the final difference, stays within the allowed paths.
+  Both sides of a rename and every deletion count. Symlink and submodule entries,
+  including transitions to or from them, are refused, as are path names outside
+  printable ASCII or containing a colon or backslash.
+- At least one `--check` and one `--security-check` are named. Required checks and
+  security checks must pass before Gate 2, ready and merge. [Trunk security
+  names](#trunk-security-names) apply unchanged.
+- The mission directory holds no mission, delivery or reconciliation files.
+
+**Path checks are not content checks.** They do not show that historical content
+is safe or free of secrets: a secret added in one commit and removed in a later
+one stays in the merged history. Review the commits themselves. The completeness
+of paths and check names is the owner's responsibility.
+
+The record is `kuwaken-acceptance/2`; `kuwaken-acceptance/1` and native missions
+are unchanged. Its receipt has status `CLOSED_ADOPTED`, names the acceptance
+contract and commit chain, carries both `NOT_OBSERVED` labels and has no
+`gate1_sha256`. Readers must not treat it as a native `CLOSED` receipt.
+
+`mission resume` continues an interrupted closure and never repeats an attempted
+mutation. Branch retirement is not offered. If the base moves after acceptance,
+the record cannot be renewed in place and needs manual handling. `mission status`
+requires a grant and does not describe adopted directories. Each closure run reads
+every chain commit from GitHub. KUWAKEN versions that predate this feature refuse
+`kuwaken-acceptance/2` records, which limits rollback.
+
 ## Mission lifecycle
 
 ```sh
