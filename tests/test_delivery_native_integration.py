@@ -243,13 +243,41 @@ class IntegrationTests(unittest.TestCase):
                 executor.commit()
         self.assertTrue(journal.failed)
         sha, size, approvals = self.git('rev-parse', 'HEAD').strip(), self.jpath.stat().st_size, len(self.approvals)
-        with patch.object(adapter, '_run', side_effect=AssertionError('no Git process may be launched')):
+        with patch.object(adapter, '_run', side_effect=AssertionError('no Git process may be launched')), \
+                patch.object(executor, '_git', side_effect=AssertionError('no Git process may be launched')):
             for name, call in (('executor.commit', executor.commit), ('executor._reconcile', executor._reconcile),
+                               ('executor.prove_commit', lambda: executor.prove_commit(sha)),
+                               ('executor._commit_native', lambda: executor._commit_native(sha)),
+                               ('executor._push_candidate', lambda: executor._push_candidate(sha)),
+                               ('executor._pull_request_candidate', lambda: executor._pull_request_candidate(sha)),
                                ('adapter.recover', adapter.recover)):
                 with self.subTest(name):
                     self.rejected(call, 'JOURNAL_APPEND_FAILED')
         self.assertEqual((self.jpath.stat().st_size, self.git('rev-parse', 'HEAD').strip(), len(self.approvals)),
                          (size, sha, approvals))
+
+    def test_a_partial_end_write_is_refused_before_the_journal_is_read_again(self):
+        journal = self.journal()
+        adapter = self.adapter(journal=journal)
+        executor = self.executor(adapter=adapter)
+        real_append, real_write = journal.append, os.write
+
+        def partial(fd, data):
+            real_write(fd, data[:len(data) // 2])
+            raise OSError(28, 'injected')
+
+        def append(event, **kw):
+            if event == 'end' and kw['operation_id'].endswith('commit-a1'):
+                with patch.object(os, 'write', partial):
+                    return real_append(event, **kw)
+            return real_append(event, **kw)
+
+        with patch.object(journal, 'append', append):
+            with self.assertRaises(OSError):
+                executor.commit()
+        # a torn tail would make a re-read report JOURNAL_TORN_TAIL: the refusal must come first
+        self.rejected(executor.commit, 'JOURNAL_APPEND_FAILED')
+        self.rejected(adapter.recover, 'JOURNAL_APPEND_FAILED')
 
     def test_a_healthy_journal_keeps_its_same_object_behavior(self):
         journal = self.journal()

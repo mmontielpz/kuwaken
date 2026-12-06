@@ -62,10 +62,14 @@ class Executor:
     def _operation_id(self, operation):
         return '%s-%s-a%d' % (self.plan['digest'], operation, self.attempt)
 
+    def _journal_usable(self):
+        """An unconfirmed result is not a base to continue from: refuse before any read, write or launch."""
+        d.require(self.git_adapter is None or not self.git_adapter.journal.failed, 'JOURNAL_APPEND_FAILED')
+
     def _reconcile(self):
         """Verify the durable journal and reconcile interrupted operations; ambiguity blocks."""
+        self._journal_usable()
         journal = self.git_adapter.journal
-        d.require(not journal.failed, 'JOURNAL_APPEND_FAILED')  # an unconfirmed result is not a base to continue from
         journal.verify()
         if journal.pending():
             self.git_adapter.recover()
@@ -152,6 +156,7 @@ class Executor:
 
     def _commit_native(self, head):
         """Stage and commit through the injected adapter. Never retries a retired operation."""
+        self._journal_usable()
         base = self.request['head_sha']
         adapter = self.git_adapter
         files = {p: dict(s) for p, s in self.plan['authorized_state'].items()}
@@ -210,6 +215,7 @@ class Executor:
 
     def prove_commit(self, head):
         """Prove the exact candidate against the plan without staging or committing."""
+        self._journal_usable()
         base = self.request['head_sha']
         d.require(d.oid(head) and head != base and self._state() == head, 'COMMIT_IDENTITY_MISMATCH')
         d.require(self.request['base_sha'] == base, 'BASE_MISMATCH')
@@ -259,6 +265,7 @@ class Executor:
         return self._push_candidate(self.commit())
 
     def _push_candidate(self, sha):
+        self._journal_usable()
         remote = self.request['remote']
         d.require(remote['expected_ref'] == 'refs/heads/' + self.request['expected_branch'], 'REMOTE_REF_MISMATCH')
         def mutate(actual):
@@ -274,6 +281,7 @@ class Executor:
         return self._pull_request_candidate(self.push())
 
     def _pull_request_candidate(self, sha):
+        self._journal_usable()
         identity = dict(self.request['pull_request'], repository=self.request['repository'],
                         head=self.request['expected_branch'], head_sha=sha)
         def desired(actual):

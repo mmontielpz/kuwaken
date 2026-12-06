@@ -849,6 +849,7 @@ class Closure:
 
     def step(self, name, observe, guard, mutate):
         """Observe, and mutate once only when no attempt was ever recorded. Nothing is replayed."""
+        d.require(not self.journal.failed, 'JOURNAL_APPEND_FAILED')  # before any observation: recorded steps may be unconfirmed
         value = observe()
         if value is not None:
             self._done(name, value)

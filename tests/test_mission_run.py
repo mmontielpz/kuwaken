@@ -306,9 +306,14 @@ class LifecycleTests(unittest.TestCase):
         path = self.directory / 'closure.jsonl'
         before, mutations, calls = path.read_bytes(), list(self.host.mutations), []
         with patch.object(self.host, 'run', side_effect=AssertionError('no process')), \
-                patch.object(self.host, 'gh_json', side_effect=AssertionError('no remote read')):
-            with self.assertRaisesRegex(d.Rejected, '^JOURNAL_APPEND_FAILED$'):
-                closure.run()
+                patch.object(self.host, 'gh_json', side_effect=AssertionError('no remote read')), \
+                patch.object(self.host, 'git_transport', side_effect=AssertionError('no transport')):
+            for name, call in (('run', closure.run),
+                               ('step', lambda: closure.step('retire', lambda: 'absent', lambda: None, lambda: None)),
+                               ('retire', lambda: closure.retire(self.host))):
+                with self.subTest(name):
+                    with self.assertRaisesRegex(d.Rejected, '^JOURNAL_APPEND_FAILED$'):
+                        call()
         self.assertEqual((path.read_bytes(), self.host.mutations), (before, mutations))
 
     def test_acceptance_drift_mutates_nothing(self):
