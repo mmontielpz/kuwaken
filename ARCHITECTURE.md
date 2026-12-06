@@ -1,113 +1,183 @@
-# Architecture (V1.0 target)
+# Architecture
 
-**Status: PLAN.** Nothing here is released. Sections marked *exists* describe code in this checkout; everything else is a target. Roadmap: [ROADMAP.md](ROADMAP.md). Test matrix: [QUALIFICATION_MATRIX.md](QUALIFICATION_MATRIX.md).
+This page describes what exists in this repository today and marks everything else as planned. It is a map, not a specification: each diagram element names its source in the [evidence map](#evidence-map), and the contracts it points to stay canonical.
 
-**Product:** a Universal Coding Agent Skill plus a lightweight verification CLI. Stdlib Python 3 and Git only. No browser, container, database, server or orchestrator is required or planned.
+KUWAKEN is an experimental alpha (`2.0.0a1`). It is a Python 3.9+ standard-library CLI plus an Agent Skill. It makes no direct model API calls. In guided missions it launches your own native Codex or Copilot CLI, which talks to its provider; in every other workflow your native agent does the editing.
 
-## Product Baseline track (added 2026-11-18)
+## Legend
 
-Owner decisions (2026-11-18) added without superseding the earlier plan: **Claude Code is the only targeted provider for V1–V3**; existing Codex and Copilot adapters are preserved and not expanded (no Antigravity adapter exists); project configuration uses `.ai-sdlc-lite/` (the directory the code already uses for `task-context.json`); Godot/private-project are off the V1 critical path; Linux first, other platforms unqualified. The layering rule stands: verifier, contracts and schemas stay agent-neutral; Claude Code specifics are confined to its adapter declaration, one installer target mapping and Skill text, not a provider abstraction. "Universal" wording below predates this decision and is read accordingly. See [docs/product/](docs/product/README.md); release gates G1–G10 and decisions D1–D14 are unchanged except the D6 amendment recorded in [ROADMAP.md](ROADMAP.md).
+Every KUWAKEN-owned node in the diagrams carries one of four maturity classes. Colour is secondary: the class is stated in words wherever it matters.
 
-## One canonical source
+| Class | Meaning | Style |
+|---|---|---|
+| **Implemented** | Code exists and deterministic tests run in CI. This is not live qualification. | solid, blue |
+| **Observed live** | Scoped, dated live evidence is recorded in the [qualification matrix](QUALIFICATION_MATRIX.md): here, the manual path on a shared fixture at an earlier baseline. It is not general qualification. | solid, green |
+| **Guidance** | Instructions in the Skill and contracts. Nothing enforces them. | solid, grey |
+| **Planned** | Not implemented. Shown so the boundary is explicit. | dashed |
 
-### System Architecture & Trust Boundaries (D02)
+## A. System architecture and trust boundaries
+
+```mermaid
+flowchart LR
+  classDef impl fill:#e6f0ff,stroke:#0e4fd1,color:#0d1d36
+  classDef obs fill:#e3f6e8,stroke:#1a7f37,color:#0d1d36
+  classDef guide fill:#f1f3f5,stroke:#6b7280,color:#0d1d36
+  classDef plan fill:#ffffff,stroke:#6b7280,stroke-dasharray:5 4,color:#374151
+
+  subgraph H["Human domain"]
+    DEV["Developer or owner<br/>Gate 1: authorize scope<br/>Gate 2: accept exact SHA"]
+  end
+  subgraph P["Native provider harness (not KUWAKEN)"]
+    AGENT["Agent CLI<br/>Claude Code, Codex, Antigravity, Copilot<br/>manual path observed live on a fixture"]
+    SBX["Provider sandbox and permissions"]
+  end
+  subgraph K["KUWAKEN engineering control (stdlib, no direct model API calls)"]
+    SKILL["Skill and contracts<br/>guidance only"]
+    CLI["kuwaken CLI<br/>init, doctor, baseline, verify, mission"]
+    VER["Verifier scripts/verify_scope.py<br/>detects after the fact, never executes declared checks"]
+  end
+  REPO[("Target Git repository")]
+  EVID[("Evidence outside the repository<br/>baseline, results, journals, receipts")]
+  REMOTE["Git and GitHub CLI<br/>delivery, CI observation"]
+  ORCH["Worker-reviewer orchestration<br/>continuous backlog"]
+
+  DEV -->|"authorizes"| CLI
+  DEV -->|"works through"| AGENT
+  AGENT -.->|"reads"| SKILL
+  AGENT -->|"edits; the provider's own controls apply"| REPO
+  SBX --- AGENT
+  CLI -->|"init writes bundle"| SKILL
+  CLI -->|"passes through"| VER
+  VER -->|"reads Git state and digests"| REPO
+  CLI -->|"writes outside repo"| EVID
+  CLI -->|"native git and gh"| REMOTE
+  ORCH -.-> CLI
+
+  class AGENT obs
+  class SKILL guide
+  class CLI,VER,EVID,REMOTE impl
+  class ORCH plan
+```
+
+**Trust boundaries**
+
+| Boundary | What holds | What does not |
+|---|---|---|
+| Provider harness | The provider's own sandbox, permissions and approvals decide what the agent can do. KUWAKEN observes the result. | KUWAKEN does not sandbox, authorize or stop an agent. |
+| Verifier | Detects out-of-scope, protected-path, test, governance and symlink changes, plus baseline and digest mismatches, from Git state. | It never executes the checks a result declares; it runs only Git to read state. Exit codes and execution claims in a result file are unverified agent reports. |
+| Baseline and records | Stored outside the repository so they do not pollute the diff. | They are unauthenticated. A process that can write where they are stored can forge them. |
+| Gates | Both gates are decided at a trusted terminal. Gate 1 binds the authorized envelope and starting identity; Gate 2 binds one exact delivered candidate SHA. | Both are `POLICY_ONLY`. A process running as the same user can forge either record. |
+| Delivery | Native `git` and `gh` with your own credentials. KUWAKEN stores no tokens and calls no provider API. | Hostile concurrent writers on the same checkout are outside the supported model. |
+
+Details: [SECURITY.md](SECURITY.md), [RESULT_CONTRACT.md](RESULT_CONTRACT.md), [docs/DELIVERY_EXECUTOR.md](docs/DELIVERY_EXECUTOR.md#trusted-host-boundary).
+
+## B. Adaptive engineering lifecycle
+
+The eight phases below are a reference model, not a waterfall. Small, reversible tasks collapse several phases into one pass; riskier work spends more time in each. No phase is mandatory and no extra gate exists beyond the two ordinary ones. [WORKFLOW.md](WORKFLOW.md) holds the operating contract; the six-capability form (`Define`, `Bound`, `Execute`, `Verify`, `Deliver`, `Evolve`) is documented there as a proposed reference model.
+
+```mermaid
+flowchart LR
+  classDef impl fill:#e6f0ff,stroke:#0e4fd1,color:#0d1d36
+  classDef guide fill:#f1f3f5,stroke:#6b7280,color:#0d1d36
+  classDef plan fill:#ffffff,stroke:#6b7280,stroke-dasharray:5 4,color:#374151
+  classDef gate fill:#fff4d6,stroke:#b7791f,color:#0d1d36
+
+  DIS["Discovery"] --> DES["Design"] --> PLN["Planning"]
+  PLN --> G1{{"Gate 1<br/>scope, checks, tier"}}
+  G1 --> IMP["Implementation"] --> VFY["Verification"] --> DLV["Delivery"]
+  DLV --> G2{{"Gate 2<br/>exact candidate SHA"}}
+  G2 --> OPS["Operation"] --> EVO["Evolution"]
+
+  VFY -->|"bounded correction<br/>at most two retries of one failure"| IMP
+  DLV -->|"CI failure: one corrective candidate"| IMP
+  IMP -.->|"scope change: stop and re-authorize"| PLN
+  OPS -.->|"evidence feeds next mission"| DIS
+  EVO -.-> DIS
+
+  class DIS,DES,PLN,IMP guide
+  class VFY,DLV impl
+  class OPS,EVO plan
+  class G1,G2 gate
+```
+
+| Phase | Today |
+|---|---|
+| Discovery, Design, Planning | **Guidance.** The Skill and its [`references/`](.agents/skills/kuwaken/references/INDEX.md) are loaded progressively; the owner's brief becomes Gate 1. |
+| Implementation | **Guidance** inside your native agent. KUWAKEN observes the result rather than driving the edit. |
+| Verification, Delivery | **Implemented.** `baseline`, `verify`, and the `mission` commands for sealing, delivery, CI observation and bounded correction. |
+| Operation, Evolution | **Planned** as tooling. An experimental offline experience journal and measurement records exist and are not qualified. |
+
+The tiers `delegated` and `standing`, with policy-based acceptance, are defined in [WORKFLOW.md](WORKFLOW.md#risk-based-authorization-tiers) as methodology. The CLI implements the `supervised` path only: acceptance needs a typed `YES` at a trusted terminal.
+
+## C. End-to-end execution and recovery
+
+Two entry paths feed one delivery and closure pipeline. Both are implemented and covered by deterministic tests. Live delivery qualification of these paths is `NOT_TESTED`; the matrix records only scoped smoke observations.
+
+- **Guided** (`mission resume --guided`) captures its own Gate 1 with a single attempt, takes a private baseline, then launches one native Codex or Copilot invocation. `mission prepare` is optional here; it is the way to create an isolated checkout and check Copilot context first.
+- **Separate grant** (`mission grant`, optionally after `mission prepare`) lets you choose `--attempts 1` or `2` and make the edits yourself or with any agent. Only this path can carry one corrective candidate.
 
 ```mermaid
 flowchart TB
-  CLI["kuwaken CLI (Python 3.9+ stdlib)"] --> INIT["initializer.py (init --apply/--check/--upgrade/--uninstall)"]
-  CLI --> VER["scripts/verify_scope.py (baseline, verify, seal)"]
-  CLI --> RT["result_template.py"]
-  CLI --> DEL["delivery.py (local commit / observe-only recover)"]
-  CLI --> EXP["experience.py (EXPERIMENTAL JSONL journal)"]
-  INIT --> SKILL[".agents/skills/kuwaken/ or .claude/skills/kuwaken/ (Guidance Only, No Enforcement)"]
-  VER -. "Reads Git state & digests; NEVER executes checks" .-> REPO["Target Git Repository"]
+  classDef impl fill:#e6f0ff,stroke:#0e4fd1,color:#0d1d36
+  classDef obs fill:#e3f6e8,stroke:#1a7f37,color:#0d1d36
+  classDef plan fill:#ffffff,stroke:#6b7280,stroke-dasharray:5 4,color:#374151
+  classDef gate fill:#fff4d6,stroke:#b7791f,color:#0d1d36
+
+  G1A{{"Guided: mission resume --guided<br/>Gate 1 with one attempt, private baseline"}} --> RUN["One native provider invocation<br/>Codex or Copilot, private worker directory"]
+  G1B{{"Separate grant: mission grant, attempts 1 or 2<br/>optional mission prepare first"}} --> EDIT["Edits in the mission checkout<br/>by you or any agent"]
+  RUN --> VAL["Guided only: validate result against baseline<br/>required checks recorded"]
+  VAL --> SEAL["mission resume: derive changes from Git<br/>check against the grant, seal the plan"]
+  EDIT --> SEAL
+  SEAL --> DELIVER["Commit, push, draft pull request<br/>native git and gh"]
+  DELIVER --> CI["Observe required CI and security checks"]
+  CI -->|"pass"| ACCEPT{{"mission accept: Gate 2<br/>exact candidate SHA, typed YES"}}
+  CI -->|"fail"| STOP["Stop: owner-controlled recovery"]
+  CI -.->|"fail, separate grant with attempts 2 only"| FIX["One corrective child commit<br/>edit within the same paths, resume"]
+  FIX --> SEAL
+  ACCEPT --> MERGE["Merge with head guard<br/>verify parents, tree, checks on merge SHA"]
+  MERGE --> RECEIPT["closure-receipt.json<br/>closure journal"]
+  MERGE -.->|"effect not observable"| UNRES["CLOSURE_OUTCOME_UNRESOLVED<br/>not retried; resume reconciles by observation"]
+
+  MANUAL["Manual path: baseline, any agent edits, result-template<br/>complete result.json, verify"] --> VERDICT["PASS 0, PARTIAL 1, BLOCKED 2"]
+
+  FUT["Worker-reviewer orchestration<br/>continuous backlog<br/>autonomous multi-mission<br/>policy-based acceptance in the CLI"]
+
+  class RUN,EDIT,VAL,SEAL,DELIVER,CI,STOP,FIX,MERGE,RECEIPT,UNRES impl
+  class G1A,G1B,ACCEPT gate
+  class MANUAL,VERDICT obs
+  class FUT plan
 ```
 
-The canonical definition is the Markdown contract set (`AGENTS.md`, `WORKFLOW.md`, `TASK.md`, `CHECKLIST.md`, `RESULT.md`, `RESULT_CONTRACT.md`) plus the single-file Skill `.agents/skills/kuwaken/SKILL.md`. Agent adapters and project adapters are **derived or referenced, never separately maintained**. A drift test (the existing `test_skill_source_bundle_consistency` is the model) must fail if an adapter diverges from the canonical text.
+**Recovery rules** (all from [docs/DELIVERY_EXECUTOR.md](docs/DELIVERY_EXECUTOR.md))
 
-## Components
+- Each run observes, advances to the next gate, pending check or stop, and exits. There is no daemon.
+- A correction exists only on the separate-grant path: `grant --attempts 2` allows one corrective candidate, never more than two attempts in total. It refuses when the grant is expired or exhausted, the base moved, a path is outside the envelope, or the pull request is no longer an open draft at that candidate.
+- A new commit or a moved base voids acceptance before merge. Nothing can be corrected after acceptance.
+- Closure steps are journalled before each mutation. An ambiguous mutation is never retried automatically.
+- The verifier never resets, cleans, deletes or checks out anything. Recovery is the owner's decision.
 
-| # | Component | Role | State in this checkout |
-|---|---|---|---|
-| 1 | **Universal Skill** | Bound → Observe → Verify, two human gates, controlled autonomy, honest PASS/PARTIAL/BLOCKED/UNKNOWN | *Exists* (documents plus `SKILL.md`). Instruction-only. |
-| 2 | **CLI** `python3 -B -m kuwaken` | `init`, `doctor`, `status`, `adapter`, verifier passthrough | Entry point exists. `init` previews the shared offline installer bundle by default, writes only with `--apply`, and verifies with `--check`. `doctor` and `status` are read-only; `adapter` validates declarations without provider execution. `verify`, `baseline`, `seal` and `codes` retain the existing verifier behavior. |
-| 3 | **Agent adapters** (Claude Code, Codex, Copilot, Agy) | A few lines each: where the Skill is found, which instruction file the agent reads, which native permission or sandbox features apply | Copilot: install path *exists* and was observed live. Codex: dedicated adapter **implemented** at `adapters/agents/codex/`; first targeted qualification agent under CODEX-002–004. **ADAPTER_READY** (`CODEX_ADAPTER_READY`) means declaration validation, **not RUNTIME_QUALIFIED**; smoke/deep qualification remains NOT_RUN. Historical explicit invocation is not runtime qualification. Claude Code: **none** (it has acted as an executor, not a qualified target). Agy: **identity unverified**, see below. |
-| 4 | **Project adapters** | Declarative description of one project: build, test and lint commands, data and network rules, protected paths, recovery command | Generic Godot adapter implemented and uncommitted under `adapters/godot/` (reported configuration-level ADAPTER_READY only). General project-schema loading and Private Project A declaration remain planned; core path fields already exist. |
+**Observed live (manual path).** The manual path (`baseline`, native agent edit, completed result record, `verify`) was observed live on a shared fixture with four native Linux CLIs, and independently in a clean room for Claude Code. Those records are scoped to earlier candidates and to Linux `x86_64`; see [QUALIFICATION_MATRIX.md](QUALIFICATION_MATRIX.md) and [docs/qualification/ST03-MULTI-PROVIDER-QUALIFICATION.md](docs/qualification/ST03-MULTI-PROVIDER-QUALIFICATION.md). They do not qualify the current candidate.
 
-### Agy identity (local evidence only)
+## Evidence map
 
-Facts: an Antigravity package and a separate `agy` executable were observed on the author's machine (local package query and file listing, not published). Not established: whether `agy` is the Antigravity CLI, its instruction-file convention, Skill discovery, permission model or sandbox. Neither executable was run. **Treat Agy as UNKNOWN until the owner approves a read-only `--help` / documentation check and the result is recorded.** Do not write Agy-specific logic before that.
-
-## Layering rule (Private-Project-A-first MVP)
-
-Project-specific behaviour lives only in adapters. Dependency direction: agent adapter and project adapter → core, never the reverse. A **Godot adapter** (generic conventions for `project.godot`, headless runs, `user://` and `.godot/`) sits beside the core and contains no Private Project A names. **Private Project A** is a project instance (declared commands that point at its own existing runners, protected paths, recovery note); its declaration is planned under `examples/projects/private-project-a/` in this repository (D10 in [ROADMAP.md](ROADMAP.md)), the generic adapter in `adapters/godot/`, and nothing is changed inside Private Project A. The core verifier must not change for Godot or Private Project A except for generic hardening reviewed on its own. No second test runner and no copy of its workflow are created: its own instructions and tests remain the authority and are referenced, not duplicated.
-
-**N04 status:** the generic Godot adapter now exists in `adapters/godot/` (declaration schema, read-only stdlib validator, disposable sample, safety model, qualification gates). Its rules: command and runner declarations are data, not authorization; nothing is executed, written or imported during validation; only project-owned runner wrappers are accepted, never a global Godot; path and isolation declarations are not proof of isolation; only ADAPTER_READY can be reported, never RUNTIME_QUALIFIED or DEVELOPMENT_QUALIFIED. It emits `protected_paths`, `allowed_paths`, `allowed_sensitive_paths` and `ignorable_paths` for a result contract without importing or changing the core, and has no project, studio or agent names (tests enforce both).
-
-## Current qualification and execution status
-
-The [current roadmap sequence](ROADMAP.md#current-execution-sequence--owner-approved-priorities) governs: N04C → CODEX-002 → CODEX-003 → CODEX-004 → GQ-RUNTIME → GQ-SAFETY → GQ-DEVELOPMENT → DOGFOOD-001 → PPA-P0 → PPB-INTEGRATION. Historical N01–N09 retain their meanings. Claude Code remains a long-term target; Codex is first targeted, not qualified.
-
-Implemented means files exist; unit-tested means checks exercised a named snapshot; adapter-ready means only configuration validation. N03 is committed. N04 is implemented, with 40 reported configuration tests (178 total including prior tests), not rerun by this documentation mission. Godot is not runtime-qualified or development-qualified. Runtime qualification requires Q3–Q9 evidence; development qualification additionally requires CREATE/EVOLVE/RECOVER experiments, Q10 and human acceptance. Agent qualification requires a verified deep matrix row for the exact version/platform.
-
-Codex and Godot adapters independently reference the same BOV contracts and verifier. Neither grants execution authority or effective isolation. Native CLI approvals, human BOV decisions, and OS confinement remain separate. No second execution engine or verifier changes are introduced. Private HOME/XDG and disposable workspaces need demonstrated filesystem confinement before real Godot runs; declarations and evidence hashes alone cannot prove it.
-
-**CODEX-002:** `adapters/agents/codex/` supplies a declarative schema, read-only stdlib validator, synthetic declaration and qualification notes for CLI 0.167.2. CODEX_ADAPTER_READY is configuration evidence only; smoke and deep qualification remain NOT_RUN. DELIVERY-001 separates the reusable `templates/RESULT.md` from mutable root reports; the installer preserves its `framework/RESULT.md` interface and initializes results from the template. The verifier and Godot implementation are unchanged. The consolidated canonical [Skill](.agents/skills/ai-sdlc-lite/SKILL.md) now references the [reusable result template](templates/RESULT.md), while the installer keeps the compatible `framework/RESULT.md` namespace. Earlier root RESULT.md references describe historical source snapshots; mutable root execution reports remain preserved.
-
-## Interfaces
-
-**Result contract** (`ai-sdlc-lite-result/1`, *exists*, see [RESULT_CONTRACT.md](RESULT_CONTRACT.md)): task id, baseline SHA, allowed, sensitive and protected paths, declared changes, verification commands with exit codes and evidence, claimed status. Verification output is `ai-sdlc-lite-verification/1` with exit codes 0 PASS, 1 PARTIAL, 2 BLOCKED. Both schemas carry a version string; any breaking change needs a new version and a migration note.
-
-**Project adapter** (target): one optional JSON file, `.ai-sdlc-lite/project.json` (directory per owner decision, 2026-11-18; earlier text said `.ai-sdlc/`), consumed by `init`, `doctor` and `verify`:
-
-This remains a future proposal. V2-04 init generates no project adapter or task
-context and consumes neither. It uses `scripts/install_skill.py` for the canonical
-payload, manifest format, manifest validation and manifest-first write ordering;
-`kuwaken/initializer.py` supplies provider-neutral planning and descriptor-relative
-exclusive creation. It never calls the legacy provider preflight/readiness path.
-Exact matching installations are no-ops; conflicts and partial installations are
-preserved and refused. Ordinary Git roots only are supported initially, on hosts
-with no-follow descriptor operations. No provider discovery or runtime qualification
-is established. Init offers no uninstall; the legacy guarded recovery workflow
-remains separately selected. The broader profile and project-schema plans below
-are not implemented by V2-04.
-
-```json
-{ "schema": "ai-sdlc-project/1",
-  "commands": {"build": [], "test": [], "lint": []},
-  "protected_paths": [], "data_paths": [], "network": "none|loopback|declared",
-  "recovery": "git restore ... / project-specific note" }
-```
-
-Commands are *declared*, never run by `verify` in the Quick and Standard profiles. Running them (Strict) executes project code and is an owner decision (S18).
-
-## Security boundary (honest)
-
-| Class | Source of the control |
+| Diagram claim | Source |
 |---|---|
-| Instruction-only | The Skill and contracts |
-| Post-execution detection | `verify`: scope, protected, test and governance paths, symlink/submodule/mode changes, baseline ancestry, dirty baseline (optionally cross-checked against an operator-supplied baseline record), new ignored files, declared-vs-actual, evidence presence, hash pins and sealed-manifest matches, required checks and execution state. Hash integrity is checked; custody, independent execution and agent assertions are not (exit codes stay agent-reported). Failure codes are a stable registry pinned by golden reports |
-| Technically enforced | Installer writes only (symlink, traversal and consent checks); the verifier's own Git invocation is hardened against the listed configuration vectors (tested with marker-file payloads); no agent-level enforcement |
-| Native agent or OS sandbox | Anything that must be *prevented*: shell, network, secrets, Git pushes, spend, time |
-
-Recovery is owner-controlled: no component ever resets, cleans, deletes, checks out or overwrites anything. Principles: fail closed on missing evidence; never raise a claimed status; no network in the CLI; the CLI never executes commands declared in a contract, but it does invoke Git, so Git's own execution surface is hardened (all `GIT_*` variables dropped, `core.fsmonitor` and hooks disabled, no index refresh, `--no-ext-diff --no-textconv`, repositories with local filter or diff-driver programs refused; see [SECURITY.md](SECURITY.md)) and not claimed to be complete; `init` previews unless told to apply, writes only files it owns, and refuses symlinks and protected targets (reuse the installer's logic, do not rewrite it); every generated file records a hash for exact uninstall.
-
-## Profiles (behaviour, not separate products)
-
-| Profile | Intent | Generated files | `verify` | Dirty baseline | Commands re-run |
-|---|---|---|---|---|---|
-| **Quick** | Try it in seconds | none beyond the Skill; no project adapter | optional, advisory exit codes | warn | no |
-| **Standard** (default) | Normal project work | Skill plus optional `project.json`; per-task result JSON on request | expected before handoff; BLOCKED on missing evidence | PARTIAL | no |
-| **Strict** | Shared or production-adjacent repos | Standard plus protected defaults, CI snippet | required; run in CI | BLOCKED | only an owner-approved allowlist (decision D5) |
+| The CLI makes no direct model API calls and wraps the verifier | `kuwaken/cli.py` module docstring; [docs/QUICKSTART.md](docs/QUICKSTART.md) |
+| The verifier detects after the fact and never executes declared checks | `kuwaken verify` output (`limitations`); [RESULT_CONTRACT.md](RESULT_CONTRACT.md) |
+| `init` writes the offline Skill bundle and, in automatic mode, local Git `info/exclude` rules | `kuwaken/initializer.py`; [docs/QUICKSTART.md](docs/QUICKSTART.md) |
+| `mission prepare`, `grant`, `resume`, `accept`, `status` | `kuwaken/cli.py` usage; `kuwaken/mission_run.py`; [docs/DELIVERY_EXECUTOR.md](docs/DELIVERY_EXECUTOR.md#mission-lifecycle) |
+| One native Codex or Copilot invocation with a private worker directory | [docs/DELIVERY_EXECUTOR.md](docs/DELIVERY_EXECUTOR.md#guided-supervised-mission) |
+| Gates are `POLICY_ONLY` | [docs/DELIVERY_EXECUTOR.md](docs/DELIVERY_EXECUTOR.md#limits) |
+| Bounded correction and refusal conditions | [docs/DELIVERY_EXECUTOR.md](docs/DELIVERY_EXECUTOR.md#one-correction) |
+| Journals, closure receipt, unresolved outcomes | `kuwaken/mission.py`, `kuwaken/mission_run.py`, `kuwaken/native_git.py` |
+| Lifecycle and tiers | [WORKFLOW.md](WORKFLOW.md) |
+| Live observations and their limits | [QUALIFICATION_MATRIX.md](QUALIFICATION_MATRIX.md), [ST-03 record](docs/qualification/ST03-MULTI-PROVIDER-QUALIFICATION.md) |
+| Planned items | [ROADMAP.md](ROADMAP.md), [VISION.md](VISION.md) |
 
 ## Non-goals
 
-An orchestrator or scheduler, agent swarms, a database or service, mandatory CI vendor, mandatory browser or Playwright, secret scanning engines, a permission broker, anything that claims to sandbox an agent, language-specific logic in the core.
+An agent swarm or scheduler, a database or service, a mandatory CI vendor, a permission broker, anything that claims to sandbox an agent, and language-specific logic in the core.
 
-## Additive DX proposal — DX-001 (2026-11-13)
+## Related
 
-[DX_ARCHITECTURE.md](DX_ARCHITECTURE.md) proposes a minimal local CLI and one-request Skill workflow, with an audit, permission intent profiles, E2E states, metrics and acceptance gates. It is design only, requiring owner approval before implementation. The existing verifier stays offline and never executes recorded commands. Authorized GitHub delivery remains in the agent's native tool/approval boundary; the CLI does not broker permissions or perform network delivery. Historical architecture text above is preserved; no previous qualification is upgraded.
-
-## Canonical import context
-
-This uncommitted candidate preserves the public history. Historical development snapshot aliases are not resolvable public revisions or execution evidence. Private reports and ancestry are excluded. See [technical interfaces](docs/qualification/CODEX-002-summary.md); qualification remains subject to its explicit gates.
+[DX_ARCHITECTURE.md](DX_ARCHITECTURE.md) (developer-experience design notes), [docs/README.md](docs/README.md) (documentation index), [VISION.md](VISION.md) and [ROADMAP.md](ROADMAP.md) (direction). The earlier V1 planning text this page replaced remains in Git history at [`7ab79169`](https://github.com/mmontielpz/kuwaken/blob/7ab79169ac7ce7bc804b67da0e7c38e0b0d0e8ce/ARCHITECTURE.md).

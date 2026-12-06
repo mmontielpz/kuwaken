@@ -9,15 +9,15 @@ Changed paths and explicit exclusions:
 - [ ]
 
 ## Verification evidence
-Revision checked, commands, results (write NOT RUN where applicable):
+Exact head commit checked, commands and real results (write NOT RUN where applicable):
 
 ## Known limitations
 
 ## AI assistance and responsible person
-Material AI use (or none), and which checks a person ran:
+Agent or tool and model that materially produced this change (or none; write unknown where you cannot tell), what the responsible person reviewed, and which checks that person ran:
 
 ## Review status
-Independent review (agent or human) and its findings:
+Independent review (a reviewer other than the author; self-review does not count) and its findings:
 
 ## Gate 2 status
 PENDING / APPROVED / REJECTED, by whom, for which revision. A merge does not authorize release or publication.
