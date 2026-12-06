@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import shutil
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -1100,7 +1101,7 @@ class RealAdapterLaunchTests(unittest.TestCase):
         NativeCLITests.setUp(self)
         with patch('kuwaken.delivery_native.shutil.which', side_effect=['/bin/git', '/bin/gh']):
             self.remote = native.NativeRemote(self.repo, self.request, self.private)
-        self.calls, self.asked = [], []
+        self.calls, self.asked, self.frames = [], [], []
         self.remote.requires_authority, self.remote.authority = True, self.authority
         self.remote.check_base = lambda sha: None
         self.remote.ref = lambda *a: self.sha
@@ -1111,6 +1112,8 @@ class RealAdapterLaunchTests(unittest.TestCase):
 
     def authority(self):
         self.asked.append(len(self.calls))  # how many processes already existed when authority was asked
+        frame = sys._getframe(2)  # authority <- _authorize <- the caller that asks
+        self.frames.append((frame.f_code.co_name, dict(frame.f_locals)))
         if self.expired:
             raise d.Rejected('GRANT_EXPIRED')
 
@@ -1152,6 +1155,18 @@ class RealAdapterLaunchTests(unittest.TestCase):
                         self.launch(action)
                         self.assertEqual(len(self.mutating(action)), 1)
                         self.assertEqual(self.asked[-1], self.calls.index(self.mutating(action)[0]))
+
+    def test_authority_is_asked_after_argument_and_environment_preparation(self):
+        for action, name, value in (('push', 'GIT_TERMINAL_PROMPT', '0'), ('merge', 'GH_PROMPT_DISABLED', '1')):
+            self.calls.clear()
+            self.frames.clear()
+            with self.subTest(action=action):
+                self.launch(action)
+                caller, local = self.frames[-1]
+                self.assertEqual(caller, 'run')  # asked from the launch boundary, not from a caller that precedes it
+                prepared = [str(a) for a in local['argv']]  # already built when asked ...
+                self.assertEqual(prepared, self.mutating(action)[0])  # ... and exactly what is then launched
+                self.assertEqual(local['env'][name], value)  # the final environment, including the transport's own
 
     def test_a_missing_or_invalid_authority_fails_closed_without_a_process(self):
         for action in self.MUTATING:
