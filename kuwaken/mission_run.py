@@ -872,6 +872,7 @@ class Closure:
         return value
 
     def run(self):
+        d.require(not self.journal.failed, 'JOURNAL_APPEND_FAILED')  # before any read or launch: recorded steps may be unconfirmed
         accepted, request = self.accepted, self.request
         candidate, number = accepted['candidate_sha'], accepted['pr_number']
         remote = native.NativeRemote(self.repo, request, str(self.directory))

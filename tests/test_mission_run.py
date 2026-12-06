@@ -285,6 +285,32 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(events[-1], 'done', 'nothing was appended after the entry whose sync failed')
         self.assertEqual(self.host.mutations, ['push', 'create', 'ready', 'merge'])
 
+    def test_closure_run_on_the_same_object_after_a_failed_sync_returns_nothing_and_does_nothing(self):
+        self.delivered()
+        real_append, real_run, held = run.ClosureJournal.append, run.Closure.run, []
+
+        def append(journal, event, **fields):
+            if event == 'done' and fields.get('step') == 'receipt':
+                with patch.object(os, 'fsync', side_effect=OSError(5, 'injected')):
+                    return real_append(journal, event, **fields)
+            return real_append(journal, event, **fields)
+
+        def capture(closure):
+            held.append(closure)
+            return real_run(closure)
+
+        with patch.object(run.ClosureJournal, 'append', append), patch.object(run.Closure, 'run', capture):
+            self.assertNotEqual(self.accept()[1]['phase'], 'CLOSED')
+        closure = held[0]
+        self.assertTrue(closure.journal.failed)
+        path = self.directory / 'closure.jsonl'
+        before, mutations, calls = path.read_bytes(), list(self.host.mutations), []
+        with patch.object(self.host, 'run', side_effect=AssertionError('no process')), \
+                patch.object(self.host, 'gh_json', side_effect=AssertionError('no remote read')):
+            with self.assertRaisesRegex(d.Rejected, '^JOURNAL_APPEND_FAILED$'):
+                closure.run()
+        self.assertEqual((path.read_bytes(), self.host.mutations), (before, mutations))
+
     def test_acceptance_drift_mutates_nothing(self):
         self.delivered()
         for change, restore, reason in (
