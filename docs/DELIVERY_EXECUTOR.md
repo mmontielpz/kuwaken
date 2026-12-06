@@ -479,14 +479,18 @@ branch is never deleted. A retained branch leaves the closure complete.
 
 ### Required checks
 
-Pull request CI is read by `gh pr checks --required`, so it covers what branch protection requires and the names the
-grant lists. The read is bound to the candidate by observing the pull request head before and after it. Named
-candidate security checks and trunk checks use one reader of `commits/<sha>/check-runs`, bound to the exact commit:
+Acceptance needs the grant's named checks, the named candidate security checks and the trunk checks to pass on the
+exact commit, through one reader of `commits/<sha>/check-runs`, bound to the commit:
 `pass` needs every run of the name completed with `success`; `skipped`, `cancelled` and `neutral` fail; a missing
 name or an unfinished run is pending. The default `filter=latest` makes a rerun replace its earlier run (observed
 on a commit with reruns: 16 latest of 40 total). Only check runs are read, so a legacy commit status is never seen
 and its name stays pending. Trunk names the owner lists also refuse a name that two runs report. A check is
 identified by name; binding it to the posting app is a registered hardening item, not part of this contract.
+
+`gh pr checks --required` is kept as a separate, unchanged read of the pull request. It is not commit-bound: the
+head is observed before and after it, which does not exclude a head that moves away and back. It reports only the
+required contexts that have reported, so a branch-required check that never reports is not seen by it; GitHub
+enforces that rule at merge, subject to any bypass the repository grants. Both are registered hardening items.
 
 ### Limits
 

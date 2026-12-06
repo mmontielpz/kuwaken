@@ -645,6 +645,9 @@ def _acceptable(remote, request, accepted, draft, security=()):
     d.require(_base_tip(remote, request) == accepted['base_sha'], 'REMOTE_BASE_MOVED')
     ci = remote.ci(accepted['pr_number'])
     d.require(remote.pr_state(accepted['pr_number'])['head'] == candidate, 'REMOTE_HEAD_CHANGED')  # ci read that head
+    named = remote.commit_checks(candidate, sorted(request['required_ci'])).values()  # the owner's names, this commit
+    d.require('fail' not in named, 'REQUIRED_CHECKS_FAILED')
+    d.require(set(named) <= {'pass'}, 'REQUIRED_CHECKS_PENDING')
     d.require(ci == 'CI_PASS', {'CI_PENDING': 'REQUIRED_CHECKS_PENDING',
                                 'CI_FAILED': 'REQUIRED_CHECKS_FAILED'}.get(ci, 'REQUIRED_CHECKS_UNKNOWN'))
     if security:
