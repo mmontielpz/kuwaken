@@ -14,7 +14,7 @@ Exact head commit checked, commands and real results (write NOT RUN where applic
 ## Known limitations
 
 ## AI assistance and responsible person
-Agent or tool and model that materially produced this change (or none), what the responsible person reviewed, and which checks that person ran:
+Agent or tool and model that materially produced this change (or none; write unknown where you cannot tell), what the responsible person reviewed, and which checks that person ran:
 
 ## Review status
 Independent review (a reviewer other than the author; self-review does not count) and its findings:

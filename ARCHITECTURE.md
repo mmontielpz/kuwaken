@@ -2,7 +2,7 @@
 
 This page describes what exists in this repository today and marks everything else as planned. It is a map, not a specification: each diagram element names its source in the [evidence map](#evidence-map), and the contracts it points to stay canonical.
 
-KUWAKEN is an experimental alpha (`2.0.0a1`). It is a Python 3.9+ standard-library CLI plus an Agent Skill. It never calls a model API. In guided missions it launches your own native Codex or Copilot CLI; in every other workflow your native agent does the editing.
+KUWAKEN is an experimental alpha (`2.0.0a1`). It is a Python 3.9+ standard-library CLI plus an Agent Skill. It makes no direct model API calls. In guided missions it launches your own native Codex or Copilot CLI, which talks to its provider; in every other workflow your native agent does the editing.
 
 ## Legend
 
@@ -11,7 +11,7 @@ Every KUWAKEN-owned node in the diagrams carries one of four maturity classes. C
 | Class | Meaning | Style |
 |---|---|---|
 | **Implemented** | Code exists and deterministic tests run in CI. This is not live qualification. | solid, blue |
-| **Observed live** | Scoped, dated live evidence is recorded in the [qualification matrix](QUALIFICATION_MATRIX.md). It is not general qualification. | solid, green |
+| **Observed live** | Scoped, dated live evidence is recorded in the [qualification matrix](QUALIFICATION_MATRIX.md): here, the manual path on a shared fixture at an earlier baseline. It is not general qualification. | solid, green |
 | **Guidance** | Instructions in the Skill and contracts. Nothing enforces them. | solid, grey |
 | **Planned** | Not implemented. Shown so the boundary is explicit. | dashed |
 
@@ -28,13 +28,13 @@ flowchart LR
     DEV["Developer or owner<br/>Gate 1: authorize scope<br/>Gate 2: accept exact SHA"]
   end
   subgraph P["Native provider harness (not KUWAKEN)"]
-    AGENT["Agent CLI<br/>Claude Code, Codex, Antigravity, Copilot"]
+    AGENT["Agent CLI<br/>Claude Code, Codex, Antigravity, Copilot<br/>manual path observed live on a fixture"]
     SBX["Provider sandbox and permissions"]
   end
-  subgraph K["KUWAKEN engineering control (stdlib, no model calls)"]
+  subgraph K["KUWAKEN engineering control (stdlib, no direct model API calls)"]
     SKILL["Skill and contracts<br/>guidance only"]
     CLI["kuwaken CLI<br/>init, doctor, baseline, verify, mission"]
-    VER["Verifier scripts/verify_scope.py<br/>detects after the fact, never runs checks"]
+    VER["Verifier scripts/verify_scope.py<br/>detects after the fact, never executes declared checks"]
   end
   REPO[("Target Git repository")]
   EVID[("Evidence outside the repository<br/>baseline, results, journals, receipts")]
@@ -44,7 +44,7 @@ flowchart LR
   DEV -->|"authorizes"| CLI
   DEV -->|"works through"| AGENT
   AGENT -.->|"reads"| SKILL
-  AGENT -->|"edits within provider sandbox"| REPO
+  AGENT -->|"edits; the provider's own controls apply"| REPO
   SBX --- AGENT
   CLI -->|"init writes bundle"| SKILL
   CLI -->|"passes through"| VER
@@ -64,9 +64,9 @@ flowchart LR
 | Boundary | What holds | What does not |
 |---|---|---|
 | Provider harness | The provider's own sandbox, permissions and approvals decide what the agent can do. KUWAKEN observes the result. | KUWAKEN does not sandbox, authorize or stop an agent. |
-| Verifier | Detects out-of-scope, protected-path, test, governance and symlink changes, plus baseline and digest mismatches, from Git state. | It never runs commands. Exit codes and execution claims in a result file are unverified agent reports. |
+| Verifier | Detects out-of-scope, protected-path, test, governance and symlink changes, plus baseline and digest mismatches, from Git state. | It never executes the checks a result declares; it runs only Git to read state. Exit codes and execution claims in a result file are unverified agent reports. |
 | Baseline and records | Stored outside the repository so they do not pollute the diff. | They are unauthenticated. A process that can write where they are stored can forge them. |
-| Gates | Gate 1 and Gate 2 are typed at a trusted terminal and bound to an exact SHA. | Both are `POLICY_ONLY`. A process running as the same user can forge either record. |
+| Gates | Both gates are decided at a trusted terminal. Gate 1 binds the authorized envelope and starting identity; Gate 2 binds one exact delivered candidate SHA. | Both are `POLICY_ONLY`. A process running as the same user can forge either record. |
 | Delivery | Native `git` and `gh` with your own credentials. KUWAKEN stores no tokens and calls no provider API. | Hostile concurrent writers on the same checkout are outside the supported model. |
 
 Details: [SECURITY.md](SECURITY.md), [RESULT_CONTRACT.md](RESULT_CONTRACT.md), [docs/DELIVERY_EXECUTOR.md](docs/DELIVERY_EXECUTOR.md#trusted-host-boundary).
@@ -111,7 +111,10 @@ The tiers `delegated` and `standing`, with policy-based acceptance, are defined 
 
 ## C. End-to-end execution and recovery
 
-The current supported lifecycle is the supervised, guided mission. It is implemented and covered by deterministic tests. Live delivery qualification of this pipeline is `NOT_TESTED`; the only live evidence is the scoped observation recorded in the matrix.
+Two entry paths feed one delivery and closure pipeline. Both are implemented and covered by deterministic tests. Live delivery qualification of these paths is `NOT_TESTED`; the matrix records only scoped smoke observations.
+
+- **Guided** (`mission resume --guided`) captures its own Gate 1 with a single attempt, takes a private baseline, then launches one native Codex or Copilot invocation. `mission prepare` is optional here; it is the way to create an isolated checkout and check Copilot context first.
+- **Separate grant** (`mission grant`, optionally after `mission prepare`) lets you choose `--attempts 1` or `2` and make the edits yourself or with any agent. Only this path can carry one corrective candidate.
 
 ```mermaid
 flowchart TB
@@ -120,25 +123,26 @@ flowchart TB
   classDef plan fill:#ffffff,stroke:#6b7280,stroke-dasharray:5 4,color:#374151
   classDef gate fill:#fff4d6,stroke:#b7791f,color:#0d1d36
 
-  PREP["mission prepare<br/>isolated checkout and private baseline.json"] --> GRANT{{"mission grant: Gate 1<br/>kuwaken-grant/1 and mission journal"}}
-  GRANT --> RUN["One native provider invocation<br/>Codex or Copilot, private worker directory"]
-  RUN --> VAL["Validate result against baseline<br/>verify scope and seal the plan"]
+  G1A{{"Guided: mission resume --guided<br/>Gate 1 with one attempt, private baseline"}} --> RUN["One native provider invocation<br/>Codex or Copilot, private worker directory"]
+  G1B{{"Separate grant: mission grant, attempts 1 or 2<br/>optional mission prepare first"}} --> EDIT["Edits in the prepared checkout<br/>by you or any agent"]
+  RUN --> VAL
+  EDIT --> VAL["mission resume: validate result against baseline<br/>verify scope and seal the plan"]
   VAL --> DELIVER["Commit, push, draft pull request<br/>native git and gh"]
   DELIVER --> CI["Observe required CI and security checks"]
-  CI -->|"pass"| ACCEPT{{"mission accept: Gate 2<br/>exact SHA, typed YES"}}
-  CI -->|"fail and attempts remain"| FIX["Owner edits within the same paths<br/>resume creates a child commit"]
+  CI -->|"pass"| ACCEPT{{"mission accept: Gate 2<br/>exact candidate SHA, typed YES"}}
+  CI -->|"fail"| STOP["Stop: owner-controlled recovery"]
+  CI -.->|"fail, separate grant with attempts 2 only"| FIX["One corrective child commit<br/>edit within the same paths, resume"]
   FIX --> VAL
-  CI -->|"fail and no attempts"| STOP["Stop: owner-controlled recovery"]
   ACCEPT --> MERGE["Merge with head guard<br/>verify parents, tree, checks on merge SHA"]
   MERGE --> RECEIPT["closure-receipt.json<br/>closure journal"]
   MERGE -.->|"effect not observable"| UNRES["CLOSURE_OUTCOME_UNRESOLVED<br/>not retried; resume reconciles by observation"]
 
-  MANUAL["Manual path: baseline, any agent edits,<br/>result-template, verify"] --> VERDICT["PASS 0, PARTIAL 1, BLOCKED 2"]
+  MANUAL["Manual path: baseline, any agent edits, result-template<br/>complete result.json, verify"] --> VERDICT["PASS 0, PARTIAL 1, BLOCKED 2"]
 
   FUT["Worker-reviewer orchestration<br/>continuous backlog<br/>autonomous multi-mission<br/>policy-based acceptance in the CLI"]
 
-  class PREP,RUN,VAL,DELIVER,CI,FIX,STOP,MERGE,RECEIPT,UNRES impl
-  class GRANT,ACCEPT gate
+  class RUN,EDIT,VAL,DELIVER,CI,STOP,FIX,MERGE,RECEIPT,UNRES impl
+  class G1A,G1B,ACCEPT gate
   class MANUAL,VERDICT obs
   class FUT plan
 ```
@@ -146,20 +150,20 @@ flowchart TB
 **Recovery rules** (all from [docs/DELIVERY_EXECUTOR.md](docs/DELIVERY_EXECUTOR.md))
 
 - Each run observes, advances to the next gate, pending check or stop, and exits. There is no daemon.
-- A correction is bounded: `grant --attempts` allows at most one corrective candidate, never more than two attempts in total. It refuses when the grant is expired or exhausted, the base moved, a path is outside the envelope, or the pull request is no longer an open draft at that candidate.
+- A correction exists only on the separate-grant path: `grant --attempts 2` allows one corrective candidate, never more than two attempts in total. It refuses when the grant is expired or exhausted, the base moved, a path is outside the envelope, or the pull request is no longer an open draft at that candidate.
 - A new commit or a moved base voids acceptance before merge. Nothing can be corrected after acceptance.
 - Closure steps are journalled before each mutation. An ambiguous mutation is never retried automatically.
 - The verifier never resets, cleans, deletes or checks out anything. Recovery is the owner's decision.
 
-**Observed live (manual path).** The manual path (`baseline`, native agent edit, `verify`) was observed live on a shared fixture with four native Linux CLIs, and independently in a clean room for Claude Code. Those records are scoped to earlier candidates and to Linux `x86_64`; see [QUALIFICATION_MATRIX.md](QUALIFICATION_MATRIX.md) and [docs/qualification/ST03-MULTI-PROVIDER-QUALIFICATION.md](docs/qualification/ST03-MULTI-PROVIDER-QUALIFICATION.md). They do not qualify the current candidate.
+**Observed live (manual path).** The manual path (`baseline`, native agent edit, completed result record, `verify`) was observed live on a shared fixture with four native Linux CLIs, and independently in a clean room for Claude Code. Those records are scoped to earlier candidates and to Linux `x86_64`; see [QUALIFICATION_MATRIX.md](QUALIFICATION_MATRIX.md) and [docs/qualification/ST03-MULTI-PROVIDER-QUALIFICATION.md](docs/qualification/ST03-MULTI-PROVIDER-QUALIFICATION.md). They do not qualify the current candidate.
 
 ## Evidence map
 
 | Diagram claim | Source |
 |---|---|
-| The CLI makes no model calls and wraps the verifier | `kuwaken/cli.py` module docstring; [docs/QUICKSTART.md](docs/QUICKSTART.md) |
-| The verifier detects after the fact and never runs commands | `kuwaken verify` output (`limitations`); [RESULT_CONTRACT.md](RESULT_CONTRACT.md) |
-| `init` writes only the offline Skill bundle | `kuwaken/initializer.py`; [docs/QUICKSTART.md](docs/QUICKSTART.md) |
+| The CLI makes no direct model API calls and wraps the verifier | `kuwaken/cli.py` module docstring; [docs/QUICKSTART.md](docs/QUICKSTART.md) |
+| The verifier detects after the fact and never executes declared checks | `kuwaken verify` output (`limitations`); [RESULT_CONTRACT.md](RESULT_CONTRACT.md) |
+| `init` writes the offline Skill bundle and, in automatic mode, local Git `info/exclude` rules | `kuwaken/initializer.py`; [docs/QUICKSTART.md](docs/QUICKSTART.md) |
 | `mission prepare`, `grant`, `resume`, `accept`, `status` | `kuwaken/cli.py` usage; `kuwaken/mission_run.py`; [docs/DELIVERY_EXECUTOR.md](docs/DELIVERY_EXECUTOR.md#mission-lifecycle) |
 | One native Codex or Copilot invocation with a private worker directory | [docs/DELIVERY_EXECUTOR.md](docs/DELIVERY_EXECUTOR.md#guided-supervised-mission) |
 | Gates are `POLICY_ONLY` | [docs/DELIVERY_EXECUTOR.md](docs/DELIVERY_EXECUTOR.md#limits) |

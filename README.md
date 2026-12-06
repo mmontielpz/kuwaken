@@ -20,7 +20,7 @@
 
 AI coding agents can drift out of scope, silently edit tests or governance files, or claim completion without verifiable evidence.
 
-KUWAKEN keeps your own agent CLI and adds the missing engineering control around it. You agree the scope and checks before any edit (Gate 1). After the work, an offline verifier compares Git state, protected paths and evidence digests against that agreement. A human accepts one exact candidate SHA (Gate 2). It is a Python standard-library CLI plus an Agent Skill: no service, no database, no model API calls.
+KUWAKEN keeps your own agent CLI and adds the missing engineering control around it. You agree the scope and checks before any edit (Gate 1). After the work, an offline verifier compares Git state, protected paths and evidence digests against that agreement. A human accepts one exact candidate SHA (Gate 2). It is a Python standard-library CLI plus an Agent Skill: no service, no database, and no direct model API calls (guided missions launch your own native Codex or Copilot CLI).
 
 ## Quick Start
 
@@ -46,10 +46,13 @@ From inside the Git repository you want to work on, install the offline Skill an
 ```bash
 kuwaken init
 kuwaken baseline --repo /path/to/repo --out /safe/place/baseline.json
-# your native agent edits within the agreed scope, and you run the agreed checks
+# agree the scope and checks (Gate 1), let your native agent edit within that scope, and run the agreed checks
 kuwaken result-template --repo /path/to/repo --out /safe/place/result.json --baseline-record /safe/place/baseline.json
+# complete result.json: task id, allowed paths, each check you ran with its exit code and evidence file, claimed status
 kuwaken verify --repo /path/to/repo --result /safe/place/result.json --baseline-record /safe/place/baseline.json --format summary
 ```
+
+`result-template` writes a fail-closed starting point (placeholder task id and paths, no checks, status `BLOCKED`). Until you complete it, `verify` correctly refuses it. The fields are defined in the [result contract](RESULT_CONTRACT.md); the first-five-minutes example below ships completed result files.
 
 | Verdict | Exit | Meaning |
 |---|---|---|
@@ -110,7 +113,7 @@ Failure reasons (3):
 [exit 2]
 ```
 
-Captured 2026-12-06 on Linux `x86_64`, Python 3.14.10, Git 2.56.1, in a clean environment, from the installation path above. The wheel was built from commit `7ab79169ac7ce7bc804b67da0e7c38e0b0d0e8ce` (sha256 `27c657017870de2fe39c37539280fc85fc70ecbc8cc0259a977e701f157f93e6`). Setup commands are omitted, `[…]` marks trimmed output, and the temporary directory is shown as `$TMP`. The example's `verify` commands add `--format summary`; everything else is as written in the example. Run it yourself to reproduce it.
+Captured 2026-12-06 on Linux `x86_64`, Python 3.14.10, Git 2.56.1, in a clean environment, from the installation path above. The wheel was built from commit `7ab79169ac7ce7bc804b67da0e7c38e0b0d0e8ce` (sha256 `27c657017870de2fe39c37539280fc85fc70ecbc8cc0259a977e701f157f93e6`). Setup commands (including the two that copy the baseline SHA into the example's result files) are omitted, `[…]` marks trimmed output, and the temporary directory is shown as `$TMP`. The example's `verify` commands add `--format summary`; everything else is as written in the example. Two builds on the same toolchain produced the same wheel digest. Run the example yourself to reproduce it.
 
 ## How KUWAKEN works
 
@@ -138,11 +141,11 @@ flowchart LR
 
 Linux `x86_64` only; macOS and Windows are not tested. A minimum live qualification (ST-03, 2026-12-02, on an earlier baseline) observed the manual path (baseline, native agent edit, verify) with four native CLIs on a shared fixture: Claude Code `2.1.333`, Codex `0.172.0`, Antigravity `1.5.22` and GitHub Copilot CLI `1.0.117`. An independent human clean-room run (`e0ef88c1`) is recorded for Claude Code. These are scoped records, not a support guarantee for the current commit.
 
-The [qualification matrix](QUALIFICATION_MATRIX.md) is canonical. It carries the open holds, including pending candidate-specific multi-provider qualification, a blocked historical upgrade and rollback lifecycle, and unverified isolation. Do not rely on a provider combination it does not list.
+The [qualification matrix](QUALIFICATION_MATRIX.md) is canonical and carries the open holds. Three matter most today: GitHub Copilot CLI is `PENDING_M05`, the historical ST-03 upgrade and rollback wheel lifecycle is `BLOCKED`, and independent isolation is `NOT VERIFIED`. A matrix row records an observation, not a promise of support; do not rely on a combination it does not list.
 
 ## What KUWAKEN is not
 
-- Not a coding agent or an orchestrator. It works around your native agent CLI and calls no model API itself.
+- Not a coding agent or an orchestrator. It works around your native agent CLI and makes no direct model API calls.
 - Not a sandbox. Verification detects violations after execution; preventing them is the native provider's job. [SECURITY.md](SECURITY.md).
 - Not a test runner or a production certification. Human Gate 2 review stays required.
 
