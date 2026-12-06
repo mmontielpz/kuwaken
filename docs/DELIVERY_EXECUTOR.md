@@ -477,6 +477,76 @@ usually still holds the branch: it must leave that branch before a later `resume
 can retire it. Deletion is a non-force push guarded by the expected tip; the local
 branch is never deleted. A retained branch leaves the closure complete.
 
+### Shared closure guarantees and their limits
+
+These apply to native and imported closure. They assume cooperating KUWAKEN
+processes, a private mission directory that is not moved, and storage that honours
+file and directory `fsync`. Do not run delivery, correction or reconciliation in a
+mission directory while its acceptance is being captured. Both gates stay
+`POLICY_ONLY`.
+
+**Expiry.** Ready, merge and branch deletion are launched only if the acceptance
+has not expired when the adapter is about to create that process, after the
+journal's `begin` entry and all local preparation; reaching the expiry time is
+expired. Otherwise nothing is launched and the result is `GRANT_EXPIRED` (a kept
+branch reports `RETAINED:GRANT_EXPIRED`). A `begin` already written stays, and the
+step is never attempted later. This does not cover scheduling and process creation
+after the check, network work done by `gh` or Git, or when the hosted service
+applies the request: an effect can occur after expiry. The check uses the local
+clock. Merge is conditioned on the head, deletion on the old tip, ready on
+neither; none binds base, checks, holds or expiry at the host.
+
+**Hosted facts.** The accepted base, merge containment, and the mission branch's
+presence, tip and containment for retirement are read from the named repository's
+API (`git/matching-refs`). A branch is present when exactly that name is listed,
+absent only when a successful unpaginated listing does not hold it, and otherwise
+unknown (`REMOTE_REF_UNKNOWN`), which authorizes and certifies nothing. Where Git
+transport is also read and disagrees, closure refuses (`REMOTE_REF_DISAGREEMENT`).
+Containment uses the API alone. Each fact holds when read: it can change before a
+command or before the host acts, and the API itself may lag. A post-merge mismatch
+withholds the receipt but does not undo a merge. A valid acceptance can therefore
+wait or stop while the host cannot be read.
+
+**Acceptance publication.** Capture and closure admission share a lock on the
+mission directory (`ACCEPTANCE_LOCKED`). The journal and then `acceptance.json`
+are each staged, synced and renamed into place; the record is published last.
+Before closure uses a pair, including one written by an older version, it syncs
+both files, the directory and the parents that may hold names this user created,
+or refuses with `ACCEPTANCE_DURABILITY_UNKNOWN`.
+
+| Found after an interruption | Behaviour |
+|---|---|
+| staging files only | removed by the next capture |
+| archived journal only | kept; capture again |
+| journal without record, nothing attempted | next capture archives it under a new name and asks again |
+| journal without record, torn, empty, invalid or with attempts | refused and left unchanged; manual handling |
+| matching record and journal | synced, then used by `mission resume` |
+| record without its journal, mismatched or partial | refused and left unchanged; manual handling |
+
+**Journal.** After a failed append or sync nothing more is written to that
+journal in the same run, including diagnostic entries. A recorded attempt is not
+repeated while the journal is retained: an observed effect advances the step, an
+unobserved one stops as `CLOSURE_OUTCOME_UNRESOLVED`. The hash chain detects
+altered, reordered, interior-deleted and incomplete entries. It does **not**
+detect that whole trailing entries are missing, or a coherently rewritten file. If
+they are lost, an effect that is not visible (still in flight, hidden or later
+reversed) could be attempted again, subject to every current guard.
+
+**Damaged or suspect journal.** `JOURNAL_TORN_TAIL`, `JOURNAL_INVALID` and
+`JOURNAL_CHAIN_BROKEN` dispatch nothing. KUWAKEN does not repair the file. Apply
+the same steps when loss is suspected although the file still loads:
+
+1. Stop; run no accept, resume, ready, merge or delete against this mission.
+2. Copy the whole mission directory to a private location and record digests. Do
+   not edit, truncate, rename or delete the originals.
+3. Reconcile read-only: pull request state and head, merge commit with parents and
+   tree, base tip and containment, mission branch, and the checks on candidate and
+   merge. Surviving entries do not show what took effect.
+4. Record those observations with source and time beside the copies. Do not write a
+   receipt by hand.
+5. Any further mutation needs the owner's new, explicit authorization against the
+   reconciled state.
+
 ### Limits
 
 Both gates are `POLICY_ONLY`. A process running as the same user can forge either

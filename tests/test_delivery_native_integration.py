@@ -613,7 +613,7 @@ class HostedDouble(native.NativeRemote):
             return b''
         raise AssertionError(args)
 
-    def _guarded_push(self, destination, ref, sha, expected):
+    def _guarded_push(self, destination, ref, sha, expected, permit=None):
         assert self.remote_head == expected
         self.mutations.append('push')
         self.remote_head = sha
@@ -907,6 +907,47 @@ class NativeCLITests(unittest.TestCase):
             code, result, _ = self.cli(approvals='YES\n' * 4)
         self.assertEqual((code, result['reasons']), (2, ['NATIVE_CONFIGURED_HOOK']))
         self.assertEqual(self.host.mutations, [])
+
+    def listing(self, status=b'200 OK', rows=(), headers=b'', body=None, code=0):
+        """Run the real hosted branch read against one scripted `gh api -i` answer."""
+        with patch('ai_sdlc.delivery_native.shutil.which', side_effect=['/bin/git', '/bin/gh']):
+            remote = native.NativeRemote(self.repo, self.request, self.private)
+        data = (b'HTTP/2.0 ' + status + b'\nContent-Type: application/json\r\n' + headers + b'\r\n'
+                + (json.dumps(list(rows)).encode() if body is None else body))
+        with patch.object(native.subprocess, 'run',
+                          return_value=subprocess.CompletedProcess([], code, data, b'')) as launched:
+            result = remote.hosted_ref('refs/heads/feature/test')
+        self.assertEqual(launched.call_args[0][0],
+                         ['/bin/gh', 'api', '-i', 'repos/o/r/git/matching-refs/heads/feature/test'])
+        return result
+
+    def test_hosted_branch_reads_distinguish_present_absent_and_unknown(self):
+        def row(ref, sha='a' * 40, kind='commit'):
+            return {'ref': ref, 'object': {'type': kind, 'sha': sha}}
+
+        exact, other = row('refs/heads/feature/test'), row('refs/heads/feature/test-2', 'b' * 40)
+        self.assertEqual(self.listing(rows=[other, exact]), 'a' * 40)  # PRESENT: the exact name only
+        self.assertIsNone(self.listing(rows=[]))  # ABSENT: a successful, complete listing without it
+        self.assertIsNone(self.listing(rows=[other]))
+        paged = b'Link: <https://api.github.com/x?page=2>; rel="next"\r\n'
+        unknown = dict(
+            failed=dict(code=1), unauthorized=dict(status=b'401 Unauthorized', code=1),
+            missing=dict(status=b'404 Not Found', code=1), conflict=dict(status=b'409 Conflict'),
+            partial_content=dict(status=b'206 Partial Content'), paged=dict(headers=paged),
+            paged_with_match=dict(rows=[other], headers=paged), no_headers=dict(status=b'', body=b''),
+            not_json=dict(body=b'<html>'), not_a_list=dict(body=b'{"ref":"refs/heads/feature/test"}'),
+            not_a_row=dict(rows=['x']), foreign_ref=dict(rows=[row('refs/heads/other')]),
+            duplicate=dict(rows=[exact, exact]), tag=dict(rows=[row('refs/heads/feature/test', kind='tag')]),
+            bad_sha=dict(rows=[row('refs/heads/feature/test', 'xyz')]),
+            no_object=dict(rows=[{'ref': 'refs/heads/feature/test'}]))
+        for name, answer in unknown.items():
+            with self.subTest(name=name), self.assertRaisesRegex(d.Rejected, '^REMOTE_REF_UNKNOWN$'):
+                self.listing(**answer)
+        with patch.object(native.subprocess, 'run', side_effect=subprocess.TimeoutExpired('gh', 60)), \
+                patch('ai_sdlc.delivery_native.shutil.which', side_effect=['/bin/git', '/bin/gh']):
+            remote = native.NativeRemote(self.repo, self.request, self.private)
+            with self.assertRaisesRegex(d.Rejected, '^REMOTE_REF_UNKNOWN$'):
+                remote.hosted_ref('refs/heads/feature/test')
 
     def test_push_guard_against_real_receive_pack_and_cleanup(self):
         bare = Path(self.tmp.name) / 'bare.git'

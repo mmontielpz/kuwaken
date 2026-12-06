@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from urllib.parse import quote
 
 from . import delivery as d
 from .delivery_executor import Executor
@@ -114,10 +115,13 @@ class NativeRemote:
         self.env.update(LC_ALL='C', GH_HOST='github.com', GH_PROMPT_DISABLED='1',
                         GH_NO_UPDATE_NOTIFIER='1', GH_NO_EXTENSION_UPDATE_NOTIFIER='1')
 
-    def run(self, tool, args, *, env=None, ok=(0,), input_data=None):
+    def run(self, tool, args, *, env=None, ok=(0,), input_data=None, permit=None):
+        argv, env = [tool, *args], self.env if env is None else env
+        input_data = input_data if input_data is not None else b''
+        if permit is not None:
+            permit()  # the caller's authority, asked last: raising here means no process is created
         try:
-            result = subprocess.run([tool, *args], cwd=self.repo, env=self.env if env is None else env,
-                                    input=input_data if input_data is not None else b'', capture_output=True,
+            result = subprocess.run(argv, cwd=self.repo, env=env, input=input_data, capture_output=True,
                                     timeout=60, check=False)
         except (OSError, subprocess.SubprocessError):
             raise d.Rejected('NATIVE_COMMAND_OUTCOME_UNKNOWN') from None
@@ -125,7 +129,7 @@ class NativeRemote:
         d.require(result.returncode in ok, 'NATIVE_COMMAND_FAILED')
         return result
 
-    def git_transport(self, *args, hooks=None, guard=None):
+    def git_transport(self, *args, hooks=None, guard=None, permit=None):
         env = dict(self.env, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
                    GIT_TERMINAL_PROMPT='0', GIT_NO_REPLACE_OBJECTS='1')
         argv = ['--no-optional-locks', '-c', 'http.followRedirects=false', '-c', 'credential.helper=',
@@ -134,7 +138,7 @@ class NativeRemote:
         if hooks is not None:
             argv.extend(['-c', 'core.hooksPath=' + str(hooks)])
             env.update(guard)
-        return self.run(self.git, [*argv, *args], env=env).stdout
+        return self.run(self.git, [*argv, *args], env=env, permit=permit).stdout
 
     def gh_json(self, *args):
         data = self.run(self.gh, args).stdout
@@ -171,6 +175,41 @@ class NativeRemote:
         d.require(len(fields) == 1 and sep and observed == ref and d.oid(oid), 'REMOTE_REF_AMBIGUOUS')
         return oid
 
+    def hosted_ref(self, ref):
+        """A branch tip according to the named repository's API, which local Git configuration cannot redirect.
+
+        The tip when exactly that branch is listed; None when a successful, unpaginated listing does not hold
+        it. Anything else is REMOTE_REF_UNKNOWN and never means absent. True only at the time of the read."""
+        d.require(d.ref(ref) and ref.startswith('refs/heads/'), 'REMOTE_REF_MISMATCH')
+        path = 'repos/%s/git/matching-refs/%s' % (self.name, quote(ref[len('refs/'):], safe='/'))
+        try:
+            data = self.run(self.gh, ['api', '-i', path]).stdout
+        except d.Rejected:
+            raise d.Rejected('REMOTE_REF_UNKNOWN') from None
+        head, separator, body = data.partition(b'\r\n\r\n')
+        lines = [line.strip() for line in head.split(b'\n')]
+        d.require(separator and re.fullmatch(rb'HTTP/[0-9.]+ 200( .*)?', lines[0])
+                  and not any(line.lower().startswith(b'link:') for line in lines), 'REMOTE_REF_UNKNOWN')
+        try:
+            rows = json.loads(body, object_pairs_hook=d.object_pairs)
+        except (ValueError, UnicodeError, RecursionError, d.Rejected):
+            raise d.Rejected('REMOTE_REF_UNKNOWN') from None
+        d.require(isinstance(rows, list) and all(
+            isinstance(row, dict) and isinstance(row.get('ref'), str) and row['ref'].startswith(ref)
+            and isinstance(row.get('object'), dict) for row in rows), 'REMOTE_REF_UNKNOWN')
+        found = [row['object'] for row in rows if row['ref'] == ref]
+        if not found:
+            return None
+        d.require(len(found) == 1 and found[0].get('type') == 'commit' and d.oid(found[0].get('sha')),
+                  'REMOTE_REF_UNKNOWN')
+        return found[0]['sha']
+
+    def confirmed_ref(self, ref):
+        """The hosted answer, refused when Git transport to the destination says otherwise."""
+        value = self.hosted_ref(ref)
+        d.require(self.ref(self.destination, ref) == value, 'REMOTE_REF_DISAGREEMENT')
+        return value
+
     def check_base(self, sha):
         target = 'refs/heads/' + self.request['pull_request']['base']
         tip = self.ref(self.destination, target)
@@ -180,7 +219,7 @@ class NativeRemote:
         except d.Rejected:
             raise d.Rejected('REMOTE_BASE_NOT_PROVEN') from None
 
-    def _guarded_push(self, destination, ref, sha, expected):
+    def _guarded_push(self, destination, ref, sha, expected, permit=None):
         guard = dict(KUWAKEN_REMOTE=destination, KUWAKEN_REF=ref, KUWAKEN_CANDIDATE=sha,
                      KUWAKEN_OLD=expected or '0' * len(sha))
         with tempfile.TemporaryDirectory(prefix='kuwaken-push-', dir=self.scratch_dir) as folder:
@@ -192,7 +231,7 @@ class NativeRemote:
             self.run(str(hook), [destination, destination], env=dict(self.env, **guard), input_data=line)
             source = '' if set(sha) == {'0'} else sha  # an all-zero object is a deletion
             self.git_transport('push', '--porcelain', '--', destination, source + ':' + ref,
-                               hooks=folder, guard=guard)
+                               hooks=folder, guard=guard, permit=permit)
 
     def push(self, destination, ref, sha, expected):
         d.require(destination == self.destination and ref == self.ref_name and d.oid(sha)
@@ -227,13 +266,13 @@ class NativeRemote:
         return {'state': row['state'], 'draft': row['isDraft'], 'head': row.get('headRefOid'),
                 'merge_sha': merged.get('oid') if isinstance(merged, dict) else None}
 
-    def mark_ready(self, number):
-        self.run(self.gh, ['pr', 'ready', str(number), '-R', 'github.com/' + self.name])
+    def mark_ready(self, number, permit=None):
+        self.run(self.gh, ['pr', 'ready', str(number), '-R', 'github.com/' + self.name], permit=permit)
 
-    def merge(self, number, sha):
+    def merge(self, number, sha, permit=None):
         d.require(d.oid(sha), 'INVALID_SHA')
         self.run(self.gh, ['pr', 'merge', str(number), '-R', 'github.com/' + self.name, '--merge',
-                           '--match-head-commit', sha])
+                           '--match-head-commit', sha], permit=permit)
 
     def commit_object(self, sha):
         d.require(d.oid(sha), 'INVALID_SHA')
@@ -246,8 +285,8 @@ class NativeRemote:
         return result
 
     def contains(self, sha, base):
-        """True only when the base branch is observed to contain the commit."""
-        tip = self.ref(self.destination, 'refs/heads/' + base)
+        """True only when the base branch is observed to contain the commit, judged by the hosted API alone."""
+        tip = self.hosted_ref('refs/heads/' + base)
         d.require(tip is not None and d.oid(sha), 'REMOTE_BASE_UNKNOWN')
         value = self.api('compare/' + sha + '...' + tip)
         d.require(isinstance(value, dict) and d.text(value.get('status')), 'GH_RESPONSE_INVALID')
@@ -282,11 +321,11 @@ class NativeRemote:
             numbers.extend(rows)
         return numbers
 
-    def delete_ref(self, expected):
+    def delete_ref(self, expected, permit=None):
         """A non-force deletion of the mission branch that the server rejects if the tip moved."""
         d.require(d.oid(expected) and self.head != self.request['pull_request']['base'], 'REMOTE_REF_MISMATCH')
         self.check_hooks()
-        self._guarded_push(self.destination, self.ref_name, '0' * len(expected), expected)
+        self._guarded_push(self.destination, self.ref_name, '0' * len(expected), expected, permit)
 
     def identity(self, sha):
         return dict(self.request['pull_request'], repository=self.request['repository'],

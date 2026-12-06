@@ -3,12 +3,14 @@
 Each invocation observes, advances to the next gate, pending check or stop, and exits. Delivery reuses the
 native executor under the Gate 1 grant. Terminal capture is POLICY_ONLY for both gates."""
 import contextlib
+import fcntl
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import select
 import shlex
 import shutil
@@ -78,11 +80,19 @@ class ClosureJournal(Journal):
         'stop': 'grant_sha256 reason',
     }
     STEPS = ('ready', 'merge', 'trunk_verify', 'receipt', 'retire')
+    failed = False
 
     def append(self, event, **fields):
+        d.require(not self.failed, 'JOURNAL_APPEND_FAILED')
         if event == 'header':
             fields['contract'] = CLOSURE_JOURNAL_CONTRACT
-        return super().append(event, **fields)
+        try:
+            return super().append(event, **fields)
+        except d.Rejected:
+            raise  # refused before anything was written
+        except BaseException:
+            self.failed = True  # the file may hold part of an entry, or an unsynced one: never write after it
+            raise
 
     def _check(self, entry, status):
         event = entry['event']
@@ -193,6 +203,74 @@ def _write(path, data):
         os.replace(name, str(path))
     finally:
         Path(name).unlink(missing_ok=True)
+
+
+def _sync(path):
+    """Make one file, or the entries of one directory, durable."""
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _sync_names(directory):
+    """Sync every parent that may hold a name this user created, up to the first directory it does not own."""
+    current = directory
+    while current != current.parent and current.lstat().st_uid == os.geteuid():
+        try:
+            _sync(current.parent)
+        except PermissionError:
+            if os.access(str(current.parent), os.W_OK):
+                raise  # unreadable, yet a name could have been created there
+        current = current.parent
+
+
+@contextlib.contextmanager
+def _mission_lock(directory):
+    """One publisher or closure admission at a time for a mission directory. No file is added."""
+    fd = os.open(str(directory), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise d.Rejected('ACCEPTANCE_LOCKED') from None
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _publish_acceptance(repo, directory, value, now, recheck):
+    """Journal first, record last, each whole and made durable. The record alone makes an acceptance usable."""
+    journal, record = directory / 'closure.jsonl', directory / 'acceptance.json'
+    started, pending = directory / '.pending-closure.jsonl', directory / '.pending-acceptance.json'
+    with _mission_lock(directory) as folder:
+        # A record that appeared while the question was open owns the journal; closure may already be using it.
+        d.require(not d.present(record), 'GRANT_EXISTS')
+        recheck()
+        for leftover in (started, pending):  # never published, so never authority
+            leftover.unlink(missing_ok=True)
+        interrupted = d.present(journal)
+        if interrupted:  # an earlier capture stopped before its record; only an unattempted journal may move
+            with ClosureJournal(journal, value['repository'], repo, create=False) as stale:
+                d.require(all(e['event'] == 'accept' for e in stale.entries[1:]), 'GRANT_EXISTS')
+        with ClosureJournal(started, value['repository'], repo) as local:
+            local.append('accept', grant_sha256=value['digest'], candidate=value['candidate_sha'])
+        fd = os.open(str(pending), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(d.canonical(value) + b'\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        if interrupted:
+            kept = directory / ('closure.interrupted-%d-%s.jsonl' % (now, secrets.token_hex(8)))
+            d.require(not d.present(kept), 'GRANT_EXISTS')
+            os.replace(str(journal), str(kept))
+            os.fsync(folder)
+        _sync_names(directory)
+        os.replace(str(started), str(journal))
+        os.fsync(folder)
+        os.replace(str(pending), str(record))
+        os.fsync(folder)
 
 
 def _private(path, code):
@@ -660,7 +738,8 @@ def _acceptable(remote, request, accepted, draft, security=()):
     d.require(state['head'] == candidate and remote.ref(remote.destination, remote.ref_name) == candidate,
               'REMOTE_HEAD_CHANGED')
     d.require(state['draft'] is draft, 'PR_DRAFT_STATE_UNEXPECTED')
-    d.require(_base_tip(remote, request) == accepted['base_sha'], 'REMOTE_BASE_MOVED')
+    d.require(remote.confirmed_ref('refs/heads/' + request['pull_request']['base']) == accepted['base_sha'],
+              'REMOTE_BASE_MOVED')
     ci = remote.ci(accepted['pr_number'])
     d.require(ci == 'CI_PASS', {'CI_PENDING': 'REQUIRED_CHECKS_PENDING',
                                 'CI_FAILED': 'REQUIRED_CHECKS_FAILED'}.get(ci, 'REQUIRED_CHECKS_UNKNOWN'))
@@ -730,23 +809,14 @@ def accept(repo, directory, retire=False, approver=None, hours=24, clock=time.ti
               % gate1['branch'], file=sys.stderr)
     print('Type YES to accept: ', end='', flush=True, file=sys.stderr)
     d.require(sys.stdin.readline().rstrip('\r\n') == 'YES', 'APPROVAL_REQUIRED')
-    # A correction started while the question was open makes what was shown stale.
-    d.require(_plan(directory, gate1['digest'], repo)[1]['digest'] == plan['digest'], 'ACCEPTANCE_STALE')
-    if imported:
-        d.require(d.digest(_validate_imported_reconciliation(directory)) == value['reconciliation_digest'],
-                  'ACCEPTANCE_STALE')
-    if d.present(journal):
-        # An earlier capture was interrupted before its record existed. Keep it, only if nothing was attempted.
-        with ClosureJournal(journal, gate1['repository'], repo, create=False) as stale:
-            d.require(all(e['event'] == 'accept' for e in stale.entries[1:]), 'GRANT_EXISTS')
-        os.replace(str(journal), str(directory / ('closure.interrupted-%d.jsonl' % now)))
-    with ClosureJournal(journal, gate1['repository'], repo) as local:
-        local.append('accept', grant_sha256=value['digest'], candidate=candidate)
-        fd = os.open(str(acceptance), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(d.canonical(value) + b'\n')
-            stream.flush()
-            os.fsync(stream.fileno())
+
+    def recheck():  # a correction started while the question was open makes what was shown stale
+        d.require(_plan(directory, gate1['digest'], repo)[1]['digest'] == plan['digest'], 'ACCEPTANCE_STALE')
+        if imported:
+            d.require(d.digest(_validate_imported_reconciliation(directory)) == value['reconciliation_digest'],
+                      'ACCEPTANCE_STALE')
+
+    _publish_acceptance(repo, directory, value, now, recheck)
     return value
 
 
@@ -787,23 +857,40 @@ def _retirable(repo, directory, remote, accepted):
               and target['no_incident_or_hold_declared'] is True and 'retire' in accepted['operations'],
               'RETIRE_NOT_GRANTED')
     d.require(branch != accepted['pr_base'], 'RETIRE_PROTECTED_BRANCH')
-    d.require(remote.ref(remote.destination, remote.ref_name) == candidate, 'RETIRE_TIP_MOVED')
     local = _line(repo, 'rev-parse', '--verify', '--quiet', 'refs/heads/' + branch, ok=(0, 1))
     d.require(local in ('', candidate), 'RETIRE_LOCAL_COMMITS')
-    d.require(remote.contains(candidate, accepted['pr_base']), 'RETIRE_UNMERGED_COMMITS')
     for block in _git(repo, 'worktree', 'list', '--porcelain').split('\n\n'):
         fields = dict(line.partition(' ')[::2] for line in block.splitlines())
         if fields:
             d.require('prunable' not in fields and os.path.isdir(fields.get('worktree', '')), 'RETIRE_WORKTREE_UNKNOWN')
             d.require(fields.get('branch') != 'refs/heads/' + branch, 'RETIRE_BRANCH_CHECKED_OUT')
-    d.require(not remote.open_pull_requests(), 'RETIRE_OPEN_PULL_REQUEST')
     d.require(_durable(directory), 'RETIRE_EVIDENCE_NOT_DURABLE')
+    # Local facts above; the hosted ones last, each true only when read.
+    d.require(remote.contains(candidate, accepted['pr_base']), 'RETIRE_UNMERGED_COMMITS')
+    d.require(not remote.open_pull_requests(), 'RETIRE_OPEN_PULL_REQUEST')
+    d.require(remote.confirmed_ref(remote.ref_name) == candidate, 'RETIRE_TIP_MOVED')
     d.require(not d.present(directory / 'hold'), 'RETIRE_HOLD')
 
 
 class Closure:
     def __init__(self, repo, directory, clock=time.time):
         self.repo, self.directory, self.clock = repo, directory, clock
+        with _mission_lock(directory):
+            self._admit()
+            try:  # also for records this process did not write: nothing is dispatched from names that can vanish
+                for path in (directory / 'acceptance.json', directory / 'closure.jsonl', directory):
+                    _sync(path)
+                _sync_names(directory)
+            except OSError:
+                self.journal.close()
+                raise d.Rejected('ACCEPTANCE_DURABILITY_UNKNOWN') from None
+            except BaseException:
+                self.journal.close()
+                raise
+
+    def _admit(self):
+        """Load and bind one acceptance and its journal, holding the journal's lock on success."""
+        repo, directory = self.repo, self.directory
         self.accepted = _acceptance(directory)
         gate1, plan = _plan(directory, self.accepted['gate1_sha256'], repo)
         self.request = plan['request']
@@ -847,6 +934,14 @@ class Closure:
         if not self._events('done', step):
             self._append('done', step=step, value=value)
 
+    def _note(self, reason):
+        """A diagnostic entry, never written after a failed append."""
+        if not self.journal.failed:
+            self._append('stop', reason=reason)
+
+    def _live(self):
+        d.require(self.clock() < self.accepted['expires_at'], 'GRANT_EXPIRED')
+
     def step(self, name, observe, guard, mutate):
         """Observe, and mutate once only when no attempt was ever recorded. Nothing is replayed."""
         value = observe()
@@ -855,13 +950,25 @@ class Closure:
             return value
         d.require(not self._events('done', name), 'CLOSURE_STATE_REGRESSED')
         d.require(not self._events('begin', name), 'CLOSURE_OUTCOME_UNRESOLVED')
-        d.require(self.clock() < self.accepted['expires_at'], 'GRANT_EXPIRED')
+        self._live()
         guard()
+        self._live()  # the guard takes time; do not record an attempt that can no longer be made
         self._append('begin', step=name)
+        refused = []
+
+        def permit():  # asked by the adapter directly before it creates the mutating process
+            try:
+                self._live()
+            except d.Rejected:
+                refused.append(True)
+                raise
+
         cause = None
         try:
-            mutate()
+            mutate(permit)
         except d.Rejected as error:
+            if refused:
+                raise  # nothing was launched; the recorded attempt stays and is never made later
             cause = str(error)  # the command may still have applied; observation decides
         value = observe()
         if value is None:
@@ -896,9 +1003,9 @@ class Closure:
 
         try:
             self.step('ready', readied, lambda: _acceptable(remote, request, accepted, True, self.security),
-                      lambda: remote.mark_ready(number))
+                      lambda permit: remote.mark_ready(number, permit))
             merge = self.step('merge', merged, lambda: _acceptable(remote, request, accepted, False, self.security),
-                              lambda: remote.merge(number, candidate))
+                              lambda permit: remote.merge(number, candidate, permit))
             commit = remote.commit_object(merge)
             d.require(commit['parents'] == [accepted['base_sha'], candidate], 'TRUNK_PARENTS_MISMATCH')
             d.require(commit['tree'] == accepted['tree'], 'TRUNK_TREE_MISMATCH')
@@ -925,6 +1032,8 @@ class Closure:
                 d.require(d.read(path) == data, 'RECEIPT_CONFLICT')
             else:
                 _write(path, data)
+            _sync(path)
+            _sync(self.directory)  # durable before anything, retirement included, relies on it
             self._done('receipt', hashlib.sha256(data).hexdigest())
             retirement = self.retire(remote) if accepted['retire'] else 'NOT_GRANTED'
             _evidence(self.directory, 'closure', dict(receipt=receipt, retirement=retirement))
@@ -932,26 +1041,26 @@ class Closure:
                         retirement=retirement, reasons=[])
         except d.Rejected as error:
             if REASON.fullmatch(str(error)):
-                self._append('stop', reason=str(error))
+                self._note(str(error))
             raise
         except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError, KeyboardInterrupt):
             with contextlib.suppress(Exception):  # a note for diagnosis; the original failure still surfaces
-                self._append('stop', reason='CLOSURE_INTERRUPTED')
+                self._note('CLOSURE_INTERRUPTED')
             raise
 
     def retire(self, remote):
         """Closure stands whatever happens here; a failed prerequisite keeps the branch and says why."""
         def gone():
-            return 'absent' if remote.ref(remote.destination, remote.ref_name) is None else None
+            return 'absent' if remote.confirmed_ref(remote.ref_name) is None else None
 
         try:
             self.step('retire', gone,
                       lambda: _retirable(self.repo, self.directory, remote, self.accepted),
-                      lambda: remote.delete_ref(self.accepted['candidate_sha']))
+                      lambda permit: remote.delete_ref(self.accepted['candidate_sha'], permit))
         except d.Rejected as error:
             reason = str(error)
             if REASON.fullmatch(reason):
-                self._append('stop', reason=reason)
+                self._note(reason)
             return 'RETAINED:' + reason
         return 'RETIRED'
 
