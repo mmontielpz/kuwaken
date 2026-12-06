@@ -295,8 +295,9 @@ class NativeRemote:
             return True
         return False
 
-    def commit_checks(self, sha, required):
-        """Each required check on one commit as pass, fail or pending. A skipped required check fails."""
+    def commit_checks(self, sha, required, ambiguous='CHECK_AMBIGUOUS'):
+        """Each required check on one commit as pass, fail or pending, decided from one response. A skipped required
+        check fails and a required name with more than one run is ambiguous."""
         value = self.api('commits/' + sha + '/check-runs?per_page=100')
         try:
             rows = value['check_runs']
@@ -306,6 +307,7 @@ class NativeRemote:
             result = {}
             for name in required:
                 found = [r for r in rows if r['name'] == name]
+                d.require(len(found) <= 1, ambiguous)
                 if any(r['status'] == 'completed' and r['conclusion'] != 'success' for r in found):
                     result[name] = 'fail'
                 else:
@@ -368,34 +370,19 @@ class NativeRemote:
                                '--head=' + self.head, '--base=' + identity['base'],
                                '--title=' + identity['title'], '--body=' + identity['body']], mutates=True)
 
-    def ci(self, number):
-        needed = set(self.request['required_ci'])
+    def ci(self, sha):
+        """The required checks of this exact commit, from its own check runs; a summary of the pull request's current
+        head names no commit and is never used."""
+        needed = sorted(set(self.request['required_ci']))
         if not needed:
             return 'NOT_REQUESTED'
         try:
-            result = self.run(self.gh, ['pr', 'checks', str(number), '-R', 'github.com/' + self.name,
-                                       '--required', '--json', 'name,bucket'], ok=(0, 1, 8))
-            if result.returncode == 1 and not result.stdout:
-                missing = ("no checks reported on the '%s' branch" % self.head,
-                           "no required checks reported on the '%s' branch" % self.head)
-                return 'CI_PENDING' if d.decode_ref(result.stderr).strip() in missing else 'CI_UNKNOWN'
-            rows = json.loads(result.stdout, object_pairs_hook=d.object_pairs)
-            d.require(isinstance(rows, list), 'GH_RESPONSE_INVALID')
-            checks = {}
-            for row in rows:
-                name, bucket = row['name'], row['bucket']
-                d.require(d.text(name) and name not in checks and bucket in
-                          ('pass', 'fail', 'pending', 'skipping', 'cancel'), 'GH_RESPONSE_INVALID')
-                checks[name] = bucket
-            if {'fail', 'cancel'} & set(checks.values()):
-                return 'CI_FAILED'
-            if result.returncode == 8 or needed - checks.keys() or 'pending' in checks.values():
-                return 'CI_PENDING'
-            if result.returncode == 0 and all(bucket == 'pass' for bucket in checks.values()):
-                return 'CI_PASS'
-        except (d.Rejected, ValueError, TypeError, KeyError):
-            pass
-        return 'CI_UNKNOWN'
+            checks = self.commit_checks(sha, needed)
+        except d.Rejected:
+            return 'CI_UNKNOWN'
+        if 'fail' in checks.values():
+            return 'CI_FAILED'
+        return 'CI_PASS' if all(value == 'pass' for value in checks.values()) else 'CI_PENDING'
 
 
 def _private_journal(repo, raw):
@@ -567,7 +554,7 @@ def _deliver(repo, path, source, value, name, email, attempt, candidate, mission
             journal.reconcile('pull_request')
             if journal.state['pr_number'] is None:
                 journal.save(dict(journal.state, pr_number=number))
-            ci = remote.ci(number)
+            ci = remote.ci(sha)
             d.require(remote.lookup_pr(identity, (sha,)) == number, 'PR_IDENTITY_MISMATCH')
         d.require(remote.ref(remote.destination, remote.ref_name) == sha, 'REMOTE_HEAD_CHANGED')
         if mission is not None:

@@ -508,9 +508,10 @@ autonomous multi-mission operation. They were deferred, not weakened.
 - **Exact identity.** The head and base branch tips and the containment of the merge commit come from the GitHub API
   of the repository named in the grant (`git/ref/heads/<name>`, `compare`, pull request and commit objects), not
   from Git transport. The compare must start at the commit, name it as merge base, and report counts that agree with
-  its status (`identical` only for the same commit, `ahead` only for a strictly later tip). Check rows must name the
-  commit they are read for, and a required check with two runs on one commit is ambiguous, never a pass. The
-  accepted pull request head is observed before and after its checks are read. An unreadable, incomplete,
+  its status (`identical` only for the same commit, `ahead` only for a strictly later tip). Required checks, for the candidate
+  and for trunk alike, are the check runs of that exact commit, read in one response; each row must name the commit,
+  and a required check with two runs on one commit is ambiguous, never a pass. A pull request check summary names no
+  commit and is not used. The accepted pull request head is observed before and after the checks are read. An unreadable, incomplete,
   contradictory or differently named answer is a refusal, never an absent branch. Each observation is true
   only when read. There is no cross-check against transport and no transport isolation; that is accepted only under
   the `POLICY_ONLY` model below.

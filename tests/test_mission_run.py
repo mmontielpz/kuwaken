@@ -37,6 +37,19 @@ class LifecycleDouble(fx.HostedDouble):
         self.open_rows, self.fail, self.crash, self.deny = [], None, None, None
         self.ref_answer, self.no_ref_reads = None, False
         self.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
+        self.foreign, self.pr_checks_head = {}, None  # checks of any other commit; the head `gh pr checks` reports
+
+    def check_runs(self, sha):
+        """The check-run rows each commit would have, as the hosted API reports them."""
+        if sha == self.remote_head:
+            states = {r['name']: {'pass': ('completed', 'success'), 'fail': ('completed', 'failure')}.get(
+                r['bucket'], ('in_progress', None)) for r in self.ci_rows}
+            states.update(self.security or {})
+        elif sha == MERGE:
+            states = self.trunk
+        else:
+            states = self.foreign
+        return [{'name': n, 'status': s, 'conclusion': c, 'head_sha': sha} for n, (s, c) in states.items()]
 
     def _git_line(self, *args):
         return subprocess.check_output(['git', '-C', str(self.repo), *args]).decode().strip()
@@ -67,6 +80,11 @@ class LifecycleDouble(fx.HostedDouble):
                 self.merged, self.base_tip = MERGE, MERGE
                 self.tree = self.tree or self._git_line('rev-parse', sha + '^{tree}')
             self._effect('merge', apply)
+        elif tool == self.gh and args[:2] == ['pr', 'checks']:
+            # Reports whatever head the pull request has now and names no commit: nothing may rely on it
+            rows = [{'name': r['name'], 'bucket': {'success': 'pass', 'failure': 'fail'}.get(r['conclusion'], 'pending')}
+                    for r in self.check_runs(self.pr_checks_head or self.remote_head)]
+            return subprocess.CompletedProcess(args, 0, json.dumps(rows).encode(), b'')
         else:
             return super().run(tool, args, **kwargs)
         return subprocess.CompletedProcess(args, 0, b'', b'')
@@ -96,11 +114,13 @@ class LifecycleDouble(fx.HostedDouble):
                 counts = {'identical': (0, 0), 'ahead': (1, 0), 'diverged': (1, 1)}[status]
                 return {'status': status, 'merge_base_commit': {'sha': left}, 'base_commit': {'sha': left},
                         'ahead_by': counts[0], 'behind_by': counts[1]}
-            checks = self.trunk
-            if self.security is not None and path.startswith('commits/' + str(self.remote_head) + '/'):
-                checks = self.security
             head = path.split('/')[1]
-            rows = [{'name': n, 'status': s, 'conclusion': c, 'head_sha': head} for n, (s, c) in checks.items()]
+            if isinstance(self.ci_rows, bytes) and head == self.remote_head:
+                if not self.ci_rows.startswith(b'no '):
+                    raise native.d.Rejected('NATIVE_COMMAND_FAILED')
+                rows = []
+            else:
+                rows = self.check_runs(head)
             if path.startswith('commits/' + MERGE + '/'):
                 self.merge_reads += 1
                 rows += [{'name': n, 'status': s, 'conclusion': c, 'head_sha': head}

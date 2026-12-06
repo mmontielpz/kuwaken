@@ -594,8 +594,8 @@ class ExactIdentityTests(Lifecycle):
         before = list(self.host.mutations)
         real = self.host.ci
 
-        def moved(number):
-            value = real(number)
+        def moved(sha):
+            value = real(sha)
             self.host.pr['headRefOid'] = 'f' * 40  # the pull request head moves while its checks are read
             return value
 
@@ -731,7 +731,7 @@ class CheckRowIdentityTests(unittest.TestCase):
 
     def test_rows_for_another_commit_are_refused_by_both_readers(self):
         for reader in (lambda: self.remote.commit_checks(self.sha, ['ci-gate']),
-                       lambda: run._single_run_checks(self.remote, self.sha, ['ci-gate'])):
+                       lambda: self.remote.commit_checks(self.sha, ['ci-gate'], 'TRUNK_CHECK_AMBIGUOUS')):
             with patch.object(self.remote, 'api', lambda path: self.answer('b' * 40)):
                 with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):
                     reader()
@@ -741,6 +741,75 @@ class CheckRowIdentityTests(unittest.TestCase):
                     {'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success'}]}):
                 with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):
                     reader()
+
+
+class CandidateCheckEvidenceTests(Lifecycle):
+    """Required checks are evidence only when read for the exact candidate commit, once per required name."""
+
+    A, B = None, 'b' * 40
+
+    def reads(self):
+        paths = []
+        real = self.host.api
+
+        def spy(path):
+            paths.append(path)
+            return real(path)
+
+        patcher = patch.object(self.host, 'api', spy)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return paths
+
+    def test_a_pull_request_head_going_a_b_a_cannot_borrow_the_checks_of_b(self):
+        self.delivered()
+        a = self.host.remote_head
+        self.host.ci_rows = [{'name': 'ci-gate', 'bucket': 'pending'}]  # A is not finished
+        self.host.foreign = {'ci-gate': ('completed', 'success')}  # B passed
+        self.host.pr_checks_head = self.B  # what a `gh pr checks` summary would report while the head is at B
+        paths = self.reads()
+        self.blocked('REQUIRED_CHECKS_PENDING', 'accept')
+        runs = [p for p in paths if '/check-runs' in p or p.startswith('commits/')]
+        self.assertTrue(runs and all(('commits/' + a + '/') in p for p in runs), runs)
+
+    def test_valid_exact_candidate_evidence_is_accepted(self):
+        self.delivered()
+        self.host.foreign = {'ci-gate': ('completed', 'failure')}  # another commit failing changes nothing
+        self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
+
+    def test_missing_unfinished_unsuccessful_or_mismatched_evidence_is_never_a_pass(self):
+        self.delivered()
+        a = self.host.remote_head
+        cases = (('missing', b"no required checks reported on the 'feature/test' branch\n", 'REQUIRED_CHECKS_PENDING'),
+                 ('unfinished', [{'name': 'ci-gate', 'bucket': 'pending'}], 'REQUIRED_CHECKS_PENDING'),
+                 ('unsuccessful', [{'name': 'ci-gate', 'bucket': 'fail'}], 'REQUIRED_CHECKS_FAILED'),
+                 ('unreadable', b'authorization unavailable\n', 'REQUIRED_CHECKS_UNKNOWN'))
+        for name, rows, reason in cases:
+            with self.subTest(name):
+                self.host.ci_rows = rows
+                self.blocked(reason, 'accept')
+        self.host.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
+        real = self.host.check_runs
+        with patch.object(self.host, 'check_runs', lambda sha: [dict(r, head_sha=self.B) for r in real(sha)]):
+            self.blocked('REQUIRED_CHECKS_UNKNOWN', 'accept')  # rows that name another commit
+        self.assertEqual(self.host.remote_head, a)
+
+    def test_duplicate_successful_required_runs_are_ambiguous_for_the_candidate(self):
+        self.delivered()
+        real = self.host.check_runs
+        twin = lambda sha: real(sha) + [dict(real(sha)[0], id=2)]
+        with patch.object(self.host, 'check_runs', twin):
+            self.blocked('REQUIRED_CHECKS_UNKNOWN', 'accept')
+
+    def test_duplicate_successful_candidate_security_runs_are_ambiguous_too(self):
+        remote = native.NativeRemote.__new__(native.NativeRemote)
+        sha = 'a' * 40
+        rows = [{'name': 'CodeQL', 'status': 'completed', 'conclusion': 'success', 'head_sha': sha}] * 2
+        with patch.object(remote, 'api', lambda path: {'total_count': 2, 'check_runs': rows}):
+            with self.assertRaisesRegex(d.Rejected, '^CHECK_AMBIGUOUS$'):
+                remote.commit_checks(sha, ['CodeQL'])
+            with self.assertRaisesRegex(d.Rejected, '^TRUNK_CHECK_AMBIGUOUS$'):
+                remote.commit_checks(sha, ['CodeQL'], 'TRUNK_CHECK_AMBIGUOUS')
 
 
 class CheckBracketTests(unittest.TestCase):
@@ -760,7 +829,7 @@ class CheckBracketTests(unittest.TestCase):
             def api_ref(self, ref):
                 return candidate if ref == self.ref_name else base
 
-            def ci(self, number):
+            def ci(self, sha):
                 return 'CI_PASS'
 
         accepted = {'candidate_sha': candidate, 'pr_number': 7, 'base_sha': base}

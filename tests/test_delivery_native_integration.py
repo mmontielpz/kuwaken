@@ -575,6 +575,19 @@ class HostedDouble(native.NativeRemote):
                         isArchived=False, viewerPermission='WRITE')
         if args[:2] == ('pr', 'list'):
             return [copy.deepcopy(self.pr)] if self.pr is not None else []
+        if args[0] == 'api' and '/check-runs' in args[1]:
+            sha = args[1].split('/commits/')[1].split('/')[0]
+            if self.ref_drift:
+                self.remote_head = 'f' * 40
+            if isinstance(self.ci_rows, bytes):
+                if not self.ci_rows.startswith(b'no '):
+                    raise d.Rejected('NATIVE_COMMAND_FAILED')
+                rows = []
+            else:
+                rows = [{'name': r['name'], 'head_sha': sha, 'status': 'completed' if r['bucket'] in ('pass', 'fail')
+                         else 'in_progress', 'conclusion': {'pass': 'success', 'fail': 'failure'}.get(r['bucket'])}
+                        for r in self.ci_rows]
+            return {'total_count': len(rows), 'check_runs': rows}
         raise AssertionError(args)
 
     def run(self, tool, args, **kwargs):
@@ -582,12 +595,6 @@ class HostedDouble(native.NativeRemote):
             self._authorize()  # as the real adapter does, directly before it would create the process
         if tool == self.git and args[:2] == ['config', '--get']:
             return subprocess.CompletedProcess(args, 1, b'', b'')
-        if args[:2] == ['pr', 'checks']:
-            if self.ref_drift:
-                self.remote_head = 'f' * 40
-            if isinstance(self.ci_rows, bytes):
-                return subprocess.CompletedProcess(args, 1, b'', self.ci_rows)
-            return subprocess.CompletedProcess(args, 0, json.dumps(self.ci_rows).encode(), b'')
         if args[:2] == ['pr', 'create']:
             self.mutations.append('create')
             pr = self.request['pull_request']
