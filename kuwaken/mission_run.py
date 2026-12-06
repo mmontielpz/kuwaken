@@ -3,6 +3,7 @@
 Each invocation observes, advances to the next gate, pending check or stop, and exits. Delivery reuses the
 native executor under the Gate 1 grant. Terminal capture is POLICY_ONLY for both gates."""
 import contextlib
+import fcntl
 import hashlib
 import io
 import json
@@ -670,6 +671,23 @@ def _acceptable(remote, request, accepted, draft, security=()):
         d.require(all(checks.get(name) == 'pass' for name in security), 'SECURITY_CHECKS_PENDING')
 
 
+@contextlib.contextmanager
+def _mission_lock(directory):
+    """One acceptance publication or closure admission at a time for a mission directory. No file is added.
+
+    A cooperating-process lock (flock on the directory): it orders honest writers on a local filesystem that
+    supports it. It does not stop a hostile process of the same user."""
+    fd = os.open(str(directory), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise d.Rejected('ACCEPTANCE_LOCKED') from None
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def accept(repo, directory, retire=False, approver=None, hours=24, clock=time.time, security_checks=(),
            trunk_security_checks=()):
     """Capture Gate 2 for the exact delivered candidate, from observations made now."""
@@ -730,23 +748,26 @@ def accept(repo, directory, retire=False, approver=None, hours=24, clock=time.ti
               % gate1['branch'], file=sys.stderr)
     print('Type YES to accept: ', end='', flush=True, file=sys.stderr)
     d.require(sys.stdin.readline().rstrip('\r\n') == 'YES', 'APPROVAL_REQUIRED')
-    # A correction started while the question was open makes what was shown stale.
-    d.require(_plan(directory, gate1['digest'], repo)[1]['digest'] == plan['digest'], 'ACCEPTANCE_STALE')
-    if imported:
-        d.require(d.digest(_validate_imported_reconciliation(directory)) == value['reconciliation_digest'],
-                  'ACCEPTANCE_STALE')
-    if d.present(journal):
-        # An earlier capture was interrupted before its record existed. Keep it, only if nothing was attempted.
-        with ClosureJournal(journal, gate1['repository'], repo, create=False) as stale:
-            d.require(all(e['event'] == 'accept' for e in stale.entries[1:]), 'GRANT_EXISTS')
-        os.replace(str(journal), str(directory / ('closure.interrupted-%d.jsonl' % now)))
-    with ClosureJournal(journal, gate1['repository'], repo) as local:
-        local.append('accept', grant_sha256=value['digest'], candidate=candidate)
-        fd = os.open(str(acceptance), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(d.canonical(value) + b'\n')
-            stream.flush()
-            os.fsync(stream.fileno())
+    # The human approval above stays outside the lock; what follows is checked again and published under it.
+    with _mission_lock(directory):
+        d.require(not d.present(acceptance), 'GRANT_EXISTS')  # a record that appeared meanwhile owns the journal
+        # A correction started while the question was open makes what was shown stale.
+        d.require(_plan(directory, gate1['digest'], repo)[1]['digest'] == plan['digest'], 'ACCEPTANCE_STALE')
+        if imported:
+            d.require(d.digest(_validate_imported_reconciliation(directory)) == value['reconciliation_digest'],
+                      'ACCEPTANCE_STALE')
+        if d.present(journal):
+            # An earlier capture was interrupted before its record existed. Keep it, only if nothing was attempted.
+            with ClosureJournal(journal, gate1['repository'], repo, create=False) as stale:
+                d.require(all(e['event'] == 'accept' for e in stale.entries[1:]), 'GRANT_EXISTS')
+            os.replace(str(journal), str(directory / ('closure.interrupted-%d.jsonl' % now)))
+        with ClosureJournal(journal, gate1['repository'], repo) as local:
+            local.append('accept', grant_sha256=value['digest'], candidate=candidate)
+            fd = os.open(str(acceptance), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(d.canonical(value) + b'\n')
+                stream.flush()
+                os.fsync(stream.fileno())
     return value
 
 
@@ -804,6 +825,11 @@ def _retirable(repo, directory, remote, accepted):
 class Closure:
     def __init__(self, repo, directory, clock=time.time):
         self.repo, self.directory, self.clock = repo, directory, clock
+        with _mission_lock(directory):  # admission is ordered against acceptance publication
+            self._admit()
+
+    def _admit(self):
+        repo, directory = self.repo, self.directory
         self.accepted = _acceptance(directory)
         gate1, plan = _plan(directory, self.accepted['gate1_sha256'], repo)
         self.request = plan['request']
