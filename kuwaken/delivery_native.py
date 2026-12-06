@@ -269,7 +269,7 @@ class NativeRemote:
           behind     sha != tip; only sha's side has commits; merge base is the tip
           diverged   sha != tip; both sides have commits; merge base is neither
         and always: the comparison starts at sha, counts are exact integers, total_commits equals ahead_by, and a
-        complete commit list ends at the tip; a list never exceeds the 250-entry cap and
+        complete commit list ends at the tip; listed commits are distinct, valid and never the candidate; a list never exceeds the 250-entry cap and
         is never empty while commits exist. GitHub caps the list at 250, so an `ahead` answer whose list is cut
         short cannot name the tip: it is confirmed by one reverse comparison of the same two immutable SHAs."""
         tip = self.ref(self.destination, 'refs/heads/' + base)
@@ -291,6 +291,9 @@ class NativeRemote:
                   'behind': (sha != tip, ahead == 0 and behind > 0 and base_sha == tip),
                   'diverged': (sha != tip, ahead > 0 and behind > 0 and base_sha not in (sha, tip))}
         d.require(status in shapes and all(shapes[status]), 'GH_RESPONSE_INVALID')
+        listed = [c.get('sha') for c in commits]  # head-side commits: distinct, valid, never the candidate itself
+        d.require(all(d.oid(s) for s in listed) and len(set(listed)) == len(listed) and sha not in listed,
+                  'GH_RESPONSE_INVALID')
         complete = len(commits) == total
         d.require(not (complete and commits) or commits[-1].get('sha') == tip, 'GH_RESPONSE_INVALID')
         if status == 'ahead' and not complete:
@@ -309,7 +312,8 @@ class NativeRemote:
         value = self.api('commits/' + sha + '/check-runs?per_page=100')
         try:
             rows = value['check_runs']
-            d.require(type(rows) is list and type(value['total_count']) is int, 'GH_RESPONSE_INVALID')
+            d.require(type(rows) is list and len(rows) <= 100 and type(value['total_count']) is int,
+                      'GH_RESPONSE_INVALID')  # per_page=100
             d.require(value['total_count'] == len(rows), 'CHECK_RUNS_INCOMPLETE')
             d.require(all(isinstance(r, dict) and r.get('head_sha') == sha for r in rows), 'GH_RESPONSE_INVALID')
             result = {}

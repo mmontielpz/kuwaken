@@ -454,7 +454,8 @@ def _single_run_checks(remote, sha, required):
     value = remote.api('commits/' + sha + '/check-runs?per_page=100')
     try:
         rows = value['check_runs']
-        d.require(type(rows) is list and type(value['total_count']) is int, 'GH_RESPONSE_INVALID')
+        d.require(type(rows) is list and len(rows) <= 100 and type(value['total_count']) is int,
+                  'GH_RESPONSE_INVALID')  # per_page=100
         d.require(value['total_count'] == len(rows), 'CHECK_RUNS_INCOMPLETE')
         d.require(all(isinstance(row, dict) and row.get('head_sha') == sha for row in rows), 'GH_RESPONSE_INVALID')
         result = {}

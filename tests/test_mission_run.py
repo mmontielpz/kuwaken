@@ -423,29 +423,25 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
         self.assertEqual(self.host.mutations, CLOSURE_MUTATIONS)
 
-    def test_closure_reads_remote_identity_only_for_the_merge_and_the_candidate(self):
-        self.delivered()
-        self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
-        candidate, tip = self.host.parents[1], self.host.base_tip
+    def assertClosureReadsOnlyTheMerge(self):
         compares = {p for p in self.host.reads if p.startswith('compare/')}
         self.assertEqual(compares, {'compare/%s...%s' % (MERGE, MERGE)})  # the merge against the observed tip
         heads = {p.split('/')[1] for p in self.host.reads if p.startswith('commits/')}
         self.assertIn(MERGE, heads)
-        self.assertLessEqual(heads, {candidate, MERGE})  # never another commit
-        self.assertEqual(tip, MERGE)
+        self.assertLessEqual(heads, {self.host.parents[1], MERGE})  # never another commit
 
-    def test_closure_requesting_another_commit_is_refused_by_the_double(self):
+    def test_closure_reads_remote_identity_only_for_the_merge_and_the_candidate(self):
         self.delivered()
-        real = self.host.gh_json
+        self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
+        self.assertClosureReadsOnlyTheMerge()  # healthy control
 
-        def wrong_merge(*args):  # the closure asks about the candidate where it must ask about the merge
-            if args[0] == 'api' and '/compare/' in args[1]:
-                sha, tip = args[1].split('/compare/')[1].split('...')
-                args = (args[0], args[1].replace(sha, 'd' * 40, 1))
-            return real(*args)
-        with patch.object(self.host, 'gh_json', wrong_merge):
-            result = self.accept()[1]
-        self.assertEqual((result['phase'], result['reasons']), ('BLOCKED', ['GH_RESPONSE_INVALID']), result)  # the answer is for another commit
+    def test_the_double_detects_a_closure_that_asks_about_the_wrong_commit(self):
+        self.delivered()
+        real = self.host.contains
+        with patch.object(self.host, 'contains', lambda sha, base: real(self.host.parents[1], base)):
+            self.assertEqual(self.accept()[1]['phase'], 'CLOSED')  # the lenient double still answers coherently
+        with self.assertRaises(AssertionError):  # but the recorded request shows the candidate was asked about
+            self.assertClosureReadsOnlyTheMerge()
 
     def test_closure_refuses_contradictory_remote_identity_evidence(self):
         def contradictory_compare(real):

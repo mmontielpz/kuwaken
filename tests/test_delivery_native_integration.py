@@ -1199,11 +1199,15 @@ class RemoteIdentityTests(unittest.TestCase):
             self.remote = native.NativeRemote(self.repo, self.request, self.private)
         self.sha, self.tip = 'a' * 40, 'b' * 40
 
+    @staticmethod
+    def listing(count):  # distinct valid commits, none of them the candidate or the tip
+        return [{'sha': '%040x' % (0x1000 + i)} for i in range(count)]
+
     def compare(self, status, base=None, merge_base=None, ahead=1, behind=0, total=None, commits=None, tip=None):
         tip = tip or self.tip
         total = ahead if total is None else total
         if commits is None:  # the commits of the tip side, oldest first, ending at the tip
-            commits = [{'sha': 'c' * 40}] * (total - 1) + [{'sha': tip}] if total else []
+            commits = self.listing(total - 1) + [{'sha': tip}] if total else []
         return {'status': status, 'base_commit': {'sha': base or self.sha},
                 'merge_base_commit': {'sha': merge_base or self.sha}, 'ahead_by': ahead, 'behind_by': behind,
                 'total_commits': total, 'commits': commits}
@@ -1224,7 +1228,7 @@ class RemoteIdentityTests(unittest.TestCase):
         return value
 
     def truncated(self):  # 300 commits ahead: GitHub lists 250 and the list cannot name the tip
-        return self.compare('ahead', ahead=300, commits=[{'sha': 'c' * 40}] * 250)
+        return self.compare('ahead', ahead=300, commits=self.listing(250))
 
     def test_a_complete_comparison_needs_no_second_call_and_a_truncated_one_is_confirmed_in_reverse(self):
         self.assertTrue(self.contains(self.compare('ahead')))
@@ -1238,16 +1242,33 @@ class RemoteIdentityTests(unittest.TestCase):
                                       'compare/%s...%s' % (self.tip, self.sha)])  # the exact immutable SHAs
 
     def test_the_cap_boundary_is_healthy_in_both_directions(self):
-        full = self.compare('ahead', ahead=250, commits=[{'sha': 'c' * 40}] * 249 + [{'sha': self.tip}])
+        full = self.compare('ahead', ahead=250, commits=self.listing(249) + [{'sha': self.tip}])
         self.assertTrue(self.contains(full))  # exactly the cap, complete, ends at the tip: no second call
         self.assertEqual(len(self.paths), 1)
-        self.assertTrue(self.contains(self.compare('ahead', ahead=251, commits=[{'sha': 'c' * 40}] * 250),
+        self.assertTrue(self.contains(self.compare('ahead', ahead=251, commits=self.listing(250)),
                                       back=self.reverse(behind_by=251)))  # one past the cap is truncated
+
+    def test_forward_commit_identities_must_be_distinct_valid_and_on_the_head_side(self):
+        other = 'c' * 40
+        self.assertTrue(self.contains(self.compare('ahead', ahead=2, commits=[{'sha': other}, {'sha': self.tip}])))  # healthy
+        for label, commits in (('tip twice', [{'sha': self.tip}, {'sha': self.tip}]),
+                               ('duplicate before the tip', [{'sha': other}, {'sha': other}, {'sha': self.tip}]),
+                               ('the candidate is listed', [{'sha': self.sha}, {'sha': self.tip}]),
+                               ('entry without a sha', [{}, {'sha': self.tip}]),
+                               ('entry sha is not an object id', [{'sha': 'xyz'}, {'sha': self.tip}]),
+                               ('entry sha is not a string', [{'sha': 7}, {'sha': self.tip}])):
+            with self.subTest(label):
+                ahead = len(commits)
+                with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):
+                    self.contains(self.compare('ahead', ahead=ahead, commits=commits))
+        with self.subTest('duplicates in a truncated list'):
+            with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):
+                self.contains(self.compare('ahead', ahead=300, commits=[{'sha': other}] * 250), back=self.reverse())
 
     def test_a_list_outside_the_cap_contract_is_rejected_even_with_a_healthy_reverse_answer(self):
         other = 'c' * 40
-        for label, commits in (('empty while 300 commits exist', []), ('251 entries', [{'sha': other}] * 251),
-                               ('300 entries ending at the tip', [{'sha': other}] * 299 + [{'sha': self.tip}])):
+        for label, commits in (('empty while 300 commits exist', []), ('251 entries', self.listing(251)),
+                               ('300 entries ending at the tip', self.listing(299) + [{'sha': self.tip}])):
             with self.subTest(label):
                 with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):
                     self.contains(self.compare('ahead', ahead=300, commits=commits), back=self.reverse())
@@ -1311,9 +1332,9 @@ class RemoteIdentityTests(unittest.TestCase):
                 ('complete list shorter than total', self.compare('ahead', ahead=2, commits=[{'sha': self.tip}]), None),
                 ('list longer than total', self.compare('ahead', commits=[{'sha': other}, {'sha': self.tip}]), None),
                 ('commits not a list', dict(self.compare('ahead'), commits={'sha': self.tip}), None),
-                ('list over the 250 cap', self.compare('ahead', ahead=300, commits=[{'sha': other}] * 251), None),
+                ('list over the 250 cap', self.compare('ahead', ahead=300, commits=self.listing(251)), None),
                 ('whole 300-entry list ending at the tip',
-                 self.compare('ahead', ahead=300, commits=[{'sha': other}] * 299 + [{'sha': self.tip}]), None),
+                 self.compare('ahead', ahead=300, commits=self.listing(299) + [{'sha': self.tip}]), None),
                 ('empty list while 300 commits exist', self.compare('ahead', ahead=300, commits=[]), None),
                 ('empty list while one commit exists', self.compare('ahead', commits=[]), None),
                 ('negative count', self.compare('ahead', ahead=-1), None),
@@ -1372,6 +1393,13 @@ class RemoteIdentityTests(unittest.TestCase):
                                 reader()
                         else:
                             self.assertEqual(reader(), expect)  # healthy control: a well-formed empty answer
+            rows = [{'name': 'ci-gate' if i == 0 else 'other-%d' % i, 'status': 'completed', 'conclusion': 'success',
+                     'head_sha': self.sha} for i in range(100)]
+            with patch.object(self.remote, 'api', lambda path: {'total_count': 100, 'check_runs': rows}):
+                self.assertEqual(reader(), {'ci-gate': 'pass'})  # exactly the page bound is healthy
+            with patch.object(self.remote, 'api', lambda path: {'total_count': 101, 'check_runs': rows + [dict(rows[1], name='other-100')]}):
+                with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):  # one past per_page=100
+                    reader()
             with patch.object(self.remote, 'api', lambda path: {'total_count': 2, 'check_runs': [
                     {'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha}]}):
                 with self.assertRaisesRegex(d.Rejected, '^CHECK_RUNS_INCOMPLETE$'):  # a well-formed partial page
