@@ -3,6 +3,7 @@
 Each invocation observes, advances to the next gate, pending check or stop, and exits. Delivery reuses the
 native executor under the Gate 1 grant. Terminal capture is POLICY_ONLY for both gates."""
 import contextlib
+import fcntl
 import hashlib
 import io
 import json
@@ -19,6 +20,7 @@ import sys
 import tempfile
 import time
 import unicodedata
+import urllib.parse
 
 from . import delivery as d
 from . import delivery_native as native
@@ -759,20 +761,42 @@ def accept(repo, directory, retire=False, approver=None, hours=24, clock=time.ti
     return value
 
 
+@contextlib.contextmanager
+def _capture_lock(directory):
+    """One Gate 2 capture at a time for a mission directory. The lock is on the directory; no file is added."""
+    fd = os.open(str(directory), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise d.Rejected('ACCEPTANCE_LOCKED') from None
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def _record_acceptance(repo, directory, value, now):
     acceptance, journal = directory / 'acceptance.json', directory / 'closure.jsonl'
-    if d.present(journal):
-        # An earlier capture was interrupted before its record existed. Keep it, only if nothing was attempted.
-        with ClosureJournal(journal, value['repository'], repo, create=False) as stale:
-            d.require(all(e['event'] == 'accept' for e in stale.entries[1:]), 'GRANT_EXISTS')
-        os.replace(str(journal), str(directory / ('closure.interrupted-%d.jsonl' % now)))
-    with ClosureJournal(journal, value['repository'], repo) as local:
-        local.append('accept', grant_sha256=value['digest'], candidate=value['candidate_sha'])
-        fd = os.open(str(acceptance), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(d.canonical(value) + b'\n')
-            stream.flush()
-            os.fsync(stream.fileno())
+    with _capture_lock(directory) as folder:
+        # A record that appeared while the question was open owns the journal; closure may already be using it.
+        d.require(not d.present(acceptance), 'GRANT_EXISTS')
+        if d.present(journal):
+            # An earlier capture was interrupted before its record existed. Keep it, only if nothing was attempted.
+            with ClosureJournal(journal, value['repository'], repo, create=False) as stale:
+                d.require(all(e['event'] == 'accept' for e in stale.entries[1:]), 'GRANT_EXISTS')
+            os.replace(str(journal), str(directory / ('closure.interrupted-%d.jsonl' % now)))
+        with ClosureJournal(journal, value['repository'], repo) as local:
+            local.append('accept', grant_sha256=value['digest'], candidate=value['candidate_sha'])
+            # Published whole or not at all, so an interrupted write never blocks a later capture.
+            pending = directory / '.pending-acceptance.json'
+            pending.unlink(missing_ok=True)
+            fd = os.open(str(pending), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(d.canonical(value) + b'\n')
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(str(pending), str(acceptance))
+            os.fsync(folder)
 
 
 # ---- adopted pull requests ----
@@ -850,6 +874,19 @@ def _adoption_target(accepted):
                 pull_request=dict(base=accepted['pr_base'], draft=True), required_ci=accepted['required_checks'])
 
 
+def _hosted_base(remote, base, expected=None):
+    """The base tip from the hosted API, which local Git configuration cannot redirect. Transport must agree."""
+    value = remote.api('git/ref/heads/' + urllib.parse.quote(base))
+    try:
+        d.require(value['ref'] == 'refs/heads/' + base, 'GH_RESPONSE_INVALID')
+        sha = value['object']['sha']
+    except (KeyError, TypeError):
+        raise d.Rejected('GH_RESPONSE_INVALID') from None
+    d.require(d.oid(sha), 'REMOTE_BASE_UNKNOWN')
+    d.require(sha == (expected or remote.ref(remote.destination, 'refs/heads/' + base)), 'ADOPTION_BASE_MISMATCH')
+    return sha
+
+
 def _local_candidate(repo, branch, candidate):
     d.require(_branch(repo) == branch and _line(repo, 'rev-parse', '--verify', 'HEAD') == candidate,
               'COMMIT_IDENTITY_MISMATCH')
@@ -887,8 +924,7 @@ def adopt(repo, directory, number, candidate, base, allowed, checks, security_ch
     target = _adoption_target(stated)
     remote = native.NativeRemote(repo, target, str(directory))
     remote.preflight()
-    base_sha = _base_tip(remote, target)
-    d.require(d.oid(base_sha), 'REMOTE_BASE_UNKNOWN')
+    base_sha = _hosted_base(remote, base)
     commits = _chain(repo, remote, base_sha, candidate, allowed)
     value = dict(
         stated, contract=ADOPTED_CONTRACT, gate='gate2', base_sha=base_sha, candidate_sha=candidate,
@@ -901,17 +937,20 @@ def adopt(repo, directory, number, candidate, base, allowed, checks, security_ch
     value['digest'] = d.digest(value)
 
     def observe():
-        _acceptable(remote, target, value, True, security)
+        # The long chain walk first, so the mutable pull request, base and check facts are the newest ones.
         d.require(_chain(repo, remote, base_sha, candidate, allowed) == commits, 'ADOPTION_CHAIN_MISMATCH')
+        _acceptable(remote, target, value, True, security)
+        _hosted_base(remote, base, base_sha)
 
     observe()
     print(json.dumps(value, sort_keys=True, indent=2), file=sys.stderr)
-    print('KUWAKEN did not authorize, observe or deliver this implementation. This is not Gate 1 and does not\n'
-          'authorize any of that work after the fact. Allowed paths and check names are your statement now; their\n'
-          'completeness is not verified, and path checks say nothing about file content or secrets in history.\n'
-          'Review applicable security alerts for this candidate before confirming.\n'
-          'Assurance is POLICY_ONLY. This accepts exactly candidate %s (%d commits) from now and authorizes its\n'
-          'guarded merge and closure.' % (candidate, len(commits)), file=sys.stderr)
+    print('Implementation authority and delivery are NOT_OBSERVED: this record does not show who authorized,\n'
+          'performed or delivered this work. This is not Gate 1 and does not authorize any of it after the fact.\n'
+          'Allowed paths and check names are your statement now; their completeness is not verified, and path\n'
+          'checks say nothing about file content or secrets in history. Review applicable security alerts for this\n'
+          'candidate before confirming. Assurance is POLICY_ONLY. This accepts exactly candidate %s\n'
+          '(%d commits) from now and authorizes its guarded merge and closure.'
+          % (candidate, len(commits)), file=sys.stderr)
     print('Type YES to accept: ', end='', flush=True, file=sys.stderr)
     d.require(sys.stdin.readline().rstrip('\r\n') == 'YES', 'APPROVAL_REQUIRED')
     d.require(_origin_repository(repo) == repository, 'ADOPTION_REPOSITORY_MISMATCH')
@@ -1117,8 +1156,10 @@ class Closure:
                           == accepted['commits'], 'ADOPTION_CHAIN_MISMATCH')
 
         def guard(draft):
-            _acceptable(remote, request, accepted, draft, self.security)
             unchanged()
+            _acceptable(remote, request, accepted, draft, self.security)
+            if self.adopted:
+                _hosted_base(remote, accepted['pr_base'], accepted['base_sha'])
 
         provenance = dict(acceptance_contract=ADOPTED_CONTRACT, **UNOBSERVED) if self.adopted else {}
         try:

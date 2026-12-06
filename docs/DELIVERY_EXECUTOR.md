@@ -352,9 +352,20 @@ are unchanged. Its receipt has status `CLOSED_ADOPTED`, names the acceptance
 contract and commit chain, carries both `NOT_OBSERVED` labels and has no
 `gate1_sha256`. Readers must not treat it as a native `CLOSED` receipt.
 
-`mission resume` continues an interrupted closure and never repeats an attempted
-mutation. Branch retirement is not offered. If the base moves after acceptance,
-the record cannot be renewed in place and needs manual handling. `mission status`
+The base tip must be the same from Git transport and from the GitHub API, so a
+local URL rewrite cannot supply it. Before ready and merge, the chain is read
+first and the pull request, base and checks last. A change between that last read
+and the hosted mutation is still possible: ready has no head condition, and merge
+is conditioned on the head only. A base that moved in that window is detected
+afterwards by the merge-parent check, which writes no receipt but does not undo
+the merge.
+
+`mission resume` continues an interrupted closure. A mutation whose effect is
+observed is not repeated; one that was attempted with no observed effect stops as
+`CLOSURE_OUTCOME_UNRESOLVED` for manual inspection. An interrupted capture can be
+repeated. Branch retirement is not offered. If the base moves after acceptance,
+closure refuses, the record cannot be renewed in place and the pull request needs
+manual handling. `mission status`
 requires a grant and does not describe adopted directories. Each closure run reads
 every chain commit from GitHub. KUWAKEN versions that predate this feature refuse
 `kuwaken-acceptance/2` records, which limits rollback.

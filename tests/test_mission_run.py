@@ -1,6 +1,7 @@
 """Mission lifecycle from Gate 1 to verified closure. Disposable repositories and a hosted double only."""
 import contextlib
 import copy
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -33,7 +34,7 @@ class LifecycleDouble(fx.HostedDouble):
         self.draft, self.merged, self.base_tip = True, None, request['base_sha']
         self.trunk = {'ci-gate': ('completed', 'success')}
         self.security, self.trunk_namesakes, self.merge_reads = None, [], 0
-        self.objects = {}
+        self.objects, self.hosted_base = {}, None
         self.tree = self.parents = None
         self.open_rows, self.fail, self.crash, self.deny = [], None, None, None
         self.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
@@ -78,6 +79,9 @@ class LifecycleDouble(fx.HostedDouble):
             return self.open_rows
         if args[0] == 'api':
             path = args[1].split('/', 3)[3]
+            if path.startswith('git/ref/heads/'):
+                name = path[len('git/ref/heads/'):]
+                return {'ref': 'refs/heads/' + name, 'object': {'sha': self.hosted_base or self.base_tip}}
             if path.startswith('git/commits/') and not path.endswith(MERGE):
                 sha = path.rsplit('/', 1)[1]
                 head = self._git_line('cat-file', 'commit', sha).split('\n\n')[0].split('\n')
@@ -1673,7 +1677,8 @@ class AdoptionTests(unittest.TestCase):
         code, result, prompts = self.adopt()
         self.assertEqual((code, result.get('phase')), (0, 'CLOSED'), result)
         self.assertEqual((prompts + self.summary).count('Type YES'), 1)
-        self.assertIn('did not authorize, observe or deliver', prompts)
+        self.assertIn('does not show who authorized, performed or delivered', prompts)
+        self.assertNotIn('did not authorize', prompts)
         self.assertIn('NOT_OBSERVED', self.summary)
         self.assertEqual((result['acceptance_contract'], result['implementation_authority']),
                          ('kuwaken-acceptance/2', 'NOT_OBSERVED'))
@@ -2019,6 +2024,99 @@ class AdoptionTests(unittest.TestCase):
         self.assertEqual(self.host.mutations, [])
         for allow in (('../a',), ('a.txt/..',), ('.git/',)):
             self.refused('ADOPTION_PATHS_INVALID', allow=allow)
+
+    def move_base_during_walk(self, read):
+        """The base moves while the numbered chain object is being read."""
+        real, seen = self.host.commit_object, []
+
+        def commit_object(sha):
+            seen.append(sha)
+            if len(seen) == read:
+                self.host.base_tip = 'f' * 40
+            return real(sha)
+        return patch.object(self.host, 'commit_object', side_effect=commit_object)
+
+    def test_the_base_must_agree_between_git_transport_and_the_hosted_repository(self):
+        self.ready_chain()
+        self.host.hosted_base = 'f' * 40  # as when local configuration redirects the transport elsewhere
+        self.refused('ADOPTION_BASE_MISMATCH')
+        self.fresh()
+        self.accepted_before_ready()
+        self.host.hosted_base = 'f' * 40
+        _, result, _ = self.resume()
+        self.assertEqual((result['reasons'], self.host.mutations), (['ADOPTION_BASE_MISMATCH'], []), result)
+
+    def test_mutable_state_is_read_after_the_chain_walk(self):
+        # Three reads open the run, three precede ready and three precede merge.
+        for read, done in ((4, []), (7, ['ready'])):
+            with self.subTest(read=read):
+                self.fresh()
+                self.accepted_before_ready()
+                with self.move_base_during_walk(read):
+                    _, result, _ = self.resume()
+                self.assertEqual((result['reasons'], self.host.mutations), (['REMOTE_BASE_MOVED'], done), result)
+        self.fresh()
+        self.ready_chain()
+        with self.move_base_during_walk(7):  # the walk that follows the typed confirmation
+            self.refused('REMOTE_BASE_MOVED')
+
+    def test_a_second_capture_cannot_archive_a_recorded_journal(self):
+        self.ready_chain()
+        first = {}
+        real = run._record_acceptance
+
+        def overtaken(repo, directory, value, now):
+            if not first:  # another capture of the same pull request records while this one is about to
+                first['value'] = value
+                real(repo, directory, value, now)
+                first['journal'] = (directory / 'closure.jsonl').read_bytes()
+            return real(repo, directory, value, now)
+
+        with patch.object(run, '_record_acceptance', side_effect=overtaken):
+            _, result, _ = self.adopt()
+        self.assertEqual((result['reasons'], self.host.mutations), (['GRANT_EXISTS'], []), result)
+        self.assertEqual((self.directory / 'closure.jsonl').read_bytes(), first['journal'])
+        self.assertEqual(list(self.directory.glob('closure.interrupted-*.jsonl')), [])
+        _, result, _ = self.resume()
+        self.assertEqual(result.get('phase'), 'CLOSED', result)
+
+    def test_capture_is_serialized_per_mission_directory(self):
+        self.ready_chain()
+        self.directory.mkdir(mode=0o700, parents=True)
+        held = os.open(str(self.directory), os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, held)
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.refused('ACCEPTANCE_LOCKED')
+        self.assertFalse((self.directory / 'closure.jsonl').exists())
+
+    def test_an_interrupted_record_write_leaves_nothing_that_blocks_recapture(self):
+        self.ready_chain()
+        real_open, real_fdopen, records = os.open, os.fdopen, set()
+
+        def opened(path, *args, **kwargs):
+            fd = real_open(path, *args, **kwargs)
+            if str(path).endswith('acceptance.json'):
+                records.add(fd)
+            return fd
+
+        def wrapped(fd, *args, **kwargs):
+            stream = real_fdopen(fd, *args, **kwargs)
+            if fd in records:
+                write = stream.write
+
+                def half(data):
+                    write(data[:len(data) // 2])
+                    stream.flush()
+                    raise KeyboardInterrupt
+                stream.write = half
+            return stream
+
+        with patch.object(run.os, 'open', side_effect=opened), patch.object(run.os, 'fdopen', side_effect=wrapped):
+            _, result, _ = self.adopt()
+        self.assertEqual(result['phase'], 'UNKNOWN', result)
+        self.assertFalse((self.directory / 'acceptance.json').exists())
+        _, result, _ = self.adopt()
+        self.assertEqual(result.get('phase'), 'CLOSED', result)
 
     def test_the_closure_target_satisfies_the_real_adapter_and_carries_no_plan(self):
         target = run._adoption_target(dict(repository='https://github.com/o/r', branch='feature/test',
