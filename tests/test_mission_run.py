@@ -1963,6 +1963,52 @@ class SharedClosureInvariantTests(unittest.TestCase):
 
             return call
 
+        real_fdopen = os.fdopen
+
+        class Buffered:
+            """A buffered stream whose own write and flush are boundaries too."""
+
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __enter__(self):
+                self.stream.__enter__()
+                return self
+
+            def __exit__(self, *exc):
+                return self.stream.__exit__(*exc)
+
+            def fileno(self):
+                return self.stream.fileno()
+
+            def write(self, data):
+                return self.step('stream.write', data)
+
+            def flush(self):
+                return self.step('stream.flush')
+
+            def step(self, name, data=None):
+                act = getattr(self.stream, name.split('.')[1])
+                args = () if data is None else (data,)
+                if not armed:
+                    return act(*args)
+                seen.append(name)
+                if len(seen) != nth:
+                    return act(*args)
+                armed.clear()
+                if mode == 'partial' and name == 'stream.write':
+                    self.stream.write(bytes(data)[:len(data) // 2])
+                    self.stream.flush()
+                elif mode == 'after':
+                    act(*args)
+                    if name == 'stream.write':
+                        self.stream.flush()  # the bytes reached the file before the failure
+                raise KeyboardInterrupt
+
+        def buffered(fd, *args, **kwargs):
+            stream = real_fdopen(fd, *args, **kwargs)
+            return Buffered(stream) if 'w' in (args[0] if args else kwargs.get('mode', '')) else stream
+
         real_run = run.Closure.run
 
         def closing(closure):
@@ -1977,7 +2023,8 @@ class SharedClosureInvariantTests(unittest.TestCase):
                 armed.append(1)
                 return super().readline(*args)
 
-        patches = [patch.object(os, name, wrap(name)) for name in real] + [patch.object(run.Closure, 'run', closing)]
+        patches = [patch.object(os, name, wrap(name)) for name in real] + [
+            patch.object(os, 'fdopen', buffered), patch.object(run.Closure, 'run', closing)]
         for item in patches:
             item.start()
         try:
@@ -1995,6 +2042,7 @@ class SharedClosureInvariantTests(unittest.TestCase):
         return json.loads(stdout.getvalue().splitlines()[-1])
 
     def test_a_fault_at_any_publication_step_leaves_a_recoverable_state(self):
+        operations = set()
         for mode, orphaned in itertools.product(('before', 'after', 'partial'), (False, True)):
             nth = 0
             while True:
@@ -2009,11 +2057,18 @@ class SharedClosureInvariantTests(unittest.TestCase):
                     self.assertEqual(result['phase'], 'CLOSED', result)
                     break
                 operation = seen[-1]
-                if mode == 'partial' and operation != 'write':
+                operations.add(operation)
+                if mode == 'partial' and operation not in ('write', 'stream.write'):
                     continue
                 with self.subTest(mode=mode, orphaned=orphaned, nth=nth, operation=operation):
                     self.assertEqual((result['phase'], self.host.mutations), ('UNKNOWN', before), result)
-                    if (self.directory / 'acceptance.json').exists():
+                    marker = self.directory / 'acceptance.json'
+                    if marker.exists():  # only ever whole: the record is renamed into place, never written there
+                        self.assertEqual(json.loads(marker.read_bytes())['candidate_sha'], self.host.remote_head)
+                    else:  # a failed publication authorizes nothing, whatever else was left behind
+                        self.assertNotEqual(self.here('resume')[1]['phase'], 'CLOSED')
+                        self.assertEqual(self.host.mutations, before)
+                    if marker.exists():
                         _, result, _ = self.here('resume')
                     else:
                         _, result, _ = self.accept()
@@ -2023,6 +2078,8 @@ class SharedClosureInvariantTests(unittest.TestCase):
                         kept = [p.read_bytes() for p in self.directory.glob('closure*.jsonl')]
                         self.assertIn(orphan, [data[:len(orphan)] for data in kept])
             self.assertGreater(nth, 8, 'the publication window was not exercised')
+            self.assertIn('stream.flush', operations)
+            self.assertIn('stream.write', operations)
 
     def journal_alone(self):
         """A capture that recorded its journal and no acceptance record."""

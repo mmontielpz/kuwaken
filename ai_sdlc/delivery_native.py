@@ -175,12 +175,17 @@ class NativeRemote:
         d.require(len(fields) == 1 and sep and observed == ref and d.oid(oid), 'REMOTE_REF_AMBIGUOUS')
         return oid
 
+    @staticmethod
+    def _branch(name):
+        """A branch name Git accepts, on top of the repository's existing reference validation."""
+        return d.ref(name) and '..' not in name
+
     def hosted_ref(self, ref):
         """A branch tip according to the named repository's API, which local Git configuration cannot redirect.
 
         The tip when exactly that branch is listed; None when a successful, unpaginated listing does not hold
         it. Anything else is REMOTE_REF_UNKNOWN and never means absent. True only at the time of the read."""
-        d.require(d.ref(ref) and ref.startswith('refs/heads/'), 'REMOTE_REF_MISMATCH')
+        d.require(self._branch(ref) and ref.startswith('refs/heads/'), 'REMOTE_REF_MISMATCH')
         path = 'repos/%s/git/matching-refs/%s' % (self.name, quote(ref[len('refs/'):], safe='/'))
         try:
             data = self.run(self.gh, ['api', '-i', path]).stdout
@@ -198,7 +203,7 @@ class NativeRemote:
         d.require(isinstance(rows, list), 'REMOTE_REF_UNKNOWN')
         for row in rows:  # every row, not only the one asked for: a partly malformed answer proves nothing
             name, target = (row.get('ref'), row.get('object')) if isinstance(row, dict) else (None, None)
-            d.require(isinstance(name, str) and name.startswith(ref) and d.ref(name) and name not in tips
+            d.require(isinstance(name, str) and name.startswith(ref) and self._branch(name) and name not in tips
                       and isinstance(target, dict) and target.get('type') == 'commit' and d.oid(target.get('sha')),
                       'REMOTE_REF_UNKNOWN')
             tips[name] = target['sha']

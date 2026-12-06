@@ -921,6 +921,26 @@ class NativeCLITests(unittest.TestCase):
                          ['/bin/gh', 'api', '-i', 'repos/o/r/git/matching-refs/heads/feature/test'])
         return result
 
+    def test_listed_names_are_judged_as_git_judges_them(self):
+        """A listing row Git would not accept as a branch name makes the whole answer unknown, never absence."""
+        names = ['feature/test..x', 'feature/test.', 'feature/test/.x', 'feature/test-x.lock', 'feature/test//x',
+                 'feature/test/', 'feature/test@{x', 'feature/test\\x', 'feature/test-x\x01', 'feature/test-x\x7f',
+                 'feature/test-x\ty', 'feature/test~x', 'feature/test^x', 'feature/test:x', 'feature/test?x',
+                 'feature/test*x', 'feature/test[x', 'feature/test x', 'feature/test-ok', 'feature/test-ok.v1',
+                 'feature/test-\u00e9', 'feature/test-x@y', 'feature/test-x.l', 'feature/test/sub']
+        refused = []
+        for name in names:
+            oracle = subprocess.run(['git', 'check-ref-format', 'refs/heads/' + name]).returncode == 0
+            row = {'ref': 'refs/heads/' + name, 'object': {'type': 'commit', 'sha': 'b' * 40}}
+            with self.subTest(name=name, git_accepts=oracle):
+                if oracle and d.text(name):  # a name this tool's printable-ASCII policy cannot represent is unknown too
+                    self.assertIsNone(self.listing(rows=[row]))
+                else:
+                    refused.append(name)
+                    with self.assertRaisesRegex(d.Rejected, '^REMOTE_REF_UNKNOWN$'):
+                        self.listing(rows=[row])
+        self.assertGreaterEqual(len(refused), 15)  # the oracle really exercised the refusals
+
     def test_hosted_branch_reads_distinguish_present_absent_and_unknown(self):
         def row(ref, sha='a' * 40, kind='commit'):
             return {'ref': ref, 'object': {'type': kind, 'sha': sha}}
@@ -947,7 +967,8 @@ class NativeCLITests(unittest.TestCase):
             sibling_tag=dict(rows=[row(other['ref'], kind='tag')]),
             sibling_beside_a_match=dict(rows=[exact, {'ref': other['ref'], 'object': {}}]),
             sibling_twice=dict(rows=[other, other]),
-            sibling_not_a_ref=dict(rows=[row('refs/heads/feature/test x')]))
+            sibling_not_a_ref=dict(rows=[row('refs/heads/feature/test..x')]),
+            sibling_with_a_space=dict(rows=[row('refs/heads/feature/test x')]))
         for name, answer in unknown.items():
             with self.subTest(name=name), self.assertRaisesRegex(d.Rejected, '^REMOTE_REF_UNKNOWN$'):
                 self.listing(**answer)
