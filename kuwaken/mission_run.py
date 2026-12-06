@@ -455,6 +455,7 @@ def _single_run_checks(remote, sha, required):
     try:
         rows = value['check_runs']
         d.require(type(value['total_count']) is int and value['total_count'] == len(rows), 'CHECK_RUNS_INCOMPLETE')
+        d.require(all(isinstance(row, dict) and row.get('head_sha') == sha for row in rows), 'GH_RESPONSE_INVALID')
         result = {}
         for name in required:
             found = [row for row in rows if row['name'] == name]

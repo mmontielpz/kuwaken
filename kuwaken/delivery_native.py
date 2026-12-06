@@ -260,12 +260,25 @@ class NativeRemote:
         return result
 
     def contains(self, sha, base):
-        """True only when the base branch is observed to contain the commit."""
+        """True only when the base branch is observed to contain the commit.
+
+        `ahead` or `identical` alone is not trusted: the comparison must start at this commit, name it as the merge
+        base, and its counts must agree with the status, or the answer is refused as contradictory evidence."""
         tip = self.ref(self.destination, 'refs/heads/' + base)
         d.require(tip is not None and d.oid(sha), 'REMOTE_BASE_UNKNOWN')
         value = self.api('compare/' + sha + '...' + tip)
-        d.require(isinstance(value, dict) and d.text(value.get('status')), 'GH_RESPONSE_INVALID')
-        return value['status'] in ('ahead', 'identical')
+        d.require(isinstance(value, dict), 'GH_RESPONSE_INVALID')
+        status, origin, merge_base = value.get('status'), value.get('base_commit'), value.get('merge_base_commit')
+        counts = (value.get('ahead_by'), value.get('behind_by'))
+        d.require(status in ('ahead', 'identical', 'behind', 'diverged')
+                  and isinstance(origin, dict) and origin.get('sha') == sha
+                  and isinstance(merge_base, dict) and d.oid(merge_base.get('sha'))
+                  and all(type(n) is int and n >= 0 for n in counts), 'GH_RESPONSE_INVALID')
+        if status not in ('identical', 'ahead'):
+            return False
+        d.require((sha == tip) == (status == 'identical') and merge_base['sha'] == sha and counts[1] == 0
+                  and (counts[0] == 0) == (status == 'identical'), 'GH_RESPONSE_INVALID')
+        return True
 
     def commit_checks(self, sha, required):
         """Each required check on one commit as pass, fail or pending. A skipped required check fails."""
@@ -274,6 +287,7 @@ class NativeRemote:
             rows = value['check_runs']
             d.require(type(value['total_count']) is int and value['total_count'] == len(rows),
                       'CHECK_RUNS_INCOMPLETE')
+            d.require(all(isinstance(r, dict) and r.get('head_sha') == sha for r in rows), 'GH_RESPONSE_INVALID')
             result = {}
             for name in required:
                 found = [r for r in rows if r['name'] == name]

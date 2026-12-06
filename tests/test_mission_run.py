@@ -80,14 +80,21 @@ class LifecycleDouble(fx.HostedDouble):
             if path.startswith('git/commits/'):
                 return {'sha': MERGE, 'tree': {'sha': self.tree}, 'parents': [{'sha': p} for p in self.parents]}
             if path.startswith('compare/'):
-                return {'status': 'ahead' if self.merged else 'diverged'}
+                sha, tip = path[len('compare/'):].split('...')
+                if self.merged:
+                    return {'status': 'identical' if sha == tip else 'ahead', 'base_commit': {'sha': sha},
+                            'merge_base_commit': {'sha': sha}, 'ahead_by': 0 if sha == tip else 1, 'behind_by': 0}
+                return {'status': 'diverged', 'base_commit': {'sha': sha}, 'merge_base_commit': {'sha': 'e' * 40},
+                        'ahead_by': 1, 'behind_by': 1}
             checks = self.trunk
             if self.security is not None and path.startswith('commits/' + str(self.remote_head) + '/'):
                 checks = self.security
-            rows = [{'name': n, 'status': s, 'conclusion': c} for n, (s, c) in checks.items()]
+            head = path.split('/')[1]  # the commit the rows are read for
+            rows = [{'name': n, 'status': s, 'conclusion': c, 'head_sha': head} for n, (s, c) in checks.items()]
             if path.startswith('commits/' + MERGE + '/'):
                 self.merge_reads += 1
-                rows += [{'name': n, 'status': s, 'conclusion': c} for n, s, c in self.trunk_namesakes]
+                rows += [{'name': n, 'status': s, 'conclusion': c, 'head_sha': head}
+                         for n, s, c in self.trunk_namesakes]
             return {'total_count': len(rows), 'check_runs': rows}
         return super().gh_json(*args)
 
@@ -410,6 +417,31 @@ class LifecycleTests(unittest.TestCase):
         with factory, launch:
             self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
         self.assertEqual(self.host.mutations, CLOSURE_MUTATIONS)
+
+    def test_closure_refuses_contradictory_remote_identity_evidence(self):
+        real = self.host.gh_json
+
+        def contradictory_compare(*args):
+            if args[0] == 'api' and '/compare/' in args[1]:
+                sha, tip = args[1].split('/compare/')[1].split('...')
+                same = sha == tip  # the status says the opposite of what the two commits are
+                return {'status': 'ahead' if same else 'identical', 'base_commit': {'sha': sha},
+                        'merge_base_commit': {'sha': sha}, 'ahead_by': 1 if same else 0, 'behind_by': 0}
+            return real(*args)
+
+        def foreign_rows(*args):
+            value = real(*args)
+            if args[0] == 'api' and '/check-runs' in args[1]:
+                for row in value['check_runs']:
+                    row['head_sha'] = 'f' * 40  # successful rows that belong to another commit
+            return value
+        for label, replacement in (('contradictory compare', contradictory_compare), ('foreign check rows', foreign_rows)):
+            with self.subTest(label):
+                self.delivered()
+                with patch.object(self.host, 'gh_json', replacement):
+                    self.assertNotEqual(self.accept()[1]['phase'], 'CLOSED')
+                self.assertFalse((self.directory / 'closure-receipt.json').exists())
+                self.fresh()
 
     def test_a_launch_refused_for_expiry_is_never_redispatched(self):
         self.delivered()

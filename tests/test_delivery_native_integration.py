@@ -1189,5 +1189,72 @@ class RealAdapterLaunchTests(unittest.TestCase):
         self.assertEqual(self.asked, [])
 
 
+class RemoteIdentityTests(unittest.TestCase):
+    """Remote evidence proves a commit only when it is internally consistent and names that commit."""
+    git = NativeCLITests.git
+
+    def setUp(self):
+        NativeCLITests.setUp(self)
+        with patch('kuwaken.delivery_native.shutil.which', side_effect=['/bin/git', '/bin/gh']):
+            self.remote = native.NativeRemote(self.repo, self.request, self.private)
+        self.sha, self.tip = 'a' * 40, 'b' * 40
+
+    def compare(self, status, base=None, merge_base=None, ahead=1, behind=0):
+        return {'status': status, 'base_commit': {'sha': base or self.sha},
+                'merge_base_commit': {'sha': merge_base or self.sha}, 'ahead_by': ahead, 'behind_by': behind}
+
+    def contains(self, value, tip=None):
+        with patch.object(self.remote, 'ref', lambda *args: tip or self.tip), \
+                patch.object(self.remote, 'api', lambda path: value):
+            return self.remote.contains(self.sha, 'main')
+
+    def test_only_a_consistent_ahead_or_identical_comparison_proves_containment(self):
+        self.assertTrue(self.contains(self.compare('ahead')))
+        self.assertTrue(self.contains(self.compare('identical', ahead=0), tip=self.sha))
+        self.assertFalse(self.contains(self.compare('behind', merge_base='c' * 40, ahead=0, behind=2)))  # healthy no
+        self.assertFalse(self.contains(self.compare('diverged', merge_base='c' * 40, ahead=1, behind=2)))
+
+    def test_contradictory_or_missing_identity_evidence_is_rejected_not_trusted(self):
+        for label, value, tip in (
+                ('identical for a different tip', self.compare('identical', ahead=0), None),
+                ('merge base is another commit', self.compare('ahead', merge_base='c' * 40), None),
+                ('merge base is the tip', self.compare('ahead', merge_base=self.tip), None),
+                ('compared from another commit', self.compare('ahead', base='c' * 40), None),
+                ('ahead of itself', self.compare('ahead'), self.sha),
+                ('ahead with nothing ahead', self.compare('ahead', ahead=0), None),
+                ('ahead yet behind', self.compare('ahead', ahead=1, behind=2), None),
+                ('negative count', self.compare('ahead', ahead=-1), None),
+                ('count not an integer', dict(self.compare('ahead'), ahead_by='1'), None),
+                ('no base_commit', {k: v for k, v in self.compare('ahead').items() if k != 'base_commit'}, None),
+                ('no merge_base_commit', {k: v for k, v in self.compare('ahead').items()
+                                          if k != 'merge_base_commit'}, None),
+                ('no counts', {'status': 'ahead'}, None),
+                ('unknown status', self.compare('unheard-of'), None),
+                ('not an object', [], None)):
+            with self.subTest(label):
+                with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):
+                    self.contains(value, tip)
+
+    def answer(self, head):
+        row = {'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success'}
+        if head is not None:
+            row['head_sha'] = head
+        return {'total_count': 1, 'check_runs': [row]}
+
+    def test_check_rows_for_another_commit_are_refused_by_both_readers(self):
+        from kuwaken import mission_run
+        readers = (lambda: self.remote.commit_checks(self.sha, ['ci-gate']),
+                   lambda: mission_run._single_run_checks(self.remote, self.sha, ['ci-gate']))
+        for reader in readers:
+            for head, expect in ((self.sha, {'ci-gate': 'pass'}), ('b' * 40, None), (None, None)):
+                with self.subTest(head=head):
+                    with patch.object(self.remote, 'api', lambda path: self.answer(head)):
+                        if expect is None:
+                            with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):
+                                reader()
+                        else:
+                            self.assertEqual(reader(), expect)  # healthy control
+
+
 if __name__ == '__main__':
     unittest.main()
