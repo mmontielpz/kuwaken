@@ -82,10 +82,12 @@ class LifecycleDouble(fx.HostedDouble):
             if path.startswith('compare/'):
                 sha, tip = path[len('compare/'):].split('...')
                 if self.merged:
-                    return {'status': 'identical' if sha == tip else 'ahead', 'base_commit': {'sha': sha},
-                            'merge_base_commit': {'sha': sha}, 'ahead_by': 0 if sha == tip else 1, 'behind_by': 0}
+                    same = sha == tip
+                    return {'status': 'identical' if same else 'ahead', 'base_commit': {'sha': sha},
+                            'merge_base_commit': {'sha': sha}, 'ahead_by': 0 if same else 1, 'behind_by': 0,
+                            'total_commits': 0 if same else 1, 'commits': [] if same else [{'sha': tip}]}
                 return {'status': 'diverged', 'base_commit': {'sha': sha}, 'merge_base_commit': {'sha': 'e' * 40},
-                        'ahead_by': 1, 'behind_by': 1}
+                        'ahead_by': 1, 'behind_by': 1, 'total_commits': 1, 'commits': [{'sha': tip}]}
             checks = self.trunk
             if self.security is not None and path.startswith('commits/' + str(self.remote_head) + '/'):
                 checks = self.security
@@ -419,28 +421,38 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.host.mutations, CLOSURE_MUTATIONS)
 
     def test_closure_refuses_contradictory_remote_identity_evidence(self):
-        real = self.host.gh_json
+        def contradictory_compare(real):
+            def gh_json(*args):
+                if args[0] == 'api' and '/compare/' in args[1]:
+                    sha, tip = args[1].split('/compare/')[1].split('...')
+                    same = sha == tip  # the status says the opposite of what the two commits are
+                    return {'status': 'ahead' if same else 'identical', 'base_commit': {'sha': sha},
+                            'merge_base_commit': {'sha': sha}, 'ahead_by': 1 if same else 0, 'behind_by': 0,
+                            'total_commits': 1 if same else 0, 'commits': [{'sha': tip}] if same else []}
+                return real(*args)
+            return gh_json
 
-        def contradictory_compare(*args):
-            if args[0] == 'api' and '/compare/' in args[1]:
-                sha, tip = args[1].split('/compare/')[1].split('...')
-                same = sha == tip  # the status says the opposite of what the two commits are
-                return {'status': 'ahead' if same else 'identical', 'base_commit': {'sha': sha},
-                        'merge_base_commit': {'sha': sha}, 'ahead_by': 1 if same else 0, 'behind_by': 0}
-            return real(*args)
-
-        def foreign_rows(*args):
-            value = real(*args)
-            if args[0] == 'api' and '/check-runs' in args[1]:
-                for row in value['check_runs']:
-                    row['head_sha'] = 'f' * 40  # successful rows that belong to another commit
-            return value
+        def foreign_rows(real):
+            def gh_json(*args):
+                value = real(*args)
+                if args[0] == 'api' and '/check-runs' in args[1]:
+                    for row in value['check_runs']:
+                        row['head_sha'] = 'f' * 40  # successful rows that belong to another commit
+                return value
+            return gh_json
         for label, replacement in (('contradictory compare', contradictory_compare), ('foreign check rows', foreign_rows)):
             with self.subTest(label):
                 self.delivered()
-                with patch.object(self.host, 'gh_json', replacement):
-                    self.assertNotEqual(self.accept()[1]['phase'], 'CLOSED')
+                with patch.object(self.host, 'gh_json', replacement(self.host.gh_json)):
+                    code, result, _ = self.accept()
+                self.assertEqual((result['phase'], result['reasons']), ('BLOCKED', ['GH_RESPONSE_INVALID']), result)
                 self.assertFalse((self.directory / 'closure-receipt.json').exists())
+                written = list(self.host.mutations)
+                self.assertEqual(written, CLOSURE_MUTATIONS)  # the merge was recorded; nothing else was launched
+                code, result, _ = self.here('resume')  # valid evidence again: recovery by observation
+                self.assertEqual(result['phase'], 'CLOSED', result)
+                self.assertEqual(self.host.mutations, written)  # ready and merge were not dispatched again
+                self.assertTrue((self.directory / 'closure-receipt.json').exists())
                 self.fresh()
 
     def test_a_launch_refused_for_expiry_is_never_redispatched(self):

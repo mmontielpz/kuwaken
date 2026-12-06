@@ -262,31 +262,43 @@ class NativeRemote:
     def contains(self, sha, base):
         """True only when the base branch is observed to contain the commit.
 
-        `ahead` or `identical` alone is not trusted: the comparison must start at this commit, name it as the merge
-        base, and its counts must agree with the status, or the answer is refused as contradictory evidence."""
+        The comparison `sha...tip` must be one coherent answer bound to this commit and to the observed tip, or it is
+        refused as contradictory evidence (never trusted, never read as a plain no):
+          identical  sha == tip; no commits either way; merge base is sha
+          ahead      sha != tip; only the tip side has commits; merge base is sha
+          behind     sha != tip; only sha's side has commits; merge base is the tip
+          diverged   sha != tip; both sides have commits; merge base is neither
+        and always: the comparison starts at sha, counts are exact integers, total_commits equals ahead_by, and a
+        complete commit list (GitHub caps it at 250) ends at the tip."""
         tip = self.ref(self.destination, 'refs/heads/' + base)
         d.require(tip is not None and d.oid(sha), 'REMOTE_BASE_UNKNOWN')
         value = self.api('compare/' + sha + '...' + tip)
         d.require(isinstance(value, dict), 'GH_RESPONSE_INVALID')
         status, origin, merge_base = value.get('status'), value.get('base_commit'), value.get('merge_base_commit')
-        counts = (value.get('ahead_by'), value.get('behind_by'))
-        d.require(status in ('ahead', 'identical', 'behind', 'diverged')
-                  and isinstance(origin, dict) and origin.get('sha') == sha
+        ahead, behind, total, commits = (value.get(k) for k in ('ahead_by', 'behind_by', 'total_commits', 'commits'))
+        d.require(isinstance(status, str) and isinstance(origin, dict) and origin.get('sha') == sha
                   and isinstance(merge_base, dict) and d.oid(merge_base.get('sha'))
-                  and all(type(n) is int and n >= 0 for n in counts), 'GH_RESPONSE_INVALID')
-        if status not in ('identical', 'ahead'):
-            return False
-        d.require((sha == tip) == (status == 'identical') and merge_base['sha'] == sha and counts[1] == 0
-                  and (counts[0] == 0) == (status == 'identical'), 'GH_RESPONSE_INVALID')
-        return True
+                  and all(type(n) is int and n >= 0 for n in (ahead, behind, total))
+                  and type(commits) is list and all(isinstance(c, dict) for c in commits)
+                  and len(commits) <= total and (total > 250 or len(commits) == total) and total == ahead,
+                  'GH_RESPONSE_INVALID')
+        base_sha = merge_base['sha']
+        shapes = {'identical': (sha == tip, ahead == 0 and behind == 0 and base_sha == sha),
+                  'ahead': (sha != tip, ahead > 0 and behind == 0 and base_sha == sha),
+                  'behind': (sha != tip, ahead == 0 and behind > 0 and base_sha == tip),
+                  'diverged': (sha != tip, ahead > 0 and behind > 0 and base_sha not in (sha, tip))}
+        d.require(status in shapes and all(shapes[status]), 'GH_RESPONSE_INVALID')
+        complete = len(commits) == total
+        d.require(not (complete and commits) or commits[-1].get('sha') == tip, 'GH_RESPONSE_INVALID')
+        return status in ('identical', 'ahead')
 
     def commit_checks(self, sha, required):
         """Each required check on one commit as pass, fail or pending. A skipped required check fails."""
         value = self.api('commits/' + sha + '/check-runs?per_page=100')
         try:
             rows = value['check_runs']
-            d.require(type(value['total_count']) is int and value['total_count'] == len(rows),
-                      'CHECK_RUNS_INCOMPLETE')
+            d.require(type(rows) is list and type(value['total_count']) is int, 'GH_RESPONSE_INVALID')
+            d.require(value['total_count'] == len(rows), 'CHECK_RUNS_INCOMPLETE')
             d.require(all(isinstance(r, dict) and r.get('head_sha') == sha for r in rows), 'GH_RESPONSE_INVALID')
             result = {}
             for name in required:

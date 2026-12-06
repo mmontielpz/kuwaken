@@ -1199,37 +1199,64 @@ class RemoteIdentityTests(unittest.TestCase):
             self.remote = native.NativeRemote(self.repo, self.request, self.private)
         self.sha, self.tip = 'a' * 40, 'b' * 40
 
-    def compare(self, status, base=None, merge_base=None, ahead=1, behind=0):
+    def compare(self, status, base=None, merge_base=None, ahead=1, behind=0, total=None, commits=None, tip=None):
+        tip = tip or self.tip
+        total = ahead if total is None else total
+        if commits is None:  # the commits of the tip side, oldest first, ending at the tip
+            commits = [{'sha': 'c' * 40}] * (total - 1) + [{'sha': tip}] if total else []
         return {'status': status, 'base_commit': {'sha': base or self.sha},
-                'merge_base_commit': {'sha': merge_base or self.sha}, 'ahead_by': ahead, 'behind_by': behind}
+                'merge_base_commit': {'sha': merge_base or self.sha}, 'ahead_by': ahead, 'behind_by': behind,
+                'total_commits': total, 'commits': commits}
 
     def contains(self, value, tip=None):
         with patch.object(self.remote, 'ref', lambda *args: tip or self.tip), \
                 patch.object(self.remote, 'api', lambda path: value):
             return self.remote.contains(self.sha, 'main')
 
-    def test_only_a_consistent_ahead_or_identical_comparison_proves_containment(self):
+    def test_a_coherent_comparison_decides_containment_in_all_four_shapes(self):
         self.assertTrue(self.contains(self.compare('ahead')))
-        self.assertTrue(self.contains(self.compare('identical', ahead=0), tip=self.sha))
-        self.assertFalse(self.contains(self.compare('behind', merge_base='c' * 40, ahead=0, behind=2)))  # healthy no
-        self.assertFalse(self.contains(self.compare('diverged', merge_base='c' * 40, ahead=1, behind=2)))
+        self.assertTrue(self.contains(self.compare('ahead', ahead=3)))
+        self.assertTrue(self.contains(self.compare('identical', ahead=0, tip=self.sha), tip=self.sha))
+        self.assertFalse(self.contains(self.compare('behind', merge_base=self.tip, ahead=0, behind=2)))  # healthy no
+        self.assertFalse(self.contains(self.compare('diverged', merge_base='c' * 40, ahead=1, behind=2)))  # healthy no
+        capped = self.compare('ahead', ahead=300, commits=[{'sha': 'c' * 40}] * 250)  # GitHub lists at most 250
+        self.assertTrue(self.contains(capped))  # the list cannot name the tip then; counts and merge base still agree
 
     def test_contradictory_or_missing_identity_evidence_is_rejected_not_trusted(self):
+        other = 'c' * 40
+        drop = lambda value, key: {k: v for k, v in value.items() if k != key}
         for label, value, tip in (
-                ('identical for a different tip', self.compare('identical', ahead=0), None),
-                ('merge base is another commit', self.compare('ahead', merge_base='c' * 40), None),
+                ('identical for a different tip', self.compare('identical', ahead=0, commits=[]), None),
+                ('merge base is another commit', self.compare('ahead', merge_base=other), None),
                 ('merge base is the tip', self.compare('ahead', merge_base=self.tip), None),
-                ('compared from another commit', self.compare('ahead', base='c' * 40), None),
-                ('ahead of itself', self.compare('ahead'), self.sha),
-                ('ahead with nothing ahead', self.compare('ahead', ahead=0), None),
+                ('compared from another commit', self.compare('ahead', base=other), None),
+                ('ahead of itself', self.compare('ahead', tip=self.sha), self.sha),
+                ('ahead with nothing ahead', self.compare('ahead', ahead=0, total=0, commits=[]), None),
                 ('ahead yet behind', self.compare('ahead', ahead=1, behind=2), None),
+                ('commit list names a different tip', self.compare('ahead', commits=[{'sha': other}]), None),
+                ('ahead with zero total_commits', self.compare('ahead', total=0, commits=[]), None),
+                ('total_commits differs from ahead_by', self.compare('ahead', ahead=2, total=3), None),
+                ('complete list shorter than total', self.compare('ahead', ahead=2, commits=[{'sha': self.tip}]), None),
+                ('list longer than total', self.compare('ahead', commits=[{'sha': other}, {'sha': self.tip}]), None),
+                ('commits not a list', dict(self.compare('ahead'), commits={'sha': self.tip}), None),
                 ('negative count', self.compare('ahead', ahead=-1), None),
                 ('count not an integer', dict(self.compare('ahead'), ahead_by='1'), None),
-                ('no base_commit', {k: v for k, v in self.compare('ahead').items() if k != 'base_commit'}, None),
-                ('no merge_base_commit', {k: v for k, v in self.compare('ahead').items()
-                                          if k != 'merge_base_commit'}, None),
+                ('count is a bool', dict(self.compare('ahead'), ahead_by=True), None),
+                ('behind with ahead commits', self.compare('behind', merge_base=self.tip, ahead=1, behind=1), None),
+                ('behind with the wrong merge base', self.compare('behind', merge_base=other, ahead=0, behind=2), None),
+                ('behind for the same commit', self.compare('behind', merge_base=self.sha, ahead=0, behind=1,
+                                                            commits=[]), self.sha),
+                ('diverged for the same commit', self.compare('diverged', merge_base=other, behind=1,
+                                                              tip=self.sha), self.sha),
+                ('diverged with merge base sha', self.compare('diverged', merge_base=self.sha, behind=1), None),
+                ('diverged with merge base tip', self.compare('diverged', merge_base=self.tip, behind=1), None),
+                ('no base_commit', drop(self.compare('ahead'), 'base_commit'), None),
+                ('no merge_base_commit', drop(self.compare('ahead'), 'merge_base_commit'), None),
+                ('no total_commits', drop(self.compare('ahead'), 'total_commits'), None),
+                ('no commits', drop(self.compare('ahead'), 'commits'), None),
                 ('no counts', {'status': 'ahead'}, None),
                 ('unknown status', self.compare('unheard-of'), None),
+                ('status not a string', dict(self.compare('ahead'), status=['ahead']), None),
                 ('not an object', [], None)):
             with self.subTest(label):
                 with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):
@@ -1254,6 +1281,22 @@ class RemoteIdentityTests(unittest.TestCase):
                                 reader()
                         else:
                             self.assertEqual(reader(), expect)  # healthy control
+            for label, value, expect in (('empty collection', {'total_count': 0, 'check_runs': []}, {'ci-gate': 'pending'}),
+                                         ('mapping instead of a list', {'total_count': 0, 'check_runs': {}}, None),
+                                         ('string instead of a list', {'total_count': 0, 'check_runs': ''}, None),
+                                         ('no list', {'total_count': 0, 'check_runs': None}, None),
+                                         ('count is a bool', {'total_count': True, 'check_runs': [None]}, None)):
+                with self.subTest(label):
+                    with patch.object(self.remote, 'api', lambda path: value):
+                        if expect is None:
+                            with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):
+                                reader()
+                        else:
+                            self.assertEqual(reader(), expect)  # healthy control: a well-formed empty answer
+            with patch.object(self.remote, 'api', lambda path: {'total_count': 2, 'check_runs': [
+                    {'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha}]}):
+                with self.assertRaisesRegex(d.Rejected, '^CHECK_RUNS_INCOMPLETE$'):  # a well-formed partial page
+                    reader()
 
 
 if __name__ == '__main__':
