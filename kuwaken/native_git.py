@@ -666,6 +666,7 @@ class GitAdapter:
     # ---- Crash recovery: observe, never re-execute ----
     def recover(self):
         """Reconcile every pending operation against observed Git state. Nothing is re-run."""
+        d.require(not self.journal.failed, 'JOURNAL_APPEND_FAILED')  # an unconfirmed result is not a base to continue from
         outcome = {}
         for operation_id in self.journal.pending():
             status, begin = self.journal.operation(operation_id)

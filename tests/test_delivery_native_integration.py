@@ -223,6 +223,43 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual([e['event'] for e in journal.entries], ['header', 'begin', 'end', 'begin', 'end'])
         self.assertEqual(journal.verify()['entries'], 5)
 
+    def sync_fails_on_end(self, journal, operation):
+        """The `end` entry of this operation is written, then its sync fails: the outcome is unconfirmed."""
+        real = journal.append
+
+        def append(event, **kw):
+            if event == 'end' and kw['operation_id'].endswith(operation + '-a1'):
+                with patch.object(os, 'fsync', side_effect=OSError(5, 'injected')):
+                    return real(event, **kw)
+            return real(event, **kw)
+        return patch.object(journal, 'append', append)
+
+    def test_same_object_retries_after_an_unconfirmed_end_fail_closed_without_a_write_or_git_call(self):
+        journal = self.journal()
+        adapter, executor = self.adapter(journal=journal), None
+        executor = self.executor(adapter=adapter)
+        with self.sync_fails_on_end(journal, 'commit'):
+            with self.assertRaises(OSError):
+                executor.commit()
+        self.assertTrue(journal.failed)
+        sha, size, approvals = self.git('rev-parse', 'HEAD').strip(), self.jpath.stat().st_size, len(self.approvals)
+        with patch.object(adapter, '_run', side_effect=AssertionError('no Git process may be launched')):
+            for name, call in (('executor.commit', executor.commit), ('executor._reconcile', executor._reconcile),
+                               ('adapter.recover', adapter.recover)):
+                with self.subTest(name):
+                    self.rejected(call, 'JOURNAL_APPEND_FAILED')
+        self.assertEqual((self.jpath.stat().st_size, self.git('rev-parse', 'HEAD').strip(), len(self.approvals)),
+                         (size, sha, approvals))
+
+    def test_a_healthy_journal_keeps_its_same_object_behavior(self):
+        journal = self.journal()
+        adapter = self.adapter(journal=journal)
+        executor = self.executor(adapter=adapter)
+        sha = executor.commit()
+        self.assertFalse(journal.failed)
+        self.assertEqual((executor.commit(), adapter.recover()), (sha, {}))
+        self.assertEqual(self.git('rev-list', '--count', 'HEAD').strip(), '2')
+
     def test_committed_delivery_recovers_idempotently_after_pack_refs(self):
         adapter = self.adapter()
         real = adapter._run

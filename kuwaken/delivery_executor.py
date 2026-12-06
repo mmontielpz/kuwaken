@@ -65,6 +65,7 @@ class Executor:
     def _reconcile(self):
         """Verify the durable journal and reconcile interrupted operations; ambiguity blocks."""
         journal = self.git_adapter.journal
+        d.require(not journal.failed, 'JOURNAL_APPEND_FAILED')  # an unconfirmed result is not a base to continue from
         journal.verify()
         if journal.pending():
             self.git_adapter.recover()
