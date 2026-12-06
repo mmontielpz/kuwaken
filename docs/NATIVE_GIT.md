@@ -63,7 +63,8 @@ machine). A torn final line is refused until an explicit `repair_torn_tail=True`
 ## Duplicates and recovery
 
 `operation_id` is the idempotency key. Same id and same intent after `applied` returns
-`REPLAYED` without calling the authorizer or Git; a different intent is
+`REPLAYED` without calling the authorizer or Git (not from an adapter whose journal object saw an unresolved append
+failure: that raises `JOURNAL_APPEND_FAILED` until a fresh journal is loaded); a different intent is
 `OPERATION_ID_CONFLICT`; failed, not-applied and ambiguous ids are retired. After a crash,
 `recover()` observes Git and never re-executes: applied, not applied, or ambiguous.
 Pending or ambiguous operations block new mutations (`JOURNAL_UNRESOLVED`).

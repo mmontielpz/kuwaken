@@ -223,6 +223,117 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual([e['event'] for e in journal.entries], ['header', 'begin', 'end', 'begin', 'end'])
         self.assertEqual(journal.verify()['entries'], 5)
 
+    def sync_fails_on_end(self, journal, operation):
+        """The `end` entry of this operation is written, then its sync fails: the outcome is unconfirmed."""
+        real = journal.append
+
+        def append(event, **kw):
+            if event == 'end' and kw['operation_id'].endswith(operation + '-a1'):
+                with patch.object(os, 'fsync', side_effect=OSError(5, 'injected')):
+                    return real(event, **kw)
+            return real(event, **kw)
+        return patch.object(journal, 'append', append)
+
+    def test_same_object_retries_after_an_unconfirmed_end_fail_closed_without_a_write_or_git_call(self):
+        journal = self.journal()
+        adapter, executor = self.adapter(journal=journal), None
+        executor = self.executor(adapter=adapter)
+        with self.sync_fails_on_end(journal, 'commit'):
+            with self.assertRaises(OSError):
+                executor.commit()
+        self.assertTrue(journal.failed)
+        sha, size, approvals = self.git('rev-parse', 'HEAD').strip(), self.jpath.stat().st_size, len(self.approvals)
+        with patch.object(adapter, '_run', side_effect=AssertionError('no Git process may be launched')), \
+                patch.object(executor, '_git', side_effect=AssertionError('no Git process may be launched')):
+            for name, call in (('executor.commit', executor.commit), ('executor._reconcile', executor._reconcile),
+                               ('executor.prove_commit', lambda: executor.prove_commit(sha)),
+                               ('executor._commit_native', lambda: executor._commit_native(sha)),
+                               ('executor._push_candidate', lambda: executor._push_candidate(sha)),
+                               ('executor._pull_request_candidate', lambda: executor._pull_request_candidate(sha)),
+                               ('adapter.recover', adapter.recover)):
+                with self.subTest(name):
+                    self.rejected(call, 'JOURNAL_APPEND_FAILED')
+        self.assertEqual((self.jpath.stat().st_size, self.git('rev-parse', 'HEAD').strip(), len(self.approvals)),
+                         (size, sha, approvals))
+
+    def test_a_partial_end_write_is_refused_before_the_journal_is_read_again(self):
+        journal = self.journal()
+        adapter = self.adapter(journal=journal)
+        executor = self.executor(adapter=adapter)
+        real_append, real_write = journal.append, os.write
+
+        def partial(fd, data):
+            real_write(fd, data[:len(data) // 2])
+            raise OSError(28, 'injected')
+
+        def append(event, **kw):
+            if event == 'end' and kw['operation_id'].endswith('commit-a1'):
+                with patch.object(os, 'write', partial):
+                    return real_append(event, **kw)
+            return real_append(event, **kw)
+
+        with patch.object(journal, 'append', append):
+            with self.assertRaises(OSError):
+                executor.commit()
+        # a torn tail would make a re-read report JOURNAL_TORN_TAIL: the refusal must come first, on every entry
+        self.rejected(executor._reconcile, 'JOURNAL_APPEND_FAILED')
+        self.rejected(executor.commit, 'JOURNAL_APPEND_FAILED')
+        self.rejected(adapter.recover, 'JOURNAL_APPEND_FAILED')
+
+    def failed_journal(self):
+        journal = self.journal()
+        with patch.object(os, 'fsync', side_effect=OSError(5, 'injected')):
+            with self.assertRaises(OSError):
+                journal.append('denied', operation_id='x1', operation='stage', intent_sha256='a' * 64,
+                               reason='REASON', authorization_id='a1')
+        self.assertTrue(journal.failed)
+        return journal
+
+    def test_remote_step_on_a_failed_journal_observes_writes_and_mutates_nothing(self):
+        journal = self.failed_journal()
+        remote, trap = object(), AssertionError('nothing may run')
+        executor = Executor(self.repo, self.plan, self.approve, SimpleJournal(), remote,
+                            git_adapter=self.adapter(journal=journal))
+        calls = []
+        step = lambda: executor._remote_step('push', {'head_sha': 'a' * 40}, lambda: calls.append('observe'),
+                                             lambda actual: calls.append('mutate'), lambda actual: False)
+        self.rejected(step, 'JOURNAL_APPEND_FAILED')
+        self.assertEqual(calls, [])
+
+    def test_an_adapter_free_executor_refuses_a_failed_native_journal_it_holds(self):
+        journal = self.failed_journal()
+        executor = Executor(self.repo, self.plan, self.approve, journal, None)
+        with patch.object(executor, '_git', side_effect=AssertionError('no Git process may be launched')):
+            self.rejected(lambda: executor.prove_commit('a' * 40), 'JOURNAL_APPEND_FAILED')
+            self.rejected(executor.commit, 'JOURNAL_APPEND_FAILED')
+        healthy = ng.Journal(self.jpath.with_name('healthy.jsonl'), self.request['repository'], self.repo)
+        self.addCleanup(healthy.close)
+        self.rejected(lambda: Executor(self.repo, self.plan, self.approve, healthy, None).prove_commit(self.base),
+                      'COMMIT_IDENTITY_MISMATCH')  # healthy: the guard lets it through to the real check
+
+    def test_a_conforming_host_journal_with_an_unrelated_failed_member_is_not_refused(self):
+        class Host(SimpleJournal):
+            def failed(self):  # an unrelated method of the host's own: not the native append-failure state
+                return False
+
+        executor = Executor(self.repo, self.plan, self.approve, Host(), None)
+        self.rejected(lambda: executor.prove_commit(self.base), 'COMMIT_IDENTITY_MISMATCH')  # past the guard
+
+    def test_load_is_refused_on_a_failed_journal_before_it_can_repair(self):
+        journal = self.failed_journal()
+        with patch.object(os, 'ftruncate', side_effect=AssertionError('no truncate')), \
+                patch.object(os, 'fsync', side_effect=AssertionError('no sync')):
+            self.rejected(lambda: journal._load(True), 'JOURNAL_APPEND_FAILED')
+
+    def test_a_healthy_journal_keeps_its_same_object_behavior(self):
+        journal = self.journal()
+        adapter = self.adapter(journal=journal)
+        executor = self.executor(adapter=adapter)
+        sha = executor.commit()
+        self.assertFalse(journal.failed)
+        self.assertEqual((executor.commit(), adapter.recover()), (sha, {}))
+        self.assertEqual(self.git('rev-list', '--count', 'HEAD').strip(), '2')
+
     def test_committed_delivery_recovers_idempotently_after_pack_refs(self):
         adapter = self.adapter()
         real = adapter._run

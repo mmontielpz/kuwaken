@@ -206,6 +206,7 @@ class Journal:
         self.close()
 
     def _load(self, repair, create=True):
+        d.require(not self.failed, 'JOURNAL_APPEND_FAILED')  # constructor-only: never repair a journal that failed
         size = os.fstat(self.fd).st_size
         d.require(size <= JOURNAL_LIMIT, 'JOURNAL_INVALID')
         data = os.pread(self.fd, size, 0) if size else b''
@@ -666,6 +667,7 @@ class GitAdapter:
     # ---- Crash recovery: observe, never re-execute ----
     def recover(self):
         """Reconcile every pending operation against observed Git state. Nothing is re-run."""
+        d.require(not self.journal.failed, 'JOURNAL_APPEND_FAILED')  # an unconfirmed result is not a base to continue from
         outcome = {}
         for operation_id in self.journal.pending():
             status, begin = self.journal.operation(operation_id)

@@ -849,6 +849,7 @@ class Closure:
 
     def step(self, name, observe, guard, mutate):
         """Observe, and mutate once only when no attempt was ever recorded. Nothing is replayed."""
+        d.require(not self.journal.failed, 'JOURNAL_APPEND_FAILED')  # before any observation: recorded steps may be unconfirmed
         value = observe()
         if value is not None:
             self._done(name, value)
@@ -872,6 +873,7 @@ class Closure:
         return value
 
     def run(self):
+        d.require(not self.journal.failed, 'JOURNAL_APPEND_FAILED')  # before any read or launch: recorded steps may be unconfirmed
         accepted, request = self.accepted, self.request
         candidate, number = accepted['candidate_sha'], accepted['pr_number']
         remote = native.NativeRemote(self.repo, request, str(self.directory))

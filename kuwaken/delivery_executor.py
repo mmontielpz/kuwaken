@@ -10,7 +10,7 @@ import shutil
 import subprocess
 
 from . import delivery as d
-from .native_git import GitAdapter, PROVENANCE_TRAILER, decoded, provenance_token
+from .native_git import GitAdapter, Journal, PROVENANCE_TRAILER, decoded, provenance_token
 
 
 class Executor:
@@ -62,8 +62,15 @@ class Executor:
     def _operation_id(self, operation):
         return '%s-%s-a%d' % (self.plan['digest'], operation, self.attempt)
 
+    def _journal_usable(self):
+        """An unconfirmed result is not a base to continue from: refuse before any read, write or launch."""
+        journals = (self.journal, getattr(self.git_adapter, 'journal', None))
+        d.require(not any(isinstance(journal, Journal) and journal.failed for journal in journals),
+                  'JOURNAL_APPEND_FAILED')  # a host's own journal keeps its own contract
+
     def _reconcile(self):
         """Verify the durable journal and reconcile interrupted operations; ambiguity blocks."""
+        self._journal_usable()
         journal = self.git_adapter.journal
         journal.verify()
         if journal.pending():
@@ -151,6 +158,7 @@ class Executor:
 
     def _commit_native(self, head):
         """Stage and commit through the injected adapter. Never retries a retired operation."""
+        self._journal_usable()
         base = self.request['head_sha']
         adapter = self.git_adapter
         files = {p: dict(s) for p, s in self.plan['authorized_state'].items()}
@@ -176,6 +184,7 @@ class Executor:
         return self.commit()
 
     def commit(self):
+        self._journal_usable()  # also for an executor without an adapter that holds a native journal
         if self.git_adapter is not None:
             self._check_adapter()
             self._reconcile()
@@ -209,6 +218,7 @@ class Executor:
 
     def prove_commit(self, head):
         """Prove the exact candidate against the plan without staging or committing."""
+        self._journal_usable()
         base = self.request['head_sha']
         d.require(d.oid(head) and head != base and self._state() == head, 'COMMIT_IDENTITY_MISMATCH')
         d.require(self.request['base_sha'] == base, 'BASE_MISMATCH')
@@ -231,6 +241,7 @@ class Executor:
         return head
 
     def _remote_step(self, operation, identity, observe, mutate, desired):
+        self._journal_usable()
         d.require(operation in self.request['operations'] and self.remote is not None, 'REMOTE_UNAVAILABLE')
         key = self.plan['digest'] + ':' + operation
         try:
@@ -258,6 +269,7 @@ class Executor:
         return self._push_candidate(self.commit())
 
     def _push_candidate(self, sha):
+        self._journal_usable()
         remote = self.request['remote']
         d.require(remote['expected_ref'] == 'refs/heads/' + self.request['expected_branch'], 'REMOTE_REF_MISMATCH')
         def mutate(actual):
@@ -273,6 +285,7 @@ class Executor:
         return self._pull_request_candidate(self.push())
 
     def _pull_request_candidate(self, sha):
+        self._journal_usable()
         identity = dict(self.request['pull_request'], repository=self.request['repository'],
                         head=self.request['expected_branch'], head_sha=sha)
         def desired(actual):
