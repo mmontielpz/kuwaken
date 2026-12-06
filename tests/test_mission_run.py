@@ -32,7 +32,7 @@ class LifecycleDouble(fx.HostedDouble):
         super().__init__(repo, request)
         self.draft, self.merged, self.base_tip = True, None, request['base_sha']
         self.trunk = {'ci-gate': ('completed', 'success')}
-        self.security, self.trunk_namesakes, self.merge_reads = None, [], 0
+        self.security, self.trunk_namesakes, self.merge_reads, self.reads = None, [], 0, []
         self.tree = self.parents = None
         self.open_rows, self.fail, self.crash, self.deny = [], None, None, None
         self.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
@@ -80,14 +80,26 @@ class LifecycleDouble(fx.HostedDouble):
             if path.startswith('git/commits/'):
                 return {'sha': MERGE, 'tree': {'sha': self.tree}, 'parents': [{'sha': p} for p in self.parents]}
             if path.startswith('compare/'):
-                return {'status': 'ahead' if self.merged else 'diverged'}
+                sha, tip = path[len('compare/'):].split('...')
+                self.reads.append(path)
+                # coherent only for the merge (or the delivered candidate) against the observed trunk tip
+                if self.merged and tip == self.base_tip and sha in (MERGE, self.parents[1]):
+                    same = sha == tip
+                    return {'status': 'identical' if same else 'ahead', 'base_commit': {'sha': sha},
+                            'merge_base_commit': {'sha': sha}, 'ahead_by': 0 if same else 1, 'behind_by': 0,
+                            'total_commits': 0 if same else 1, 'commits': [] if same else [{'sha': tip}]}
+                return {'status': 'diverged', 'base_commit': {'sha': sha}, 'merge_base_commit': {'sha': 'e' * 40},
+                        'ahead_by': 1, 'behind_by': 1, 'total_commits': 1, 'commits': [{'sha': tip}]}
             checks = self.trunk
             if self.security is not None and path.startswith('commits/' + str(self.remote_head) + '/'):
                 checks = self.security
-            rows = [{'name': n, 'status': s, 'conclusion': c} for n, (s, c) in checks.items()]
+            head = path.split('/')[1]  # the commit the rows are read for
+            self.reads.append(path)
+            rows = [{'name': n, 'status': s, 'conclusion': c, 'head_sha': head} for n, (s, c) in checks.items()]
             if path.startswith('commits/' + MERGE + '/'):
                 self.merge_reads += 1
-                rows += [{'name': n, 'status': s, 'conclusion': c} for n, s, c in self.trunk_namesakes]
+                rows += [{'name': n, 'status': s, 'conclusion': c, 'head_sha': head}
+                         for n, s, c in self.trunk_namesakes]
             return {'total_count': len(rows), 'check_runs': rows}
         return super().gh_json(*args)
 
@@ -410,6 +422,61 @@ class LifecycleTests(unittest.TestCase):
         with factory, launch:
             self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
         self.assertEqual(self.host.mutations, CLOSURE_MUTATIONS)
+
+    def assertClosureReadsOnlyTheMerge(self):
+        compares = {p for p in self.host.reads if p.startswith('compare/')}
+        self.assertEqual(compares, {'compare/%s...%s' % (MERGE, MERGE)})  # the merge against the observed tip
+        heads = {p.split('/')[1] for p in self.host.reads if p.startswith('commits/')}
+        self.assertIn(MERGE, heads)
+        self.assertLessEqual(heads, {self.host.parents[1], MERGE})  # never another commit
+
+    def test_closure_reads_remote_identity_only_for_the_merge_and_the_candidate(self):
+        self.delivered()
+        self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
+        self.assertClosureReadsOnlyTheMerge()  # healthy control
+
+    def test_the_double_detects_a_closure_that_asks_about_the_wrong_commit(self):
+        self.delivered()
+        real = self.host.contains
+        with patch.object(self.host, 'contains', lambda sha, base: real(self.host.parents[1], base)):
+            self.assertEqual(self.accept()[1]['phase'], 'CLOSED')  # the lenient double still answers coherently
+        with self.assertRaises(AssertionError):  # but the recorded request shows the candidate was asked about
+            self.assertClosureReadsOnlyTheMerge()
+
+    def test_closure_refuses_contradictory_remote_identity_evidence(self):
+        def contradictory_compare(real):
+            def gh_json(*args):
+                if args[0] == 'api' and '/compare/' in args[1]:
+                    sha, tip = args[1].split('/compare/')[1].split('...')
+                    same = sha == tip  # the status says the opposite of what the two commits are
+                    return {'status': 'ahead' if same else 'identical', 'base_commit': {'sha': sha},
+                            'merge_base_commit': {'sha': sha}, 'ahead_by': 1 if same else 0, 'behind_by': 0,
+                            'total_commits': 1 if same else 0, 'commits': [{'sha': tip}] if same else []}
+                return real(*args)
+            return gh_json
+
+        def foreign_rows(real):
+            def gh_json(*args):
+                value = real(*args)
+                if args[0] == 'api' and '/check-runs' in args[1]:
+                    for row in value['check_runs']:
+                        row['head_sha'] = 'f' * 40  # successful rows that belong to another commit
+                return value
+            return gh_json
+        for label, replacement in (('contradictory compare', contradictory_compare), ('foreign check rows', foreign_rows)):
+            with self.subTest(label):
+                self.delivered()
+                with patch.object(self.host, 'gh_json', replacement(self.host.gh_json)):
+                    code, result, _ = self.accept()
+                self.assertEqual((result['phase'], result['reasons']), ('BLOCKED', ['GH_RESPONSE_INVALID']), result)
+                self.assertFalse((self.directory / 'closure-receipt.json').exists())
+                written = list(self.host.mutations)
+                self.assertEqual(written, CLOSURE_MUTATIONS)  # the merge was recorded; nothing else was launched
+                code, result, _ = self.here('resume')  # valid evidence again: recovery by observation
+                self.assertEqual(result['phase'], 'CLOSED', result)
+                self.assertEqual(self.host.mutations, written)  # ready and merge were not dispatched again
+                self.assertTrue((self.directory / 'closure-receipt.json').exists())
+                self.fresh()
 
     def test_a_launch_refused_for_expiry_is_never_redispatched(self):
         self.delivered()

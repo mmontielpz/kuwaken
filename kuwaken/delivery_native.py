@@ -260,20 +260,62 @@ class NativeRemote:
         return result
 
     def contains(self, sha, base):
-        """True only when the base branch is observed to contain the commit."""
+        """True only when the base branch is observed to contain the commit.
+
+        The comparison `sha...tip` must be one coherent answer bound to this commit and to the observed tip, or it is
+        refused as contradictory evidence (never trusted, never read as a plain no):
+          identical  sha == tip; no commits either way; merge base is sha
+          ahead      sha != tip; only the tip side has commits; merge base is sha
+          behind     sha != tip; only sha's side has commits; merge base is the tip
+          diverged   sha != tip; both sides have commits; merge base is neither
+        and always: the comparison starts at sha, counts are exact integers, total_commits equals ahead_by, and a
+        complete commit list ends at the tip; listed commits are distinct, valid and never the candidate; a list never exceeds the 250-entry cap and
+        is never empty while commits exist. GitHub caps the list at 250, so an `ahead` answer whose list is cut
+        short cannot name the tip: it is confirmed by one reverse comparison of the same two immutable SHAs."""
         tip = self.ref(self.destination, 'refs/heads/' + base)
         d.require(tip is not None and d.oid(sha), 'REMOTE_BASE_UNKNOWN')
         value = self.api('compare/' + sha + '...' + tip)
-        d.require(isinstance(value, dict) and d.text(value.get('status')), 'GH_RESPONSE_INVALID')
-        return value['status'] in ('ahead', 'identical')
+        d.require(isinstance(value, dict), 'GH_RESPONSE_INVALID')
+        status, origin, merge_base = value.get('status'), value.get('base_commit'), value.get('merge_base_commit')
+        ahead, behind, total, commits = (value.get(k) for k in ('ahead_by', 'behind_by', 'total_commits', 'commits'))
+        d.require(isinstance(status, str) and isinstance(origin, dict) and origin.get('sha') == sha
+                  and isinstance(merge_base, dict) and d.oid(merge_base.get('sha'))
+                  and all(type(n) is int and n >= 0 for n in (ahead, behind, total))
+                  and type(commits) is list and all(isinstance(c, dict) for c in commits)
+                  and len(commits) <= min(total, 250) and (total > 250 or len(commits) == total)
+                  and (total == 0 or commits) and total == ahead,
+                  'GH_RESPONSE_INVALID')
+        base_sha = merge_base['sha']
+        shapes = {'identical': (sha == tip, ahead == 0 and behind == 0 and base_sha == sha),
+                  'ahead': (sha != tip, ahead > 0 and behind == 0 and base_sha == sha),
+                  'behind': (sha != tip, ahead == 0 and behind > 0 and base_sha == tip),
+                  'diverged': (sha != tip, ahead > 0 and behind > 0 and base_sha not in (sha, tip))}
+        d.require(status in shapes and all(shapes[status]), 'GH_RESPONSE_INVALID')
+        listed = [c.get('sha') for c in commits]  # head-side commits: distinct, valid, never the candidate itself
+        d.require(all(d.oid(s) for s in listed) and len(set(listed)) == len(listed) and sha not in listed,
+                  'GH_RESPONSE_INVALID')
+        complete = len(commits) == total
+        d.require(not (complete and commits) or commits[-1].get('sha') == tip, 'GH_RESPONSE_INVALID')
+        if status == 'ahead' and not complete:
+            back = self.api('compare/' + tip + '...' + sha)
+            d.require(isinstance(back, dict), 'GH_RESPONSE_INVALID')
+            origin, merge_base = back.get('base_commit'), back.get('merge_base_commit')
+            numbers = (back.get('ahead_by'), back.get('behind_by'), back.get('total_commits'))
+            d.require(type(back.get('commits')) is list and not back['commits'], 'GH_RESPONSE_INVALID')
+            d.require(back.get('status') == 'behind' and isinstance(origin, dict) and origin.get('sha') == tip
+                      and isinstance(merge_base, dict) and merge_base.get('sha') == sha
+                      and all(type(n) is int for n in numbers) and numbers == (0, ahead, 0), 'GH_RESPONSE_INVALID')
+        return status in ('identical', 'ahead')
 
     def commit_checks(self, sha, required):
         """Each required check on one commit as pass, fail or pending. A skipped required check fails."""
         value = self.api('commits/' + sha + '/check-runs?per_page=100')
         try:
             rows = value['check_runs']
-            d.require(type(value['total_count']) is int and value['total_count'] == len(rows),
-                      'CHECK_RUNS_INCOMPLETE')
+            d.require(type(rows) is list and len(rows) <= 100 and type(value['total_count']) is int,
+                      'GH_RESPONSE_INVALID')  # per_page=100
+            d.require(value['total_count'] == len(rows), 'CHECK_RUNS_INCOMPLETE')
+            d.require(all(isinstance(r, dict) and r.get('head_sha') == sha for r in rows), 'GH_RESPONSE_INVALID')
             result = {}
             for name in required:
                 found = [r for r in rows if r['name'] == name]
