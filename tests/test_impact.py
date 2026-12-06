@@ -276,5 +276,153 @@ class PublicationBasis(Repository):
         self.assertIn('    needs: authorize\n', PAGES)
 
 
+class DistributionArtifactSelection(Repository):
+    SHA = 'c' * 40
+    RUN = '123456'
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.tmp / 'runner' / 'distribution-comparison'
+        self.root.mkdir(parents=True)
+        self.script = script(CI, 'Select latest valid distribution artifacts for this run')
+
+    def artifact(self, builder, attempt, run=None, run_attempt=None, sha=None):
+        directory = self.root / ('distribution-%s-%s' % (builder, attempt))
+        directory.mkdir()
+        (directory / 'run.txt').write_text('run=%s\nattempt=%s\nbuilder=%s\n' % (
+            run or self.RUN, run_attempt or attempt, builder), encoding='utf-8')
+        (directory / 'source.txt').write_text((sha or self.SHA) + '\nmore\n', encoding='utf-8')
+        (directory / 'build-inputs.txt').write_text('inputs\n', encoding='utf-8')
+        (directory / 'artifacts.sha256').write_text('', encoding='utf-8')
+        return directory
+
+    def select(self, attempt, **override):
+        env = dict(DISTRIBUTION='success', BUILD_SHA=self.SHA, GITHUB_RUN_ID=self.RUN, GITHUB_RUN_ATTEMPT=str(attempt),
+                   RUNNER_TEMP=str(self.tmp / 'runner'))
+        env.update(override)
+        return self.run_script(self.script, **env)
+
+    def accepted(self, attempt, first, second):
+        code, values, log = self.select(attempt)
+        self.assertEqual(code, 0, log)
+        self.assertEqual(values, {'first': first, 'second': second})
+
+    def refused(self, attempt, **override):
+        code, values, log = self.select(attempt, **override)
+        self.assertNotEqual(code, 0, log)
+        self.assertEqual(values, {})
+
+    def test_first_attempt(self):
+        self.artifact(1, 1)
+        self.artifact(2, 1)
+        self.accepted(1, 'distribution-1-1', 'distribution-2-1')
+
+    def test_partial_rerun_reuses_the_first_attempt(self):
+        self.artifact(1, 1)
+        self.artifact(2, 1)
+        self.accepted(2, 'distribution-1-1', 'distribution-2-1')
+
+    def test_mixed_builder_attempts(self):
+        for builder, attempt in ((1, 1), (2, 1), (2, 2)):
+            self.artifact(builder, attempt)
+        self.accepted(2, 'distribution-1-1', 'distribution-2-2')
+
+    def test_full_rerun_prefers_the_latest_attempt(self):
+        for builder, attempt in ((1, 1), (2, 1), (1, 3), (2, 3)):
+            self.artifact(builder, attempt)
+        self.accepted(3, 'distribution-1-3', 'distribution-2-3')
+
+    def test_numeric_not_lexical_attempt_order(self):
+        for builder in (1, 2):
+            self.artifact(builder, 9)
+            self.artifact(builder, 10)
+        self.accepted(10, 'distribution-1-10', 'distribution-2-10')
+
+    def test_unsuccessful_distribution_is_refused(self):
+        self.artifact(1, 1)
+        self.artifact(2, 1)
+        self.refused(1, DISTRIBUTION='failure')
+        self.refused(1, DISTRIBUTION='skipped')
+
+    def test_invalid_latest_artifact_never_falls_back(self):
+        for builder, attempt in ((1, 1), (2, 1), (1, 2), (2, 2)):
+            self.artifact(builder, attempt)
+        (self.root / 'distribution-2-2' / 'run.txt').write_text('run=%s\nattempt=1\nbuilder=2\n' % self.RUN, encoding='utf-8')
+        self.refused(2)
+        (self.root / 'distribution-2-2' / 'run.txt').write_text('run=%s\nattempt=2\nbuilder=2\n' % self.RUN, encoding='utf-8')
+        (self.root / 'distribution-1-2' / 'artifacts.sha256').unlink()
+        self.refused(2)
+
+    def test_missing_builder_is_refused(self):
+        self.artifact(1, 1)
+        self.refused(1)
+
+    def test_identity_mismatches_are_refused(self):
+        self.artifact(1, 1)
+        self.artifact(2, 1)
+        self.refused(1, GITHUB_RUN_ID='654321')
+        self.refused(1, BUILD_SHA='d' * 40)
+        self.refused(1, BUILD_SHA='C' * 40)
+        self.refused(1, GITHUB_RUN_ID='0')
+        self.refused(0)
+
+    def test_metadata_mismatches_are_refused(self):
+        for builder, attempt, run_attempt in ((1, 1, 2), (2, 1, 2)):
+            with self.subTest(builder=builder):
+                self.setUp()
+                self.artifact(1, 1, run_attempt=run_attempt if builder == 1 else None)
+                self.artifact(2, 1, run_attempt=run_attempt if builder == 2 else None)
+                self.refused(1)
+        self.setUp()
+        self.artifact(1, 1)
+        self.artifact(2, 1)
+        (self.root / 'distribution-2-1' / 'run.txt').write_text('run=%s\nattempt=1\nbuilder=1\n' % self.RUN, encoding='utf-8')
+        self.refused(1)
+        (self.root / 'distribution-2-1' / 'run.txt').write_text('run=%s\nattempt=1\nbuilder=2\nextra\n' % self.RUN, encoding='utf-8')
+        self.refused(1)
+
+    def test_attempt_above_the_current_attempt_is_refused(self):
+        self.artifact(1, 1)
+        self.artifact(2, 1)
+        self.artifact(2, 2)
+        self.refused(1)
+
+    def test_stray_or_malformed_entries_are_refused(self):
+        self.artifact(1, 1)
+        self.artifact(2, 1)
+        for name in ('distribution-3-1', 'distribution-1-0', 'distribution-1-01', 'distribution-1-1x', 'stray'):
+            with self.subTest(name=name):
+                (self.root / name).mkdir()
+                self.refused(1)
+                (self.root / name).rmdir()
+        (self.root / 'stray.txt').write_text('x', encoding='utf-8')
+        self.refused(1)
+
+    def test_symlinks_are_refused(self):
+        self.artifact(1, 1)
+        real = self.artifact(2, 1)
+        self.accepted(1, 'distribution-1-1', 'distribution-2-1')
+        for name in ('run.txt', 'source.txt', 'build-inputs.txt', 'artifacts.sha256'):
+            with self.subTest(name=name):
+                target = real / name
+                saved = target.read_text(encoding='utf-8')
+                target.unlink()
+                (self.tmp / 'elsewhere').write_text(saved, encoding='utf-8')
+                target.symlink_to(self.tmp / 'elsewhere')
+                self.refused(1)
+                target.unlink()
+                target.write_text(saved, encoding='utf-8')
+        real.rename(self.tmp / 'moved')
+        real.symlink_to(self.tmp / 'moved', target_is_directory=True)
+        self.refused(1)
+
+    def test_symlinked_root_is_refused(self):
+        self.artifact(1, 1)
+        self.artifact(2, 1)
+        self.root.rename(self.tmp / 'moved-root')
+        self.root.symlink_to(self.tmp / 'moved-root', target_is_directory=True)
+        self.refused(1)
+
+
 if __name__ == '__main__':
     unittest.main()

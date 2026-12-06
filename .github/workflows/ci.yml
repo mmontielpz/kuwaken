@@ -572,7 +572,7 @@ jobs:
           echo "website_browser=$WEBSITE_BROWSER"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: distribution-*-${{ github.run_attempt }}
+          pattern: distribution-*
           path: ${{ runner.temp }}/distribution-comparison
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -583,19 +583,76 @@ jobs:
         with:
           python-version: '3.14.10'
           architecture: x64
+      - name: Select latest valid distribution artifacts for this run
+        id: distribution_artifacts
+        shell: bash
+        env:
+          DISTRIBUTION: ${{ needs.distribution.result }}
+          BUILD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$DISTRIBUTION" = success
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          [[ "$BUILD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          root="$RUNNER_TEMP/distribution-comparison"
+          test -d "$root"
+          test ! -L "$root"
+          max1=0
+          max2=0
+          shopt -s nullglob dotglob
+          for entry in "$root"/*; do
+            name=${entry##*/}
+            if [[ ! "$name" =~ ^distribution-([12])-([1-9][0-9]*)$ ]]; then
+              echo "unexpected entry: $name"
+              exit 1
+            fi
+            builder=${BASH_REMATCH[1]}
+            attempt=${BASH_REMATCH[2]}
+            test -d "$entry"
+            test ! -L "$entry"
+            test "${#attempt}" -le "${#GITHUB_RUN_ATTEMPT}"
+            test "$attempt" -le "$GITHUB_RUN_ATTEMPT"
+            if test "$builder" = 1; then
+              if test "$attempt" -gt "$max1"; then max1=$attempt; fi
+            else
+              if test "$attempt" -gt "$max2"; then max2=$attempt; fi
+            fi
+          done
+          test "$max1" -ge 1
+          test "$max2" -ge 1
+          for pair in "1 $max1" "2 $max2"; do
+            read -r builder attempt <<< "$pair"
+            dir="$root/distribution-$builder-$attempt"
+            for file in run.txt source.txt build-inputs.txt artifacts.sha256; do
+              test -f "$dir/$file"
+              test ! -L "$dir/$file"
+            done
+            expected=$(printf 'run=%s\nattempt=%s\nbuilder=%s\nx' "$GITHUB_RUN_ID" "$attempt" "$builder")
+            test "$(cat "$dir/run.txt"; printf x)" = "$expected"
+            test "$(head -n1 "$dir/source.txt")" = "$BUILD_SHA"
+          done
+          {
+            echo "first=distribution-1-$max1"
+            echo "second=distribution-2-$max2"
+          } >> "$GITHUB_OUTPUT"
       - name: Compare the two independent wheel builds
         shell: bash
         env:
           BUILD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          FIRST: ${{ steps.distribution_artifacts.outputs.first }}
+          SECOND: ${{ steps.distribution_artifacts.outputs.second }}
         run: |
+          [[ "$FIRST" =~ ^distribution-1-[1-9][0-9]*$ ]]
+          [[ "$SECOND" =~ ^distribution-2-[1-9][0-9]*$ ]]
           test "$(git rev-parse HEAD)" = "$BUILD_SHA"
           reference_source="$RUNNER_TEMP/distribution-reference"
           mkdir "$reference_source"
           reference_sha=ba2d5835b87fc568ffb5c4761710938fa6a8d25f
           git archive "$reference_sha" | tar -x -C "$reference_source"
           cd "$RUNNER_TEMP/distribution-comparison"
-          first="distribution-1-$GITHUB_RUN_ATTEMPT"
-          second="distribution-2-$GITHUB_RUN_ATTEMPT"
+          first="$FIRST"
+          second="$SECOND"
           for builder in "$first" "$second"; do
             test "$(head -n1 "$builder/source.txt")" = "$BUILD_SHA"
             (cd "$builder" && sha256sum --check --strict artifacts.sha256)
