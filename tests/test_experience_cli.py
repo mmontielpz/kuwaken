@@ -48,7 +48,8 @@ UNTOUCHED = {
     # Updated by M05-C consolidated DX remediation (owner-authorized Gate 1): session context, root-probe and prompt-count guidance; was 376f7a599d6e.
     '.agents/skills/kuwaken/SKILL.md': '236f29c38a87c6ce6b2ebe232a91758653e14f0043b0e00ec3def311e12c5199',
     # Updated by FORGI-ENGINEERING-KNOWLEDGE-IMPLEMENTATION-001 (owner-authorized): native references/ bundle support in payload/manifest_files; was ffd9d76d8911.
-    'scripts/install_skill.py': '680d893c7d668e5dfbf6ff5251865399a5291d80b786090bdfba585a0e913cc5',
+    # Updated by Foundation Reset I2 final remediation (owner-authorized): the --skill-target guidance now names the supported `kuwaken init` command; was 680d893c7d66.
+    'scripts/install_skill.py': 'a3dbcd62484bde146b64dccd4952826877e5a76c281050dfb8b2da952450949f',
 }
 
 
