@@ -370,6 +370,59 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.host.mutations, before, 'nothing is dispatched again')
 
     # ---- serialized acceptance publication and closure admission (cooperative directory lock) ----
+    def test_grant_authority_is_bound_to_delivery_and_closure_launches(self):
+        self.delivered()
+        self.assertTrue(self.host.requires_authority and callable(self.host.authority))  # delivery: Mission._live
+        self.host.requires_authority, self.host.authority = False, None
+        self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
+        self.assertTrue(self.host.requires_authority and callable(self.host.authority))  # closure: acceptance expiry
+        self.host.authority()  # healthy control: the acceptance is still live
+
+    def launch_boundary(self, expire):
+        """Closure with the real authority: time passes after the step check and the begin record, before the launch."""
+        state, real, ready = {'expired': False}, run.Closure, self.host.mark_ready
+
+        def factory(repo, directory, *args, **kwargs):
+            expiry = json.loads((directory / 'acceptance.json').read_text())['expires_at']
+            return real(repo, directory, clock=lambda: expiry + 1 if state['expired'] else expiry - 1)
+
+        def launch(number):
+            state['expired'] = expire
+            self.host._authorize()  # the boundary NativeRemote.run applies right before a mutating process
+            return ready(number)
+        return patch.object(run, 'Closure', factory), patch.object(self.host, 'mark_ready', launch)
+
+    def test_expiry_between_the_closure_check_and_the_launch_dispatches_nothing_and_is_not_redispatched(self):
+        self.delivered()
+        factory, launch = self.launch_boundary(True)
+        with factory, launch:
+            self.assertNotEqual(self.accept()[1]['phase'], 'CLOSED')
+        written = list(self.host.mutations)
+        self.assertEqual(written, ['push', 'create'])  # the step check passed, yet nothing mutating was dispatched
+        self.assertTrue(any(e['event'] == 'begin' and e['step'] == 'ready'
+                            for e in map(json.loads, (self.directory / 'closure.jsonl').read_text().splitlines())))
+        self.blocked('CLOSURE_OUTCOME_UNRESOLVED', 'resume')  # recorded attempt: no blind redispatch
+        self.assertEqual(self.host.mutations, written)
+
+    def test_the_same_closure_launch_boundary_dispatches_while_the_acceptance_is_live(self):
+        self.delivered()
+        factory, launch = self.launch_boundary(False)  # healthy control
+        with factory, launch:
+            self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
+        self.assertEqual(self.host.mutations, CLOSURE_MUTATIONS)
+
+    def test_a_launch_refused_for_expiry_is_never_redispatched(self):
+        self.delivered()
+
+        def refuse(number):  # the launch boundary refuses after the attempt was recorded
+            raise run.d.Rejected('GRANT_EXPIRED')
+        with patch.object(self.host, 'mark_ready', refuse):
+            self.assertNotEqual(self.accept()[1]['phase'], 'CLOSED')
+        written = list(self.host.mutations)
+        self.assertEqual(written, ['push', 'create'])  # nothing reached the closure mutations
+        self.blocked('CLOSURE_OUTCOME_UNRESOLVED', 'resume')  # the recorded attempt blocks a blind redispatch
+        self.assertEqual(self.host.mutations, written)
+
     def test_acceptance_publication_refuses_while_the_mission_lock_is_held_and_works_after(self):
         self.delivered()
         with run._mission_lock(self.directory):
