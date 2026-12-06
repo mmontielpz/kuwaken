@@ -3,9 +3,9 @@
 This first delivery component creates plans and checks their current local inputs. It performs no staging, commits, pushes, PRs, merges, inference, authentication, network requests, subprocess execution or file writes. Stdout is the only output destination; callers own storage. No adapter declarations are read or treated as permission. Dependencies are Python 3.9+ standard library only.
 
 ```sh
-python3 -B -m ai_sdlc delivery plan --repo /absolute/repo --input /outside/repo/request.json
-python3 -B -m ai_sdlc delivery verify --repo /absolute/repo --input /outside/repo/plan.json
-python3 -B -m ai_sdlc delivery report --repo /absolute/repo --input /outside/repo/plan.json
+python3 -B -m kuwaken delivery plan --repo /absolute/repo --input /outside/repo/request.json
+python3 -B -m kuwaken delivery verify --repo /absolute/repo --input /outside/repo/plan.json
+python3 -B -m kuwaken delivery report --repo /absolute/repo --input /outside/repo/plan.json
 ```
 
 Save plan stdout outside the target repository. Any added output file inside the repository changes the bound inventory. The commands never create their own output file. `verify` and `report` both revalidate live inputs; report never trusts an earlier receipt. Both accept plan stdout or its standalone `plan` member. Options have the exact order shown. Invalid usage produces sanitized structured evidence.

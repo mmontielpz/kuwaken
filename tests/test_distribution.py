@@ -21,7 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FROZEN_VERIFIER = 'd74ecc8a5e851220cb0e6359f2b226dbcdc63db1bd43830fa952bc61adfd5a9b'
-FRAMEWORK_PREFIX = 'ai_sdlc/_framework/'
+FRAMEWORK_PREFIX = 'kuwaken/_framework/'
 sys.path.insert(0, str(ROOT / 'scripts'))
 import install_skill as installer  # noqa: E402
 
@@ -43,19 +43,19 @@ def cli_modules():
 
 
 def imported_modules(name):
-    """Every ai_sdlc module that one ai_sdlc module imports, including imports inside functions."""
+    """Every kuwaken module that one kuwaken module imports, including imports inside functions."""
     found = set()
-    for node in ast.walk(ast.parse((ROOT / 'ai_sdlc' / (name + '.py')).read_text(encoding='utf-8'))):
+    for node in ast.walk(ast.parse((ROOT / 'kuwaken' / (name + '.py')).read_text(encoding='utf-8'))):
         if isinstance(node, ast.Import):
-            found.update(a.name.split('.')[1] for a in node.names if a.name.startswith('ai_sdlc.'))
+            found.update(a.name.split('.')[1] for a in node.names if a.name.startswith('kuwaken.'))
         elif isinstance(node, ast.ImportFrom):
             if node.level == 1 and node.module:
                 found.add(node.module.split('.')[0])
-            elif node.level == 1 or node.module == 'ai_sdlc':
+            elif node.level == 1 or node.module == 'kuwaken':
                 found.update(a.name for a in node.names)
-            elif node.level == 0 and node.module and node.module.startswith('ai_sdlc.'):
+            elif node.level == 0 and node.module and node.module.startswith('kuwaken.'):
                 found.add(node.module.split('.')[1])
-    return {m for m in found if (ROOT / 'ai_sdlc' / (m + '.py')).is_file()}
+    return {m for m in found if (ROOT / 'kuwaken' / (m + '.py')).is_file()}
 
 
 def installed_product_checks(python, cli, scratch):
@@ -85,11 +85,11 @@ def installed_product_checks(python, cli, scratch):
     # Isolated interpreter: no PYTHONPATH, user site or current directory can supply a checkout module.
     origins = run([str(python), '-I', '-B', '-c',
                    'import importlib,sys,sysconfig\n'
-                   'for n in sys.argv[1:]: importlib.import_module("ai_sdlc" if n=="__init__" else "ai_sdlc."+n) '
+                   'for n in sys.argv[1:]: importlib.import_module("kuwaken" if n=="__init__" else "kuwaken."+n) '
                    'if n!="__main__" else None\n'
                    'print(sysconfig.get_path("purelib"))\n'
                    'for n,m in sorted(sys.modules.items()):\n'
-                   '    if n.split(".")[0]=="ai_sdlc" and getattr(m,"__file__",None): print(m.__file__)',
+                   '    if n.split(".")[0]=="kuwaken" and getattr(m,"__file__",None): print(m.__file__)',
                    *sorted(cli_modules())]).splitlines()
     for origin in origins[1:]:
         check.assertTrue(origin.startswith(origins[0] + os.sep), origin)
@@ -130,7 +130,7 @@ def verify_release_artifacts(output, reference_source, expected_wheel_digest):
         check.assertEqual(len(members), len(set(members)), 'duplicate wheel members')
         check.assertEqual({name[len(FRAMEWORK_PREFIX):] for name in members
                            if name.startswith(FRAMEWORK_PREFIX)}, resources)
-        modules = {name for name in members if name.startswith('ai_sdlc/') and
+        modules = {name for name in members if name.startswith('kuwaken/') and
                    not name.startswith(FRAMEWORK_PREFIX)}
         build_inputs = resources | modules | {'pyproject.toml', 'setup.py'}
         for name in resources:
@@ -157,8 +157,7 @@ def verify_release_artifacts(output, reference_source, expected_wheel_digest):
         python = virtualenv / 'bin/python'
         cli = virtualenv / 'bin/kuwaken'
         package = Path(subprocess.check_output([str(python), '-I', '-c',
-                       'import sysconfig; print(sysconfig.get_path("purelib"))'], text=True).strip()) / 'ai_sdlc'
-        framework = package / '_framework'
+                       'import sysconfig; print(sysconfig.get_path("purelib"))'], text=True).strip()) / 'kuwaken'
 
         wrong = Path(tmp) / wheel.name
         shutil.copyfile(wheel, wrong)
@@ -175,16 +174,22 @@ def verify_release_artifacts(output, reference_source, expected_wheel_digest):
             return {p.relative_to(skill).as_posix(): sha256(p) for p in skill.rglob('*') if p.is_file()}
 
         def install(artifact, source):
-            # The reference is a locally built test fixture, not the authenticated ST-03 wheel.
+            # The reference is a locally built test fixture, not the authenticated ST-03 wheel. It predates the
+            # kuwaken namespace, so each artifact is checked under its own package layout, and replacement or
+            # rollback must leave exactly that one layout installed.
             install_reviewed_wheel(python, artifact, expected_digests[artifact], env, project)
-            for path in framework.rglob('*'):
+            layout = 'kuwaken' if (source / 'kuwaken').is_dir() else 'ai_sdlc'
+            other = 'ai_sdlc' if layout == 'kuwaken' else 'kuwaken'
+            check.assertFalse((package.parent / other).exists(), 'replacement left the other package layout installed')
+            installed = package.parent / layout / '_framework'
+            for path in installed.rglob('*'):
                 if path.is_file():
-                    name = path.relative_to(framework)
+                    name = path.relative_to(installed)
                     check.assertEqual(path.read_bytes(), (source / name).read_bytes(), str(name))
             expected_resources = json.loads((source / 'distribution-manifest.json').read_text())['wheel_framework']
-            check.assertEqual({p.relative_to(framework).as_posix() for p in framework.rglob('*') if p.is_file()},
+            check.assertEqual({p.relative_to(installed).as_posix() for p in installed.rglob('*') if p.is_file()},
                               set(expected_resources))
-            check.assertEqual(sha256(framework / 'scripts/verify_scope.py'), FROZEN_VERIFIER)
+            check.assertEqual(sha256(installed / 'scripts/verify_scope.py'), FROZEN_VERIFIER)
             for name in ('kuwaken', 'ai-sdlc', 'forgi'):
                 subprocess.run([str(cli.with_name(name)), '--version'], env=env, cwd=project, check=True)
 
@@ -219,6 +224,7 @@ def verify_release_artifacts(output, reference_source, expected_wheel_digest):
                         'uninstall', '--yes', 'kuwaken'], env=env, cwd=project, check=True)
         check.assertFalse(cli.exists())
         check.assertFalse(package.exists())
+        check.assertFalse((package.parent / 'ai_sdlc').exists())
         check.assertFalse((project / '.agents/skills/kuwaken').exists())
         check.assertEqual(unrelated.read_text(), 'preserve this file\n')
 
@@ -270,7 +276,7 @@ class PackageDataTests(unittest.TestCase):
 class VersionAndSkillTests(unittest.TestCase):
     def run_cli(self, *args):
         env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
-        return subprocess.run([sys.executable, '-B', '-m', 'ai_sdlc', *args], cwd=ROOT, env=env,
+        return subprocess.run([sys.executable, '-B', '-m', 'kuwaken', *args], cwd=ROOT, env=env,
                               capture_output=True, text=True)
 
     def test_version_flag(self):
@@ -283,20 +289,20 @@ class VersionAndSkillTests(unittest.TestCase):
         self.assertIn('--version', self.run_cli('--help').stdout)
 
     def test_version_matches_pyproject_and_package_init(self):
-        import ai_sdlc
+        import kuwaken
         pyproject = (ROOT / 'pyproject.toml').read_text(encoding='utf-8')
         match = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.M)
         self.assertIsNotNone(match)
-        self.assertEqual(match.group(1), ai_sdlc.__version__)
+        self.assertEqual(match.group(1), kuwaken.__version__)
         done = self.run_cli('--version')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertTrue(done.stdout.startswith(f'kuwaken {ai_sdlc.__version__} '), done.stdout)
+        self.assertTrue(done.stdout.startswith(f'kuwaken {kuwaken.__version__} '), done.stdout)
 
     def test_forgi_distribution_and_dual_cli_entrypoints(self):
         pyproject = (ROOT / 'pyproject.toml').read_text(encoding='utf-8')
         self.assertIn('name = "kuwaken"', pyproject)
-        self.assertIn('forgi = "ai_sdlc.cli:main"', pyproject)
-        self.assertIn('ai-sdlc = "ai_sdlc.cli:main"', pyproject)
+        self.assertIn('forgi = "kuwaken.cli:main"', pyproject)
+        self.assertIn('ai-sdlc = "kuwaken.cli:main"', pyproject)
 
     def test_skill_names_the_cli_and_forbids_self_install(self):
         skill = (ROOT / installer.SKILL / 'SKILL.md').read_text(encoding='utf-8')
@@ -360,10 +366,10 @@ class BuiltWheelTests(unittest.TestCase):
             source = tmp / 'src'
             shutil.copytree(ROOT, source, ignore=shutil.ignore_patterns(
                 '.git', '.venv', 'node_modules', '__pycache__', 'build', '*.egg-info', 'dist'))
-            stale = source / 'build/lib/ai_sdlc/_framework/tasks/old/RESULT.md'
+            stale = source / 'build/lib/kuwaken/_framework/tasks/old/RESULT.md'
             stale.parent.mkdir(parents=True)
             stale.write_text('prior build residue')
-            (source / 'ai_sdlc/local_only.py').write_text('# local build residue')
+            (source / 'kuwaken/local_only.py').write_text('# local build residue')
             built = subprocess.run([sys.executable, '-m', 'pip', 'wheel', '--no-index', '--no-build-isolation', '--no-deps',
                                     '-q', '-w', str(tmp / 'dist'), str(source)], capture_output=True, text=True)
             if built.returncode != 0:
@@ -372,10 +378,10 @@ class BuiltWheelTests(unittest.TestCase):
             site = tmp / 'site'
             with zipfile.ZipFile(wheel) as archive:
                 self.assertEqual([n for n in archive.namelist() if 'website' in Path(n).parts or 'node_modules' in Path(n).parts], [])
-                prefix = 'ai_sdlc/_framework/'
+                prefix = 'kuwaken/_framework/'
                 members = {n[len(prefix):] for n in archive.namelist() if n.startswith(prefix)}
                 self.assertEqual(members, set(inventory()['wheel_framework']))
-                self.assertNotIn('ai_sdlc/local_only.py', archive.namelist())
+                self.assertNotIn('kuwaken/local_only.py', archive.namelist())
                 self.assertEqual(archive.read(prefix + 'scripts/verify_scope.py'),
                                  (ROOT / 'scripts/verify_scope.py').read_bytes())
                 archive.extractall(site)
@@ -395,7 +401,7 @@ class BuiltWheelTests(unittest.TestCase):
                             ['init'], ['init'],
                             ['init', '--repo', str(repo), '--target', 'claude-code', '--check']):
                 command_env = env if command[0] != 'doctor' else {**env, 'PATH': os.environ['PATH']}
-                done = subprocess.run([sys.executable, '-B', '-m', 'ai_sdlc', *command], cwd=repo, env=command_env,
+                done = subprocess.run([sys.executable, '-B', '-m', 'kuwaken', *command], cwd=repo, env=command_env,
                                       capture_output=True, text=True)
                 self.assertEqual(done.returncode, 0, ' '.join(command) + done.stdout + done.stderr)
             self.assertIn(b'/.claude/skills/kuwaken/\n', (repo / '.git/info/exclude').read_bytes())
@@ -413,7 +419,7 @@ class CliModuleCompletenessTests(unittest.TestCase):
                 seen.add(name)
                 pending.extend(imported_modules(name))
         self.assertEqual(sorted(seen - listed), [], 'imported by the CLI but missing from setup.py CLI_MODULES')
-        self.assertEqual(sorted(n for n in listed if not (ROOT / 'ai_sdlc' / (n + '.py')).is_file()), [])
+        self.assertEqual(sorted(n for n in listed if not (ROOT / 'kuwaken' / (n + '.py')).is_file()), [])
 
 
 @unittest.skipUnless(importlib.util.find_spec('setuptools'), 'setuptools is required to build the wheel')
@@ -458,7 +464,7 @@ class InstalledProductTests(unittest.TestCase):
                 'test_each_missing_retirement_prerequisite_retains_the_branch',
                 'test_a_fresh_process_resumes_from_the_mission_directory_alone')]
             run(str(virtualenv / 'bin/python'), '-I', '-B', '-c',
-                'import sys,sysconfig,unittest; sys.path.insert(0, sys.argv[1]); import ai_sdlc.mission_run as m; '
+                'import sys,sysconfig,unittest; sys.path.insert(0, sys.argv[1]); import kuwaken.mission_run as m; '
                 'assert m.__file__.startswith(sysconfig.get_path("purelib")), m.__file__; '
                 'r = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromNames(sys.argv[2:])); '
                 'sys.exit(0 if r.wasSuccessful() and r.testsRun == len(sys.argv[2:]) else 1)',
@@ -469,7 +475,7 @@ class RepositoryPublicIdentityTest(unittest.TestCase):
     """Guard active public-facing repository files against obsolete identity regressions.
 
     Legitimate compatibility aliases (pyproject.toml, scripts/install_skill.py),
-    frozen /1 schema identifiers, internal Python namespace (ai_sdlc), and
+    frozen /1 schema identifiers, internal Python namespace (formerly ai_sdlc), and
     historical records (CHANGELOG.md, QUALIFICATION*.md, tasks/) are intentionally
     excluded from these active-surface checks.
     """

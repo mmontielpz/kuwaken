@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$comment": "Documentation of the contract implemented by ai_sdlc/experience_events.py (EXPERIMENTAL). The runtime validator is hand-written stdlib Python, not driven by this file; tests assert the two agree on enums, required fields and examples. Closed schema: any field or enum change requires a new schema id (/2).",
+  "$comment": "Documentation of the contract implemented by kuwaken/experience_events.py (EXPERIMENTAL). The runtime validator is hand-written stdlib Python, not driven by this file; tests assert the two agree on enums, required fields and examples. Closed schema: any field or enum change requires a new schema id (/2).",
   "title": "ai-sdlc-experience-event/1",
   "type": "object",
   "additionalProperties": false,

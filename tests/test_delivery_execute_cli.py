@@ -11,8 +11,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from ai_sdlc import delivery as d
-from ai_sdlc import native_git as ng
+from kuwaken import delivery as d
+from kuwaken import native_git as ng
 
 ROOT = Path(__file__).resolve().parents[1]
 

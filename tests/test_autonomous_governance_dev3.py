@@ -16,7 +16,7 @@ def run_cli(*args, cwd=ROOT):
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
     env['PYTHONPATH'] = str(ROOT)
     return subprocess.run(
-        [sys.executable, '-B', '-m', 'ai_sdlc', *args],
+        [sys.executable, '-B', '-m', 'kuwaken', *args],
         cwd=cwd,
         env=env,
         capture_output=True,
@@ -26,9 +26,9 @@ def run_cli(*args, cwd=ROOT):
 
 class Dev3VersionAndMetadataTests(unittest.TestCase):
     def test_version_is_2_0_0_dev3_everywhere(self):
-        import ai_sdlc
+        import kuwaken
 
-        self.assertEqual(ai_sdlc.__version__, '2.0.0a1')
+        self.assertEqual(kuwaken.__version__, '2.0.0a1')
         pyproject = (ROOT / 'pyproject.toml').read_text(encoding='utf-8')
         self.assertIn('version = "2.0.0a1"', pyproject)
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')

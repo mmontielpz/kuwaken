@@ -76,7 +76,7 @@ class KnowledgeDistributionAndLifecycleTests(unittest.TestCase):
     def run_init(self, *args):
         env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
         return subprocess.run(
-            [sys.executable, '-B', '-m', 'ai_sdlc', 'init', '--repo', str(self.repo), *args],
+            [sys.executable, '-B', '-m', 'kuwaken', 'init', '--repo', str(self.repo), *args],
             cwd=ROOT, env=env, capture_output=True, text=True,
         )
 

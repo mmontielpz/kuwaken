@@ -16,14 +16,14 @@ Homepage = "https://mmontielpz.github.io/kuwaken/"
 Repository = "https://github.com/mmontielpz/kuwaken"
 
 [project.scripts]
-kuwaken = "ai_sdlc.cli:main"
-forgi = "ai_sdlc.cli:main"
-ai-sdlc = "ai_sdlc.cli:main"
+kuwaken = "kuwaken.cli:main"
+forgi = "kuwaken.cli:main"
+ai-sdlc = "kuwaken.cli:main"
 
 [tool.setuptools]
 include-package-data = false
-packages = ["ai_sdlc", "ai_sdlc._framework"]
-package-dir = {"ai_sdlc" = "ai_sdlc", "ai_sdlc._framework" = "."}
+packages = ["kuwaken", "kuwaken._framework"]
+package-dir = {"kuwaken" = "kuwaken", "kuwaken._framework" = "."}
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

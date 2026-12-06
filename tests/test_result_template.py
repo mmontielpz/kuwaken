@@ -29,7 +29,7 @@ def run_cli(*args):
     env = dict(os.environ)
     env['PYTHONPATH'] = str(ROOT)
     return subprocess.run(
-        [sys.executable, '-B', '-m', 'ai_sdlc', *args],
+        [sys.executable, '-B', '-m', 'kuwaken', *args],
         cwd=ROOT,
         env=env,
         capture_output=True,
@@ -287,7 +287,7 @@ class ResultTemplateTests(unittest.TestCase):
         self.assertFalse(outside.exists())
 
     def test_interrupted_preparation_does_not_publish_receipt_or_resume_over_output(self):
-        from ai_sdlc import result_template
+        from kuwaken import result_template
 
         outside = self.meta / 'partial'
         write = result_template._write_prepared_file
@@ -492,7 +492,7 @@ class WebsiteGeneratedArtifactTests(unittest.TestCase):
         self.assertIn('ignored_baseline_unknown', codes)
 
     def test_ignored_summary_is_deterministic_and_bounded(self):
-        from ai_sdlc.result_template import summarize_ignored
+        from kuwaken.result_template import summarize_ignored
         paths = ['a/b/c.js', 'a/b/d.js', 'a/x.js', 'top.log', 'z/y/1', 'z/y/2', 'z/y/3'] + ['d%d/e/f' % i for i in range(10)]
         listed, more = summarize_ignored(paths, limit=4)
         self.assertEqual(listed, [('z/y', 3), ('a/b', 2), ('.', 1), ('a', 1)])

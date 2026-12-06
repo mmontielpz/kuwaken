@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from ai_sdlc import delivery as d
-from ai_sdlc import native_git as ng
+from kuwaken import delivery as d
+from kuwaken import native_git as ng
 
 ID = 'https://example.invalid/org/repo'
 IDENTITY = ('Native Test', 'native@example.invalid')
@@ -488,7 +488,7 @@ class NativeGitTests(unittest.TestCase):
                     real(cmd, **kw)
                 raise make(cmd)
             return real(cmd, **kw)
-        return patch('ai_sdlc.native_git.subprocess.run', run)
+        return patch('kuwaken.native_git.subprocess.run', run)
 
     def before_git(self, subcommand, action):
         """Run action() once, immediately before the adapter's first `subcommand` Git call."""
@@ -501,7 +501,7 @@ class NativeGitTests(unittest.TestCase):
                 state['done'] = True
                 action()
             return real(cmd, **kw)
-        return patch('ai_sdlc.native_git.subprocess.run', run)
+        return patch('kuwaken.native_git.subprocess.run', run)
 
     def wrapper_git(self, subcommand):
         """A git executable that performs the real command and then exits 1 (nonzero exit after the change)."""
@@ -961,7 +961,7 @@ class NativeGitTests(unittest.TestCase):
         with patch.dict(os.environ, {'AWS_SECRET_ACCESS_KEY': secret, 'GIT_DIR': '/nonexistent', 'GIT_ASKPASS': '/bin/true',
                                      'SSH_AUTH_SOCK': '/x', 'GIT_EXTERNAL_DIFF': '/bin/true'}):
             adapter = self.adapter()
-            with patch('ai_sdlc.native_git.subprocess.run', spy):
+            with patch('kuwaken.native_git.subprocess.run', spy):
                 files = self.write('a.txt', b'one\n')
                 adapter.stage('s1', files)
                 adapter.commit('c1', 'hygiene', files)

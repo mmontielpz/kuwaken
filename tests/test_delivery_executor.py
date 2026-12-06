@@ -8,8 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from ai_sdlc import delivery as d
-from ai_sdlc.delivery_executor import Executor
+from kuwaken import delivery as d
+from kuwaken.delivery_executor import Executor
 
 
 class Journal:
@@ -327,7 +327,7 @@ class ExecutorTests(unittest.TestCase):
                              for command in commands for x in command))
 
     def test_python39_syntax(self):
-        ast.parse(Path(__import__('ai_sdlc.delivery_executor', fromlist=['']).__file__).read_text(), feature_version=(3, 9))
+        ast.parse(Path(__import__('kuwaken.delivery_executor', fromlist=['']).__file__).read_text(), feature_version=(3, 9))
 
 
 if __name__ == '__main__':

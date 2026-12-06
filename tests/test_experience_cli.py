@@ -15,13 +15,13 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import experience_support as sup
-from ai_sdlc import cli, experience
-from ai_sdlc import experience_events as ev
-from ai_sdlc import experience_journal as jr
+from kuwaken import cli, experience
+from kuwaken import experience_events as ev
+from kuwaken import experience_journal as jr
 
 ROOT = sup.ROOT
 BASELINE_USAGE = (
-    'usage: python3 -m ai_sdlc <command> [args]\n'
+    'usage: python3 -m kuwaken <command> [args]\n'
     '  verify|baseline|seal|codes   run scripts/verify_scope.py with the same arguments (verify supports --format summary|json)\n'
     '  doctor                       read-only environment and framework check\n'
     '  status [--repo PATH]         read-only HEAD and active-task report\n'
@@ -48,7 +48,8 @@ UNTOUCHED = {
     # Updated by M05-C consolidated DX remediation (owner-authorized Gate 1): session context, root-probe and prompt-count guidance; was 376f7a599d6e.
     '.agents/skills/kuwaken/SKILL.md': '236f29c38a87c6ce6b2ebe232a91758653e14f0043b0e00ec3def311e12c5199',
     # Updated by FORGI-ENGINEERING-KNOWLEDGE-IMPLEMENTATION-001 (owner-authorized): native references/ bundle support in payload/manifest_files; was ffd9d76d8911.
-    'scripts/install_skill.py': '680d893c7d668e5dfbf6ff5251865399a5291d80b786090bdfba585a0e913cc5',
+    # Updated by Foundation Reset I2 final remediation (owner-authorized): the --skill-target guidance now names the supported `kuwaken init` command; was 680d893c7d66.
+    'scripts/install_skill.py': 'a3dbcd62484bde146b64dccd4952826877e5a76c281050dfb8b2da952450949f',
 }
 
 
@@ -70,7 +71,7 @@ class ExperienceCliCase(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
     def run_cli(self, *args, env=None, cwd=None):
-        done = subprocess.run([sys.executable, '-B', '-m', 'ai_sdlc', *args], capture_output=True, text=True,
+        done = subprocess.run([sys.executable, '-B', '-m', 'kuwaken', *args], capture_output=True, text=True,
                               cwd=cwd or ROOT, env=env or dict(os.environ, PYTHONPATH=str(ROOT)))
         return done.returncode, done.stdout, done.stderr
 
@@ -126,7 +127,7 @@ class Validate(ExperienceCliCase):
         self.assertFalse((self.base / 'pwned').exists())
 
     def test_output_is_always_exactly_two_lines_and_never_carries_control_characters(self):
-        from ai_sdlc import experience_events as events
+        from kuwaken import experience_events as events
         event = sup.chain(1)[0]
         event['run_id'] = 'run-1\n'
         event['event_id'] = events.compute_event_id(event)
@@ -197,21 +198,21 @@ class CompatibilityAndPackaging(ExperienceCliCase):
         self.assertEqual(self.run_cli('--help')[1], cli.USAGE)
 
     def test_other_commands_never_import_the_experience_modules(self):  # CP-05, S-12
-        script = ('import sys\nfrom ai_sdlc import cli\n'
+        script = ('import sys\nfrom kuwaken import cli\n'
                   'for argv in (["doctor"], ["init", "--help"], ["adapter", "list"], ["--help"]):\n'
                   '    cli.main(argv)\n'
                   'print(sorted(m for m in sys.modules if "experience" in m))\n')
         done = subprocess.run([sys.executable, '-B', '-c', script], capture_output=True, text=True, cwd=ROOT,
                               env=dict(os.environ, PYTHONPATH=str(ROOT)))
         self.assertEqual(done.stdout.strip().splitlines()[-1], '[]', done.stdout + done.stderr)
-        used = subprocess.run([sys.executable, '-B', '-c', 'import sys\nfrom ai_sdlc import cli\n'
+        used = subprocess.run([sys.executable, '-B', '-c', 'import sys\nfrom kuwaken import cli\n'
                                'cli.main(["experience", "--help"])\n'
                                'print(sorted(m for m in sys.modules if "experience" in m))\n'],
                               capture_output=True, text=True, cwd=ROOT, env=dict(os.environ, PYTHONPATH=str(ROOT)))
-        self.assertIn('ai_sdlc.experience', used.stdout)
+        self.assertIn('kuwaken.experience', used.stdout)
 
     def test_initializer_imports_the_experience_layer_only_lazily(self):  # CP-05, EXP-01B OD-3
-        tree = ast.parse((ROOT / 'ai_sdlc' / 'initializer.py').read_text(encoding='utf-8'))
+        tree = ast.parse((ROOT / 'kuwaken' / 'initializer.py').read_text(encoding='utf-8'))
         found = []
 
         class Visitor(ast.NodeVisitor):
@@ -251,7 +252,7 @@ class CompatibilityAndPackaging(ExperienceCliCase):
             code, out, err = self.run_cli(*args)
             self.assertEqual(code, 0, (args, err))
         self.assertEqual(before, self.journal.read_bytes())
-        sources = [(ROOT / 'ai_sdlc' / name).read_text(encoding='utf-8') for name in os.listdir(ROOT / 'ai_sdlc')
+        sources = [(ROOT / 'kuwaken' / name).read_text(encoding='utf-8') for name in os.listdir(ROOT / 'kuwaken')
                    if name.endswith('.py') and not name.startswith('experience')]
         for text in sources:
             self.assertNotIn('experience_journal', text)
@@ -263,11 +264,11 @@ class CompatibilityAndPackaging(ExperienceCliCase):
 
     def test_installed_layout_validates_without_a_source_checkout(self):  # clean install / packaging
         site = self.base / 'site-packages'
-        shutil.copytree(ROOT / 'ai_sdlc', site / 'ai_sdlc', ignore=shutil.ignore_patterns('__pycache__', '_framework'))
-        (site / 'ai_sdlc' / '_framework' / 'scripts').mkdir(parents=True)
-        shutil.copy2(ROOT / 'scripts' / 'verify_scope.py', site / 'ai_sdlc' / '_framework' / 'scripts')
+        shutil.copytree(ROOT / 'kuwaken', site / 'kuwaken', ignore=shutil.ignore_patterns('__pycache__', '_framework'))
+        (site / 'kuwaken' / '_framework' / 'scripts').mkdir(parents=True)
+        shutil.copy2(ROOT / 'scripts' / 'verify_scope.py', site / 'kuwaken' / '_framework' / 'scripts')
         for name in ('experience_events', 'experience_journal', 'experience'):
-            self.assertTrue((site / 'ai_sdlc' / (name + '.py')).is_file())
+            self.assertTrue((site / 'kuwaken' / (name + '.py')).is_file())
         # a verify.completed event needs the registry, which is loaded from the installed framework data
         jr.append_event(str(self.journal), sup.sample('verify.completed'), clock=sup.clock)
         self.make(2)
@@ -277,7 +278,7 @@ class CompatibilityAndPackaging(ExperienceCliCase):
                                       cwd=str(self.base))
         self.assertEqual((code, err), (0, ''), out)
         self.assertIn('events=3', out)
-        probe = subprocess.run([sys.executable, '-B', '-c', 'import ai_sdlc, sys; print(ai_sdlc.__file__)'],
+        probe = subprocess.run([sys.executable, '-B', '-c', 'import kuwaken, sys; print(kuwaken.__file__)'],
                                capture_output=True, text=True, cwd=str(self.base), env=env)
         self.assertTrue(probe.stdout.strip().startswith(str(site)), probe.stdout)
 

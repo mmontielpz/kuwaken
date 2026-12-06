@@ -13,9 +13,9 @@ from . import experience_events as ev
 from . import experience_journal as journal
 from .experience_events import ExperienceError
 
-USAGE = ('usage: python3 -B -m ai_sdlc experience validate --journal FILE\n'
-         '       python3 -B -m ai_sdlc experience record --journal FILE --type T --repo-classification C [type fields]\n'
-         '       python3 -B -m ai_sdlc experience record-verify --journal FILE --report FILE --repo-classification C\n'
+USAGE = ('usage: python3 -B -m kuwaken experience validate --journal FILE\n'
+         '       python3 -B -m kuwaken experience record --journal FILE --type T --repo-classification C [type fields]\n'
+         '       python3 -B -m kuwaken experience record-verify --journal FILE --report FILE --repo-classification C\n'
          '  validate        read-only check of an Experience journal (schema, chain, limits); never repairs it\n'
          '  record          append one operator-reported event: task.initialized, task.approval_changed,\n'
          '                  check.operator_run or human.feedback (closed vocabularies; no free text)\n'

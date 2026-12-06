@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from ai_sdlc import cli
+from kuwaken import cli
 
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLE = ROOT / 'examples' / 'first-five-minutes'
@@ -21,9 +21,9 @@ class FirstFiveMinutesTests(unittest.TestCase):
         self.assertIn('name = "kuwaken"', text)
         self.assertIn('requires-python = ">=3.9"', text)
         self.assertIn('dependencies = []', text)
-        self.assertIn('forgi = "ai_sdlc.cli:main"', text)
-        self.assertIn('ai-sdlc = "ai_sdlc.cli:main"', text)
-        self.assertIn('ai_sdlc._framework', text)
+        self.assertIn('forgi = "kuwaken.cli:main"', text)
+        self.assertIn('ai-sdlc = "kuwaken.cli:main"', text)
+        self.assertIn('kuwaken._framework', text)
 
     def test_quickstart_and_example_files_exist(self):
         self.assertTrue((ROOT / 'docs' / 'QUICKSTART.md').is_file())
@@ -49,12 +49,12 @@ class FirstFiveMinutesTests(unittest.TestCase):
             subprocess.run(['git', '-C', str(repo), 'config', 'user.name', 'Example User'], env=env, check=True)
             subprocess.run(['git', '-C', str(repo), 'config', 'user.email', 'example@example.invalid'], env=env, check=True)
 
-            init_apply = subprocess.run([sys.executable, '-B', '-m', 'ai_sdlc', 'init', '--repo', str(repo), '--apply'],
+            init_apply = subprocess.run([sys.executable, '-B', '-m', 'kuwaken', 'init', '--repo', str(repo), '--apply'],
                                         cwd=ROOT, env=env, capture_output=True, text=True)
             self.assertEqual(init_apply.returncode, 0, init_apply.stderr)
             self.assertIn('RESULT: INITIALIZED', init_apply.stdout)
 
-            init_check = subprocess.run([sys.executable, '-B', '-m', 'ai_sdlc', 'init', '--repo', str(repo), '--check'],
+            init_check = subprocess.run([sys.executable, '-B', '-m', 'kuwaken', 'init', '--repo', str(repo), '--check'],
                                         cwd=ROOT, env=env, capture_output=True, text=True)
             self.assertEqual(init_check.returncode, 0, init_check.stderr)
             self.assertIn('RESULT: CHECK_OK', init_check.stdout)
@@ -64,17 +64,17 @@ class FirstFiveMinutesTests(unittest.TestCase):
             base_sha = subprocess.run(['git', '-C', str(repo), 'rev-parse', 'HEAD'],
                                       env=env, capture_output=True, text=True, check=True).stdout.strip()
 
-            doctor = subprocess.run([sys.executable, '-B', '-m', 'ai_sdlc', 'doctor'],
+            doctor = subprocess.run([sys.executable, '-B', '-m', 'kuwaken', 'doctor'],
                                     cwd=ROOT, env=env, capture_output=True, text=True)
             self.assertEqual(doctor.returncode, 0, doctor.stderr)
 
-            status = subprocess.run([sys.executable, '-B', '-m', 'ai_sdlc', 'status', '--repo', str(repo)],
+            status = subprocess.run([sys.executable, '-B', '-m', 'kuwaken', 'status', '--repo', str(repo)],
                                     cwd=ROOT, env=env, capture_output=True, text=True)
             self.assertEqual(status.returncode, 0, status.stderr)
             self.assertIn(base_sha, status.stdout)
 
             record = evidence / 'baseline.json'
-            recorded = subprocess.run([sys.executable, '-B', '-m', 'ai_sdlc', 'baseline', '--repo', str(repo),
+            recorded = subprocess.run([sys.executable, '-B', '-m', 'kuwaken', 'baseline', '--repo', str(repo),
                                        '--out', str(record)], cwd=ROOT, env=env, capture_output=True, text=True)
             self.assertEqual(recorded.returncode, 0, recorded.stdout + recorded.stderr)
 
@@ -91,7 +91,7 @@ class FirstFiveMinutesTests(unittest.TestCase):
             pass_file = evidence / 'result.pass.json'
             pass_file.write_text(json.dumps(pass_data, indent=2), encoding='utf-8')
 
-            pass_verify = subprocess.run([sys.executable, '-B', '-m', 'ai_sdlc', 'verify', '--repo', str(repo),
+            pass_verify = subprocess.run([sys.executable, '-B', '-m', 'kuwaken', 'verify', '--repo', str(repo),
                                           '--result', str(pass_file), '--baseline-record', str(record)],
                                          cwd=ROOT, env=env, capture_output=True, text=True)
             self.assertEqual(pass_verify.returncode, 0, pass_verify.stdout + pass_verify.stderr)
@@ -103,7 +103,7 @@ class FirstFiveMinutesTests(unittest.TestCase):
             blocked_file = evidence / 'result.blocked.json'
             blocked_file.write_text(json.dumps(blocked_data, indent=2), encoding='utf-8')
 
-            blocked_verify = subprocess.run([sys.executable, '-B', '-m', 'ai_sdlc', 'verify', '--repo', str(repo),
+            blocked_verify = subprocess.run([sys.executable, '-B', '-m', 'kuwaken', 'verify', '--repo', str(repo),
                                              '--result', str(blocked_file), '--baseline-record', str(record)],
                                             cwd=ROOT, env=env, capture_output=True, text=True)
             self.assertEqual(blocked_verify.returncode, 2, blocked_verify.stdout + blocked_verify.stderr)
@@ -117,8 +117,8 @@ class FirstFiveMinutesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             site_pkg = tmp_path / 'site-packages'
-            shutil.copytree(ROOT / 'ai_sdlc', site_pkg / 'ai_sdlc')
-            framework_dst = site_pkg / 'ai_sdlc' / '_framework'
+            shutil.copytree(ROOT / 'kuwaken', site_pkg / 'kuwaken')
+            framework_dst = site_pkg / 'kuwaken' / '_framework'
             manifest = json.loads((ROOT / 'distribution-manifest.json').read_text())
             for name in manifest['wheel_framework']:
                 target = framework_dst / name
@@ -131,11 +131,11 @@ class FirstFiveMinutesTests(unittest.TestCase):
             env['PYTHONPATH'] = str(site_pkg)
             subprocess.run(['git', '-C', str(repo), 'init', '-q'], env=env, check=True)
 
-            doctor = subprocess.run([sys.executable, '-B', '-m', 'ai_sdlc', 'doctor'],
+            doctor = subprocess.run([sys.executable, '-B', '-m', 'kuwaken', 'doctor'],
                                     cwd=tmp_path, env=env, capture_output=True, text=True)
             self.assertEqual(doctor.returncode, 0, doctor.stdout + doctor.stderr)
 
-            init_preview = subprocess.run([sys.executable, '-B', '-m', 'ai_sdlc', 'init', '--repo', str(repo)],
+            init_preview = subprocess.run([sys.executable, '-B', '-m', 'kuwaken', 'init', '--repo', str(repo)],
                                           cwd=tmp_path, env=env, capture_output=True, text=True)
             self.assertEqual(init_preview.returncode, 0, init_preview.stdout + init_preview.stderr)
             self.assertIn('RESULT: PREVIEW', init_preview.stdout)

@@ -15,7 +15,7 @@ import unittest.mock
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from ai_sdlc import initializer as init
+from kuwaken import initializer as init
 
 spec = importlib.util.spec_from_file_location('install_skill_f1', ROOT / 'scripts/install_skill.py')
 installer = importlib.util.module_from_spec(spec)

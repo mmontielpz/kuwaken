@@ -17,7 +17,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from ai_sdlc import initializer as init
+from kuwaken import initializer as init
 
 
 def snapshot(root):
@@ -543,7 +543,7 @@ class InitTests(unittest.TestCase):
                                (['--repo', str(self.repo), '--repo', str(self.repo)], 2),
                                (['--repo', str(self.repo), '--force'], 2)):
             before = snapshot(self.repo)
-            result = subprocess.run([sys.executable, '-B', '-m', 'ai_sdlc', 'init', *args],
+            result = subprocess.run([sys.executable, '-B', '-m', 'kuwaken', 'init', *args],
                                     cwd=self.outside, env=env, capture_output=True, timeout=30)
             self.assertEqual(result.returncode, expected, result.stderr)
             self.assertEqual(before, snapshot(self.repo))

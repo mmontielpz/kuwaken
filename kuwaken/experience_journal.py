@@ -4,7 +4,7 @@ EXPERIMENTAL, offline, stdlib only. The journal is written only to an explicit p
 there is no default location, nothing is captured implicitly, and no Lite command reads it.
 
 Safety properties: every path component is opened without following symlinks (descriptor-relative, like
-ai_sdlc/initializer.py); a journal inside a Git work tree is refused unless explicitly allowed; appends
+kuwaken/initializer.py); a journal inside a Git work tree is refused unless explicitly allowed; appends
 take an exclusive advisory lock, fully validate the existing journal, then write exactly one line; any
 malformed, truncated, oversized or chain-broken journal is refused and never repaired or rewritten.
 Integrity checks detect accidental or naive modification; they do not authenticate authorship.

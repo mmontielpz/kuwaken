@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from ai_sdlc import adapters  # noqa: E402
+from kuwaken import adapters  # noqa: E402
 
 PROVIDERS = ('claude-code', 'copilot', 'codex', 'agy')
 CAPABILITIES = ('version_detect', 'skill_install', 'skill_discovery', 'skill_invocation', 'instruction_file',
@@ -60,7 +60,7 @@ def cli_env(**extra):
 
 
 def run_cli(*args, cwd=None, env=None):
-    done = subprocess.run([sys.executable, '-B', '-m', 'ai_sdlc', *args], cwd=cwd, env=env or cli_env(), capture_output=True)
+    done = subprocess.run([sys.executable, '-B', '-m', 'kuwaken', *args], cwd=cwd, env=env or cli_env(), capture_output=True)
     return done.returncode, done.stdout.decode('utf-8', errors='replace'), done.stderr.decode('utf-8', errors='replace')
 
 
@@ -693,7 +693,7 @@ class ReadOnlyAndNoExecution(unittest.TestCase):
         self.assertEqual(tree_digest(ROOT), before)
 
     def test_no_provider_or_credential_or_config_access_in_the_source(self):
-        source = (ROOT / 'ai_sdlc' / 'adapters.py').read_text(encoding='utf-8')
+        source = (ROOT / 'kuwaken' / 'adapters.py').read_text(encoding='utf-8')
         tree = ast.parse(source)
         imports, attrs = set(), set()
         for node in ast.walk(tree):
@@ -714,13 +714,13 @@ class ReadOnlyAndNoExecution(unittest.TestCase):
 
     def test_python_39_syntax_and_standard_library_only(self):
         for name in ('adapters.py', 'cli.py'):
-            path = ROOT / 'ai_sdlc' / name
+            path = ROOT / 'kuwaken' / name
             ast.parse(path.read_text(encoding='utf-8'), feature_version=(3, 9))
         for rel in ('tests/test_adapter_contract.py',):
             ast.parse((ROOT / rel).read_text(encoding='utf-8'), feature_version=(3, 9))
 
     def test_display_rules_match_the_cli_implementation(self):
-        from ai_sdlc import cli
+        from kuwaken import cli
         samples = ['plain', 'with space', 'caf\u00e9', '\u65e5\u672c\u8a9e', '\U0001f642', 'e\u0301'] + ['a%sb' % c for c in UNSAFE]
         samples += ['a\x00b', 'a\x7fb', 'a\ud800b', 'a\u2028b', 'a\u2029b', 'a\u200bb', 'a\u0085b', '']
         for text in samples:
@@ -750,7 +750,7 @@ class ReadOnlyAndNoExecution(unittest.TestCase):
 
 class LauncherDeclarationParity(unittest.TestCase):
     def test_every_launcher_has_a_valid_declaration_and_install_target(self):
-        from ai_sdlc.initializer import NATIVE_LAUNCHERS, _installer
+        from kuwaken.initializer import NATIVE_LAUNCHERS, _installer
 
         targets = _installer().SKILL_TARGETS
         providers = [provider for provider, _ in NATIVE_LAUNCHERS.values()]
@@ -794,7 +794,7 @@ class ProviderProfileAndLauncherTests(unittest.TestCase):
         self.kuwaken_bin.chmod(0o755)
 
     def _capture_grant(self, mission_dir=None, hours=72):
-        from ai_sdlc import mission_run
+        from kuwaken import mission_run
         stdin = io.StringIO('YES\n')
         with mock.patch.dict(os.environ, {'XDG_STATE_HOME': str(self.state)}), \
                 mock.patch('sys.stdin', stdin), mock.patch.object(stdin, 'isatty', return_value=True), \
@@ -804,7 +804,7 @@ class ProviderProfileAndLauncherTests(unittest.TestCase):
                 base='master', approver='Owner', hours=hours, attempts=2)
 
     def _run_cli_inproc(self, argv, tty=True, which_map=None, run_result=None, run_side_effect=None):
-        from ai_sdlc import cli
+        from kuwaken import cli
         out, err = io.StringIO(), io.StringIO()
         stdin = io.StringIO()
         wmap = which_map if which_map is not None else {'copilot': '/usr/bin/copilot', 'kuwaken': str(self.kuwaken_bin)}
@@ -986,7 +986,7 @@ class ProviderProfileAndLauncherTests(unittest.TestCase):
     def test_codex_launcher_preserves_effective_policy_and_blocks_unclassified_policy(self):
         commands = ['codex', '--repo', str(self.repo), '--mode', 'observe']
         native = {'codex': '/usr/bin/codex', 'kuwaken': str(self.kuwaken_bin)}
-        with mock.patch('ai_sdlc.mission_run._codex_config', return_value=(
+        with mock.patch('kuwaken.mission_run._codex_config', return_value=(
                 {'default_permissions': ':read-only', 'approval_policy': 'never'}, None)) as inspect:
             code, _, error, run_mock = self._run_cli_inproc(commands, which_map=native)
             self.assertEqual(code, 0, error)
@@ -996,7 +996,7 @@ class ProviderProfileAndLauncherTests(unittest.TestCase):
             self.assertEqual(run_mock.call_args.kwargs['env']['KUWAKEN_PROVIDER'], 'codex')
             self.assertIn('POLICY_ONLY', error)
             self.assertIn('UNKNOWN', error)
-        with mock.patch('ai_sdlc.mission_run._codex_config', return_value=(
+        with mock.patch('kuwaken.mission_run._codex_config', return_value=(
                 {'default_permissions': ':workspace', 'approval_policy': 'never'}, None)):
             code, _, error, run_mock = self._run_cli_inproc(commands, which_map=native)
             self.assertEqual(code, 2)
@@ -1016,7 +1016,7 @@ class ProviderProfileAndLauncherTests(unittest.TestCase):
                   'permissions': {'bounded': {'filesystem': {':minimal': 'read',
                                                            str(self.repo / 'a.txt'): 'write'}}}}
         args = ['codex', '--repo', str(self.repo), '--mission', str(directory), '--mode', 'implement']
-        with mock.patch('ai_sdlc.mission_run._codex_config', return_value=(config, None)) as inspect:
+        with mock.patch('kuwaken.mission_run._codex_config', return_value=(config, None)) as inspect:
             code, _, error, _ = self._run_cli_inproc(args, which_map=mapping, run_side_effect=dispatch)
             self.assertEqual(code, 0, error)
             inspect.assert_called_once()
@@ -1025,7 +1025,7 @@ class ProviderProfileAndLauncherTests(unittest.TestCase):
             self.assertEqual(model.call_args.kwargs['env']['KUWAKEN_GRANT_SHA256'], captured['digest'])
 
     def test_codex_implementation_rejects_expired_or_rebound_grant_before_native_probe(self):
-        from ai_sdlc import mission_run
+        from kuwaken import mission_run
         self._capture_grant()
         real_git = subprocess.run
         mapping = {'codex': '/usr/bin/codex', 'kuwaken': str(self.kuwaken_bin), 'git': shutil.which('git')}
@@ -1035,8 +1035,8 @@ class ProviderProfileAndLauncherTests(unittest.TestCase):
             return real_git(argv, **options)
 
         args = ['codex', '--repo', str(self.repo), '--mode', 'implement']
-        with mock.patch('ai_sdlc.mission_run._codex_config') as inspect:
-            with mock.patch('ai_sdlc.mission.Mission._live',
+        with mock.patch('kuwaken.mission_run._codex_config') as inspect:
+            with mock.patch('kuwaken.mission.Mission._live',
                             side_effect=mission_run.d.Rejected('GRANT_EXPIRED')):
                 code, _, error, _ = self._run_cli_inproc(args, which_map=mapping, run_side_effect=git_only)
                 self.assertEqual(code, 2)
@@ -1200,7 +1200,7 @@ class ProviderProfileAndLauncherTests(unittest.TestCase):
         self.assertIn('timestamps alone do not prove session identity', err)
 
     def test_path_precedence_bare_kuwaken_no_auto_update_and_folder_trust_limitation(self):
-        from ai_sdlc import cli
+        from kuwaken import cli
 
         # PATH precedence: even when bin_dir already appears later behind a shadow binary, bin_dir moves to index 0
         shadow_dir = self.base / 'shadow'

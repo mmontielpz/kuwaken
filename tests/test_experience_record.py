@@ -17,9 +17,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import experience_support as sup
-from ai_sdlc import experience
-from ai_sdlc import experience_events as ev
-from ai_sdlc import experience_journal as jr
+from kuwaken import experience
+from kuwaken import experience_events as ev
+from kuwaken import experience_journal as jr
 
 ROOT = sup.ROOT
 USAGE_PREFIX = 'BLOCKED: usage\n'
@@ -73,7 +73,7 @@ def closed_stdout():
 
 EMBEDDED_HOST = '''
 import json, os, stat, sys
-from ai_sdlc import experience
+from kuwaken import experience
 argv = json.loads(sys.argv[1])
 sys.stdin.readline()                      # wait until the parent has closed the reading end of stdout
 before = len(os.listdir('/proc/self/fd'))
@@ -474,7 +474,7 @@ class RecordSpecialFiles(unittest.TestCase):
             fifo = Path(temp) / 'fifo.jsonl'
             os.mkfifo(fifo)
             for path in (fifo, Path('/dev/null'), Path(temp)):
-                command = [sys.executable, '-B', '-m', 'ai_sdlc', 'experience', 'record', '--journal', str(path),
+                command = [sys.executable, '-B', '-m', 'kuwaken', 'experience', 'record', '--journal', str(path),
                            '--repo-classification', 'synthetic', *INIT]
                 try:
                     done = subprocess.run(command, cwd=str(ROOT), capture_output=True, text=True, timeout=20,
@@ -488,7 +488,7 @@ class RecordRealStdoutFailures(unittest.TestCase):
     """Real processes (no mocks): a closed or broken stdout after the append is not a refusal (P1 fix)."""
 
     def command(self, journal):
-        return [sys.executable, '-B', '-m', 'ai_sdlc', 'experience', 'record', '--journal', str(journal),
+        return [sys.executable, '-B', '-m', 'kuwaken', 'experience', 'record', '--journal', str(journal),
                 '--repo-classification', 'synthetic', *CHECK]
 
     def test_an_embedding_host_keeps_its_descriptors(self):  # repeated calls, real fd 1 with no reader

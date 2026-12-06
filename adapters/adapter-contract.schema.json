@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "ai-sdlc-adapter/1",
   "title": "AI-SDLC Lite provider adapter declaration (no execution authority)",
-  "description": "Declarative, provider-neutral description of what repository records say about a coding-agent provider. It never runs a provider, probes a version, or grants authority. The validator in ai_sdlc/adapters.py reads x-vocabulary as the single source of the allowed names and enforces the rules in x-rules.",
+  "description": "Declarative, provider-neutral description of what repository records say about a coding-agent provider. It never runs a provider, probes a version, or grants authority. The validator in kuwaken/adapters.py reads x-vocabulary as the single source of the allowed names and enforces the rules in x-rules.",
   "type": "object",
   "additionalProperties": false,
   "required": [

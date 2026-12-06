@@ -14,14 +14,14 @@ and the [Godot adapter](https://github.com/mmontielpz/kuwaken/blob/main/adapters
 | --- | --- |
 | `adapter-contract.schema.json` | Field definitions and the single source of the allowed names (`x-vocabulary`) |
 | `agents/<provider>/provider-adapter.json` | One declaration each for `claude-code`, `copilot` and `codex` |
-| `../ai_sdlc/adapters.py` | Read-only validator and matrix renderer (standard library only) |
+| `../kuwaken/adapters.py` | Read-only validator and matrix renderer (standard library only) |
 
 ## Commands (read-only)
 
 ```bash
-python3 -m ai_sdlc adapter list
-python3 -m ai_sdlc adapter validate [--config FILE --project DIR]
-python3 -m ai_sdlc adapter matrix [--json]
+python3 -m kuwaken adapter list
+python3 -m kuwaken adapter validate [--config FILE --project DIR]
+python3 -m kuwaken adapter matrix [--json]
 kuwaken adapter profile --provider copilot [--repo PATH] [--mission DIR] [--evidence DIR] [--mode observe|implement] [--allow-kuwaken] [--format command|json]
 ```
 
@@ -34,7 +34,7 @@ loaded. None of these `adapter` commands executes a provider, uses the network, 
 kuwaken copilot [--repo PATH] [--mission DIR] [--evidence DIR] [--allow-kuwaken] [--no-auto-update]
 ```
 
-`kuwaken copilot` reuses the same read-only General Adapter profile derivation (`derive_profile` in `ai_sdlc/adapters.py`) and launches the resolved native `copilot` CLI in an interactive terminal without touching `~/.copilot/`:
+`kuwaken copilot` reuses the same read-only General Adapter profile derivation (`derive_profile` in `kuwaken/adapters.py`) and launches the resolved native `copilot` CLI in an interactive terminal without touching `~/.copilot/`:
 
 - **Absent grant:** defaults to `observe` (zero `write(...)` rules; never silently escalates permissions).
 - **Valid persisted Gate 1 grant:** selects `implement` (`POLICY_ONLY`, grant-bound `<digest>`) with `write(<abs-path>)` scoped strictly to `grant.json`'s `allowed_paths`, injecting non-authoritative `KUWAKEN_*` session context and placing the active `kuwaken` executable directory at index 0 of child `PATH`.

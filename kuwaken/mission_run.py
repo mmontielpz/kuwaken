@@ -154,8 +154,8 @@ def _program():
     invoked = sys.argv[0] if sys.argv else ''
     if os.path.basename(invoked) in ('kuwaken', 'ai-sdlc', 'forgi') and os.path.isfile(invoked):
         return shlex.quote(os.path.abspath(invoked))
-    if invoked.endswith(os.path.join('ai_sdlc', '__main__.py')):
-        return shlex.quote(sys.executable) + ' -m ai_sdlc'
+    if invoked.endswith(os.path.join('kuwaken', '__main__.py')):
+        return shlex.quote(sys.executable) + ' -m kuwaken'
     return 'kuwaken'
 
 
@@ -1617,7 +1617,7 @@ def _create_verify_runner(repo, directory, captured, verification):
         '    sys.stderr.write("verify-runner: runner path mismatch\\n")\n'
         '    sys.exit(2)\n'
         f'sys.path.insert(0, {kuwaken_root!r})\n'
-        'from ai_sdlc import mission_run\n'
+        'from kuwaken import mission_run\n'
         'sys.exit(mission_run.run_verify_runner(\n'
         f'    {str(runner)!r}, {str(directory)!r}, {str(repo)!r},\n'
         f'    {captured["digest"]!r}, {captured["base_sha"]!r}, {captured["branch"]!r},\n'

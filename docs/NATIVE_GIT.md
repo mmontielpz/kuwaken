@@ -1,6 +1,6 @@
 # Native Git adapter and execution journal (V2-04G)
 
-`ai_sdlc/native_git.py` is an opt-in, provider-neutral library for **local** Git
+`kuwaken/native_git.py` is an opt-in, provider-neutral library for **local** Git
 operations. It adds no CLI, no remote operation and no dependency, and it leaves the
 `ai-sdlc-delivery/1` planner and the V2-04F executor unchanged. Approval, journal
 storage and exclusive repository access are host responsibilities; the library does

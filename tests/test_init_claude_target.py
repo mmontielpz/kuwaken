@@ -5,6 +5,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import sys
@@ -15,7 +16,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from ai_sdlc import initializer as init
+from kuwaken import initializer as init
 
 LEGACY = '.agents/skills/kuwaken'
 CLAUDE = '.claude/skills/kuwaken'
@@ -188,6 +189,35 @@ class ClaudeTargetTests(unittest.TestCase):
             code = mod.main(['--target', str(self.repo), '--skill-target', 'claude-code', '--dry-run'])
         self.assertEqual(code, 1)
         self.assertFalse((self.repo / '.claude').exists())
+
+
+    def test_skill_target_message_names_a_supported_command(self):
+        """The recovery guidance must be a command `kuwaken init` actually accepts, not a stale module name."""
+        spec = importlib.util.spec_from_file_location('install_skill_w', ROOT / 'scripts/install_skill.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            code = mod.main(['--target', str(self.repo), '--skill-target', 'claude-code', '--dry-run'])
+        self.assertEqual(code, 1)
+        message = out.getvalue()
+        self.assertNotIn('ai_sdlc', message)
+        match = re.search(r'`(kuwaken init [^`]+)`', message)
+        self.assertIsNotNone(match, message)
+        words = match.group(1).split()
+        self.assertEqual(words[:2], ['kuwaken', 'init'])
+        self.assertEqual(words[-1], '--apply')
+        words[words.index('PATH')] = str(self.repo)
+        parsed = init._parse(words[2:])
+        self.assertIsNotNone(parsed, words)
+        self.assertEqual((parsed[1], parsed[2]), ('apply', 'claude-code'))
+        # The same command, previewed, is accepted and writes nothing.
+        before = tree(self.repo)
+        preview = words[2:-1] + ['--dry-run']
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            self.assertEqual(init.main(preview), 0, err.getvalue())
+        self.assertEqual(tree(self.repo), before)
 
 
 if __name__ == '__main__':

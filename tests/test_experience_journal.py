@@ -16,9 +16,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import experience_support as sup
-from ai_sdlc import experience_events as ev
-from ai_sdlc import experience_journal as jr
-from ai_sdlc.experience_events import ExperienceError
+from kuwaken import experience_events as ev
+from kuwaken import experience_journal as jr
+from kuwaken.experience_events import ExperienceError
 
 ROOT = sup.ROOT
 
@@ -556,8 +556,8 @@ class LockingAndFailures(JournalCase):
             sys.path.insert(0, %r)
             sys.path.insert(0, %r)
             import experience_support as sup
-            from ai_sdlc import experience_journal as jr
-            from ai_sdlc.experience_events import ExperienceError
+            from kuwaken import experience_journal as jr
+            from kuwaken.experience_events import ExperienceError
             done, other, codes = 0, 0, collections.Counter()
             for _ in range(200):
                 try:
@@ -653,8 +653,8 @@ class AncestorMarker(JournalCase):
             sys.path.insert(0, %r)
             sys.path.insert(0, %r)
             import experience_support as sup
-            from ai_sdlc import experience_journal as jr
-            from ai_sdlc.experience_events import ExperienceError
+            from kuwaken import experience_journal as jr
+            from kuwaken.experience_events import ExperienceError
             for _ in sys.stdin:
                 done, codes = 0, collections.Counter()
                 for _ in range(%d):
@@ -724,7 +724,7 @@ class SpecialFileValidation(unittest.TestCase):
         self.base = Path(self.temp.name)
 
     def validate(self, path):
-        command = [sys.executable, '-B', '-m', 'ai_sdlc', 'experience', 'validate', '--journal', str(path)]
+        command = [sys.executable, '-B', '-m', 'kuwaken', 'experience', 'validate', '--journal', str(path)]
         try:
             done = subprocess.run(command, cwd=str(ROOT), capture_output=True, text=True, timeout=20,
                                   stdin=subprocess.DEVNULL)

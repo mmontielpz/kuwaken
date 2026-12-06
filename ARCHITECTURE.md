@@ -30,7 +30,7 @@ The canonical definition is the Markdown contract set (`AGENTS.md`, `WORKFLOW.md
 | # | Component | Role | State in this checkout |
 |---|---|---|---|
 | 1 | **Universal Skill** | Bound → Observe → Verify, two human gates, controlled autonomy, honest PASS/PARTIAL/BLOCKED/UNKNOWN | *Exists* (documents plus `SKILL.md`). Instruction-only. |
-| 2 | **CLI** `python3 -B -m ai_sdlc` | `init`, `doctor`, `status`, `adapter`, verifier passthrough | Entry point exists. `init` previews the shared offline installer bundle by default, writes only with `--apply`, and verifies with `--check`. `doctor` and `status` are read-only; `adapter` validates declarations without provider execution. `verify`, `baseline`, `seal` and `codes` retain the existing verifier behavior. |
+| 2 | **CLI** `python3 -B -m kuwaken` | `init`, `doctor`, `status`, `adapter`, verifier passthrough | Entry point exists. `init` previews the shared offline installer bundle by default, writes only with `--apply`, and verifies with `--check`. `doctor` and `status` are read-only; `adapter` validates declarations without provider execution. `verify`, `baseline`, `seal` and `codes` retain the existing verifier behavior. |
 | 3 | **Agent adapters** (Claude Code, Codex, Copilot, Agy) | A few lines each: where the Skill is found, which instruction file the agent reads, which native permission or sandbox features apply | Copilot: install path *exists* and was observed live. Codex: dedicated adapter **implemented** at `adapters/agents/codex/`; first targeted qualification agent under CODEX-002–004. **ADAPTER_READY** (`CODEX_ADAPTER_READY`) means declaration validation, **not RUNTIME_QUALIFIED**; smoke/deep qualification remains NOT_RUN. Historical explicit invocation is not runtime qualification. Claude Code: **none** (it has acted as an executor, not a qualified target). Agy: **identity unverified**, see below. |
 | 4 | **Project adapters** | Declarative description of one project: build, test and lint commands, data and network rules, protected paths, recovery command | Generic Godot adapter implemented and uncommitted under `adapters/godot/` (reported configuration-level ADAPTER_READY only). General project-schema loading and Private Project A declaration remain planned; core path fields already exist. |
 
@@ -63,7 +63,7 @@ Codex and Godot adapters independently reference the same BOV contracts and veri
 This remains a future proposal. V2-04 init generates no project adapter or task
 context and consumes neither. It uses `scripts/install_skill.py` for the canonical
 payload, manifest format, manifest validation and manifest-first write ordering;
-`ai_sdlc/initializer.py` supplies provider-neutral planning and descriptor-relative
+`kuwaken/initializer.py` supplies provider-neutral planning and descriptor-relative
 exclusive creation. It never calls the legacy provider preflight/readiness path.
 Exact matching installations are no-ops; conflicts and partial installations are
 preserved and refused. Ordinary Git roots only are supported initially, on hosts

@@ -15,9 +15,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_delivery_native_integration as fx  # noqa: E402  (module import: its cases are not collected twice)
 
-from ai_sdlc import delivery as d  # noqa: E402
-from ai_sdlc import delivery_native as native  # noqa: E402
-from ai_sdlc import mission_run as run  # noqa: E402
+from kuwaken import delivery as d  # noqa: E402
+from kuwaken import delivery_native as native  # noqa: E402
+from kuwaken import mission_run as run  # noqa: E402
 
 MERGE = 'e' * 40
 CLOSURE_MUTATIONS = ['push', 'create', 'ready', 'merge']
@@ -117,12 +117,12 @@ from unittest.mock import patch
 sys.path[:0] = [sys.argv[1], sys.argv[2]]
 spec = json.loads(Path(sys.argv[3]).read_text())
 import test_mission_run as t
-from ai_sdlc import cli
+from kuwaken import cli
 host = t.LifecycleDouble(Path(spec['repo']), spec['request'])
 vars(host).update(spec['state'])
 host.trunk = {'ci-gate': ('completed', 'success')}
 out = io.StringIO()
-with patch('ai_sdlc.delivery_native.NativeRemote', return_value=host), redirect_stdout(out):
+with patch('kuwaken.delivery_native.NativeRemote', return_value=host), redirect_stdout(out):
     cli.main(spec['argv'])
 print(json.dumps({'result': json.loads(out.getvalue().splitlines()[-1]), 'mutations': host.mutations}))
 """
@@ -160,10 +160,10 @@ class LifecycleTests(unittest.TestCase):
             double.request = request  # the real adapter is built for the plan in hand
             return double
 
-        with patch('ai_sdlc.delivery_native.NativeRemote', side_effect=bound), \
+        with patch('kuwaken.delivery_native.NativeRemote', side_effect=bound), \
                 patch('sys.stdin', stdin), patch.object(stdin, 'isatty', return_value=tty), \
                 fx.redirect_stdout(out), fx.redirect_stderr(err):
-            from ai_sdlc import cli
+            from kuwaken import cli
             code = cli.main(['mission', *argv])
         # The terminal summary is always on stderr; anything before it would be a prompt or notice.
         prompts, found, rest = err.getvalue().partition('KUWAKEN mission:')
@@ -599,7 +599,7 @@ class LifecycleTests(unittest.TestCase):
         stdin = fx.io.StringIO('YES\n')
         with patch('sys.stdin', stdin), patch.object(stdin, 'isatty', return_value=True), \
                 fx.redirect_stderr(fx.io.StringIO()):
-            from ai_sdlc import cli
+            from kuwaken import cli
             self.assertEqual(cli.main(['mission', 'grant', '--repo', str(self.repo), '--mission-text', 'x',
                                        '--allow', 'a.txt', '--check', 'ci-gate', '--base', 'master',
                                        '--attempts', '3']), 2)
@@ -620,7 +620,7 @@ class LifecycleTests(unittest.TestCase):
             return self.host
 
         err = fx.io.StringIO()
-        with patch('ai_sdlc.delivery_native.NativeRemote', side_effect=bound), fx.redirect_stderr(err):
+        with patch('kuwaken.delivery_native.NativeRemote', side_effect=bound), fx.redirect_stderr(err):
             result = run.wait(self.repo, self.directory, seconds, clock=lambda: now[0], sleep=sleep, **kwargs)
         return result, err.getvalue(), now[0]
 
@@ -650,7 +650,7 @@ class LifecycleTests(unittest.TestCase):
 
     def refused_usage(self, *more):
         with fx.redirect_stderr(fx.io.StringIO()):
-            from ai_sdlc import cli
+            from kuwaken import cli
             return cli.main(['mission', 'resume', '--repo', str(self.repo), *more])
 
     # ---- terminal outcomes ----
@@ -1062,9 +1062,9 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse((self.directory / 'acceptance.json').exists())
 
     def invoke_usage(self, *argv):
-        from ai_sdlc import cli
+        from kuwaken import cli
         tty, out, err = fx.io.StringIO('YES\nYES\n'), fx.io.StringIO(), fx.io.StringIO()
-        with patch('ai_sdlc.delivery_native.NativeRemote', return_value=self.host), patch('sys.stdin', tty), \
+        with patch('kuwaken.delivery_native.NativeRemote', return_value=self.host), patch('sys.stdin', tty), \
                 patch.object(tty, 'isatty', return_value=True), fx.redirect_stdout(out), fx.redirect_stderr(err):
             code = cli.main(['mission', *argv])
         return code, out.getvalue(), err.getvalue()
@@ -1607,7 +1607,7 @@ class ReconciliationTests(unittest.TestCase):
         request['pull_request']['base'] = 'master'
         plan = self.plan
         (self.delivery / 'delivery-plan.json').write_bytes(d.canonical(plan) + b'\n')
-        from ai_sdlc.native_git import Journal
+        from kuwaken.native_git import Journal
         journal_path = self.delivery / 'delivery.jsonl'
         with Journal(journal_path, request['repository'], self.repo):
             pass
@@ -1880,7 +1880,7 @@ class MissionPrepareTests(unittest.TestCase):
         # Valid context prepares checkout and reports repository-local paths with NOT_QUALIFIED discovery.
         self._add_copilot_context()
         target = Path(self.tmp.name) / 'copilot-ok'
-        from ai_sdlc import cli
+        from kuwaken import cli
         out, err = fx.io.StringIO(), fx.io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = cli.main(['mission', 'prepare', '--repo', str(self.repo), '--checkout', str(target),

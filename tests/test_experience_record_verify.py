@@ -20,9 +20,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import experience_support as sup
 import test_experience_record as record_tests
-from ai_sdlc import experience
-from ai_sdlc import experience_events as ev
-from ai_sdlc import experience_journal as jr
+from kuwaken import experience
+from kuwaken import experience_events as ev
+from kuwaken import experience_journal as jr
 
 ROOT = sup.ROOT
 REFUSED = (2, '', 'RECORD-REFUSED: report_invalid\n')
@@ -587,7 +587,7 @@ class RecordVerifySpecialFiles(unittest.TestCase):
         for mode in ('closed', 'pipe'):
             with tempfile.TemporaryDirectory(prefix='ai-sdlc-rv-') as temp:
                 journal = Path(temp) / 'j.jsonl'
-                command = [sys.executable, '-B', '-m', 'ai_sdlc', 'experience', 'record-verify', '--journal',
+                command = [sys.executable, '-B', '-m', 'kuwaken', 'experience', 'record-verify', '--journal',
                            str(journal), '--report', str(self.reports / 'pass.json'), '--repo-classification',
                            'synthetic']
                 if mode == 'closed':
@@ -610,7 +610,7 @@ class RecordVerifySpecialFiles(unittest.TestCase):
             fifo = Path(temp) / 'fifo.json'
             os.mkfifo(fifo)
             for path in (fifo, Path('/dev/zero'), Path('/dev/null'), Path(temp)):
-                command = [sys.executable, '-B', '-m', 'ai_sdlc', 'experience', 'record-verify', '--journal',
+                command = [sys.executable, '-B', '-m', 'kuwaken', 'experience', 'record-verify', '--journal',
                            str(Path(temp) / 'j.jsonl'), '--report', str(path), '--repo-classification', 'synthetic']
                 try:
                     done = subprocess.run(command, cwd=str(ROOT), capture_output=True, text=True, timeout=20,
