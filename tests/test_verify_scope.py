@@ -40,7 +40,7 @@ class Fixture(unittest.TestCase):
                            'AGENTS.md': 'rules\n', 'docs/a.md': 'a\n', 'restricted/k.txt': 'k\n'}.items():
             self.write(name, text)
         run(self.repo, 'add', '-A')
-        run(self.repo, 'commit', '-q', '-m', 'base')
+        run(self.repo, '-c', 'maintenance.autoDetach=false', 'commit', '-q', '-m', 'base')  # maintenance finishes before any digest of self.repo
         self.base = run(self.repo, 'rev-parse', 'HEAD')
         (self.meta / 'out.txt').write_text('ok\n')
 
