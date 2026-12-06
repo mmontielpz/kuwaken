@@ -363,6 +363,50 @@ class NativeGitTests(unittest.TestCase):
             journal.append('denied', **self.DENIED)
         self.assert_poisoned(journal, ['header', 'denied'])
 
+    def test_the_journal_is_unusable_for_the_whole_duration_of_an_append(self):
+        """An interrupt can arrive anywhere, so the refusal cannot depend on a handler that runs after the failure."""
+        journal, seen = self.journal(), {}
+        real_write, real_fsync = os.write, os.fsync
+
+        def write(fd, data):
+            seen['write'] = journal.failed
+            return real_write(fd, data)
+
+        def fsync(fd):
+            seen['fsync'] = journal.failed
+            return real_fsync(fd)
+
+        class Watching(list):
+            def append(self, value):
+                seen['bookkeeping'] = journal.failed
+                super().append(value)
+
+        journal.entries = Watching(journal.entries)
+        with patch.object(os, 'write', write), patch.object(os, 'fsync', fsync):
+            journal.append('denied', **self.DENIED)
+        self.assertEqual(seen, {'write': True, 'bookkeeping': True, 'fsync': True})
+        self.assertFalse(journal.failed, 'a completed append leaves the journal usable')
+        self.assertEqual(journal.append('denied', **dict(self.DENIED, operation_id='x2'))['seq'], 2)
+
+    def test_a_retry_after_an_unsynced_result_is_never_reported_as_replayed(self):
+        journal = self.journal()
+        adapter = self.adapter(journal=journal)
+        files = self.write('a.txt', b'one\n')
+        real = journal.append
+
+        def append(event, **fields):
+            if event == 'end':
+                with patch.object(os, 'fsync', side_effect=OSError(5, 'injected')):
+                    return real(event, **fields)
+            return real(event, **fields)
+
+        with patch.object(journal, 'append', append):
+            with self.assertRaises(OSError):
+                adapter.stage('s1', files)
+        with self.assertRaisesRegex(d.Rejected, '^JOURNAL_APPEND_FAILED$'):
+            adapter.stage('s1', files)  # the result of s1 was never confirmed durable
+        self.assertEqual(self.events()[-1], 'end')
+
     def test_a_rejected_entry_does_not_poison_the_journal(self):
         journal = self.journal()
         with self.assertRaises(d.Rejected):
