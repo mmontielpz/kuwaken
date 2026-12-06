@@ -369,6 +369,43 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual((code, result['phase'], result['reasons']), (2, 'BLOCKED', ['CLOSURE_STATE_REGRESSED']), result)
         self.assertEqual(self.host.mutations, before, 'nothing is dispatched again')
 
+    # ---- serialized acceptance publication and closure admission (cooperative directory lock) ----
+    def test_acceptance_publication_refuses_while_the_mission_lock_is_held_and_works_after(self):
+        self.delivered()
+        with run._mission_lock(self.directory):
+            self.blocked('ACCEPTANCE_LOCKED', 'accept')
+        self.assertFalse((self.directory / 'acceptance.json').exists())
+        self.assertFalse((self.directory / 'closure.jsonl').exists())
+        self.assertEqual(self.accept()[1]['phase'], 'CLOSED')  # healthy control: the same call after release
+
+    def test_closure_admission_refuses_while_the_mission_lock_is_held_and_works_after(self):
+        self.delivered()
+        self.host.crash = ('before', 'ready')
+        self.assertEqual(self.accept()[1]['phase'], 'UNKNOWN')
+        self.host.crash = None
+        journal = (self.directory / 'closure.jsonl').read_bytes()
+        with run._mission_lock(self.directory):
+            self.blocked('ACCEPTANCE_LOCKED', 'resume')
+        self.assertEqual((self.directory / 'closure.jsonl').read_bytes(), journal)  # nothing appended while locked
+        self.blocked('CLOSURE_OUTCOME_UNRESOLVED', 'resume')  # healthy control: the known behavior after release
+
+    def test_a_record_that_appears_before_the_lock_is_acquired_owns_the_journal(self):
+        self.delivered()
+        real = run._mission_lock
+        winner = {'acceptance.json': b'{"winner": true}\n', 'closure.jsonl': b'{"winner": true}\n'}
+
+        @contextlib.contextmanager
+        def late(directory):  # the other acceptor publishes between our approval and our lock
+            for name, data in winner.items():
+                (self.directory / name).write_bytes(data)
+            with real(directory) as fd:
+                yield fd
+        with patch.object(run, '_mission_lock', late):
+            self.blocked('GRANT_EXISTS', 'accept')
+        for name, data in winner.items():
+            self.assertEqual((self.directory / name).read_bytes(), data)  # neither was replaced or moved
+        self.assertEqual(list(self.directory.glob('closure.interrupted-*')), [])
+
     def test_acceptance_drift_mutates_nothing(self):
         self.delivered()
         for change, restore, reason in (
