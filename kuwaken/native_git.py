@@ -288,12 +288,12 @@ class Journal:
             written = 0
             while written < len(line):
                 written += os.write(self.fd, line[written:])
+            self.entries.append(entry)  # the whole line is in the file: memory must agree before anything can interrupt
+            self.last = entry['hash']
             os.fsync(self.fd)
         except BaseException:
-            self.failed = True  # never append after a partial or unsynced entry: the chain would fork on disk
+            self.failed = True  # never append after a partial, unsynced or interrupted entry: the chain would fork
             raise
-        self.entries.append(entry)
-        self.last = entry['hash']
         return entry
 
     def statuses(self):

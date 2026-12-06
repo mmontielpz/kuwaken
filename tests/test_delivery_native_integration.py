@@ -578,6 +578,8 @@ class HostedDouble(native.NativeRemote):
         raise AssertionError(args)
 
     def run(self, tool, args, **kwargs):
+        if kwargs.get('mutates'):
+            self._authorize()  # as the real adapter does, directly before it would create the process
         if tool == self.git and args[:2] == ['config', '--get']:
             return subprocess.CompletedProcess(args, 1, b'', b'')
         if args[:2] == ['pr', 'checks']:

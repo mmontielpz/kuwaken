@@ -30,7 +30,7 @@ class AuthorizedDouble(mt.LifecycleDouble):
     """The lifecycle double whose push asks the adapter's authority first, as the real adapter does."""
 
     def _guarded_push(self, destination, ref, sha, expected, *rest):
-        getattr(self, '_authorize', lambda: None)()  # absent before the adapter owned an authority
+        self._authorize()  # the real adapter asks inside run(), directly before it creates the push process
         return super()._guarded_push(destination, ref, sha, expected)
 
 
@@ -162,7 +162,7 @@ class RealAdapterLaunchTests(unittest.TestCase):
         fx.NativeCLITests.setUp(self)
         with patch('kuwaken.delivery_native.shutil.which', side_effect=['/bin/git', '/bin/gh']):
             self.remote = native.NativeRemote(self.repo, self.request, self.private)
-        self.calls, self.asked = [], []
+        self.calls, self.asked, self.frames = [], [], []
         self.remote.authority = self.authority
         self.remote.check_base = lambda sha: None
         self.remote.ref = lambda *a: self.sha
@@ -172,6 +172,8 @@ class RealAdapterLaunchTests(unittest.TestCase):
         self.expired = False
 
     def authority(self):
+        # the only caller may be run(): after every argument is prepared, directly before the process is created
+        self.frames.append(sys._getframe(2).f_code.co_name)
         self.asked.append(len(self.calls))
         if self.expired:
             raise d.Rejected('GRANT_EXPIRED')
@@ -217,6 +219,7 @@ class RealAdapterLaunchTests(unittest.TestCase):
                         # asked after everything that preceded it and before the mutating process
                         index = self.calls.index(self.mutating(action)[0])
                         self.assertIn(index, self.asked)
+                        self.assertEqual(set(self.frames), {'run'}, 'asked from the launch boundary only')
 
 
 class AcceptancePublicationTests(Lifecycle):
@@ -300,8 +303,9 @@ class AcceptancePublicationTests(Lifecycle):
             order.append('rename:' + Path(str(target)).name)
             return real_replace(source, target, *a, **k)
 
-        with patch.object(os, 'fsync', fsync), patch.object(os, 'replace', replace):
-            self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
+        with patch.object(os, 'fsync', fsync), patch.object(os, 'replace', replace), \
+                patch.object(run.Closure, '__init__', side_effect=d.Rejected('STOP_AFTER_PUBLICATION')):
+            self.accept()  # publication only: admission's own syncs must not satisfy the order below
         first = order.index('rename:closure.jsonl')
         record = order.index('rename:acceptance.json')
         self.assertLess(order.index('sync:.pending-acceptance.json'), first)
@@ -359,7 +363,9 @@ class AcceptancePublicationTests(Lifecycle):
             self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
         receipt = [i for i, e in enumerate(order) if e.startswith('sync:') and 'receipt' in e]
         self.assertTrue(receipt)
-        self.assertLess(receipt[-1], order.index('done:receipt'))
+        done = order.index('done:receipt')
+        self.assertLess(receipt[-1], done)
+        self.assertIn('sync:' + self.directory.name, order[receipt[-1]:done], 'the receipt name must be synced too')
 
     def test_a_failed_journal_write_forbids_every_further_append(self):
         self.delivered()
@@ -399,12 +405,80 @@ class AcceptancePublicationTests(Lifecycle):
 
     def test_an_archived_interrupted_journal_is_never_overwritten(self):
         self.delivered()
-        stale = self.directory / 'closure.jsonl'
-        value = self.accept(answer='YES\n', tty=True)  # closes; then rebuild an interrupted capture
-        self.assertEqual(value[1]['phase'], 'CLOSED')
-        names = sorted(p.name for p in self.directory.glob('closure*.jsonl'))
-        self.assertEqual(names, ['closure.jsonl'])
-        self.assertTrue(stale.exists())
+        real, frozen, kept = run.accept, int(time.time()), []
+
+        def same_second(*args, **kwargs):
+            return real(*args, clock=lambda: frozen, **kwargs)
+
+        with patch.object(run, 'accept', same_second):
+            for _ in range(2):  # two captures interrupted within one second, then a completed one
+                with patch.object(run.os, 'replace', mt._interrupted_record):
+                    self.assertEqual(self.accept()[1]['phase'], 'UNKNOWN')
+                kept.append((self.directory / 'closure.jsonl').read_bytes())
+            self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
+        archives = sorted(self.directory.glob('closure.interrupted-*.jsonl'))
+        self.assertEqual(len(archives), 2, 'each interrupted journal is archived under its own name')
+        self.assertEqual(sorted(p.read_bytes() for p in archives), sorted(kept))
+
+    def test_an_interrupted_append_cannot_fork_the_journal(self):
+        path = Path(self.tmp.name) / 'private' / 'j.jsonl'
+        real = os.fsync
+        with run.ClosureJournal(path, self.request['repository'], self.repo) as journal:
+            def interrupted(fd):
+                real(fd)
+                raise KeyboardInterrupt  # the entry is durable; the process is stopped before it can say so
+            with patch.object(os, 'fsync', interrupted):
+                with self.assertRaises(KeyboardInterrupt):
+                    journal.append('accept', grant_sha256='a' * 64, candidate='b' * 40)
+            with self.assertRaisesRegex(d.Rejected, '^JOURNAL_APPEND_FAILED$'):
+                journal.append('stop', grant_sha256='a' * 64, reason='X_Y')
+        with run.ClosureJournal(path, self.request['repository'], self.repo, create=False) as again:
+            self.assertEqual([e['event'] for e in again.entries], ['header', 'accept'])
+
+    def test_an_interrupt_between_the_durable_write_and_the_bookkeeping_cannot_fork_the_journal(self):
+        path = Path(self.tmp.name) / 'private' / 'j.jsonl'
+
+        class Interrupting(list):
+            armed = False
+
+            def append(self, value):
+                if self.armed:
+                    self.armed = False
+                    raise KeyboardInterrupt
+                super().append(value)
+
+        with run.ClosureJournal(path, self.request['repository'], self.repo) as journal:
+            journal.entries = Interrupting(journal.entries)
+            journal.entries.armed = True
+            with self.assertRaises(KeyboardInterrupt):
+                journal.append('accept', grant_sha256='a' * 64, candidate='b' * 40)
+            with self.assertRaisesRegex(d.Rejected, '^JOURNAL_APPEND_FAILED$'):
+                journal.append('stop', grant_sha256='a' * 64, reason='X_Y')
+        with run.ClosureJournal(path, self.request['repository'], self.repo, create=False) as again:
+            self.assertEqual([e['event'] for e in again.entries], ['header', 'accept'])
+
+    def test_closure_interrupted_after_a_durable_entry_leaves_a_loadable_journal(self):
+        self.delivered()
+        real_append, real_fsync = run.ClosureJournal.append, os.fsync
+        armed = {'on': False}
+
+        def append(journal, event, **fields):
+            if event == 'begin' and fields.get('step') == 'ready':
+                armed['on'] = True
+            return real_append(journal, event, **fields)
+
+        def fsync(fd):
+            real_fsync(fd)
+            if armed['on']:
+                armed['on'] = False
+                raise KeyboardInterrupt
+
+        with patch.object(run.ClosureJournal, 'append', append), patch.object(os, 'fsync', fsync):
+            self.assertEqual(self.accept()[1]['phase'], 'UNKNOWN')
+        with run.ClosureJournal(self.directory / 'closure.jsonl', self.request['repository'], self.repo,
+                                create=False) as held:
+            self.assertEqual([e['event'] for e in held.entries][-1], 'begin')
+        self.assertNotIn('ready', self.host.mutations)
 
 
 class RecoveryTests(Lifecycle):
@@ -505,26 +579,71 @@ class ContainmentTests(unittest.TestCase):
 
     def ref(self, **over):
         value = {'ref': 'refs/heads/master', 'object': {'type': 'commit', 'sha': self.tip}}
+        if 'sha' in over:
+            value['object']['sha'] = over.pop('sha')
         value.update(over)
         return value
 
-    def test_only_a_matching_merge_base_with_ahead_or_identical_proves_containment(self):
-        good = {'status': 'ahead', 'merge_base_commit': {'sha': self.sha}}
-        self.assertTrue(self.contains(self.ref(), good))
-        self.assertTrue(self.contains(self.ref(), dict(good, status='identical')))
+    def test_only_a_consistent_ahead_or_identical_comparison_proves_containment(self):
+        self.tip = 'b' * 40
+        self.assertTrue(self.contains(self.ref(), {'status': 'ahead', 'merge_base_commit': {'sha': self.sha}}))
+        self.tip = self.sha
+        self.assertTrue(self.contains(self.ref(sha=self.sha), {'status': 'identical',
+                                                               'merge_base_commit': {'sha': self.sha}}))
+        self.tip = 'b' * 40
         for status in ('behind', 'diverged'):
-            self.assertFalse(self.contains(self.ref(), dict(good, status=status)))
-        self.assertFalse(self.contains(self.ref(), dict(good, merge_base_commit={'sha': 'c' * 40})))
+            self.assertFalse(self.contains(self.ref(), {'status': status, 'merge_base_commit': {'sha': 'c' * 40}}))
+
+    def test_contradictory_comparisons_are_rejected(self):
+        self.tip = 'b' * 40  # a different commit than the one asked about
+        for compare in ({'status': 'identical', 'merge_base_commit': {'sha': self.sha}},
+                        {'status': 'ahead', 'merge_base_commit': {'sha': 'c' * 40}},
+                        {'status': 'ahead', 'merge_base_commit': {'sha': self.tip}}):
+            with self.subTest(compare=compare):
+                with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):
+                    self.contains(self.ref(), compare)
+        self.tip = self.sha  # the same commit cannot be strictly ahead of itself
+        with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):
+            self.contains(self.ref(), {'status': 'ahead', 'merge_base_commit': {'sha': self.sha}})
 
     def test_malformed_comparisons_and_refs_are_rejected_not_false(self):
         for compare in ({}, {'status': 'ahead'}, {'status': 'ahead', 'merge_base_commit': 'x'},
-                        {'status': 5, 'merge_base_commit': {'sha': self.sha}}, []):
+                        {'status': 5, 'merge_base_commit': {'sha': self.sha}},
+                        {'status': 'unheard-of', 'merge_base_commit': {'sha': self.sha}}, []):
             with self.subTest(compare=compare):
                 with self.assertRaises(d.Rejected):
                     self.contains(self.ref(), compare)
         with self.assertRaises(d.Rejected):
-            self.contains(self.ref(ref='refs/heads/main'), {'status': 'identical',
+            self.contains(self.ref(ref='refs/heads/main'), {'status': 'ahead',
                                                             'merge_base_commit': {'sha': self.sha}})
+
+
+class CheckRowIdentityTests(unittest.TestCase):
+    """A passing row proves nothing about a commit unless the row names that commit."""
+    git = fx.NativeCLITests.git
+
+    def setUp(self):
+        fx.NativeCLITests.setUp(self)
+        with patch('kuwaken.delivery_native.shutil.which', side_effect=['/bin/git', '/bin/gh']):
+            self.remote = native.NativeRemote(self.repo, self.request, self.private)
+        self.sha = 'a' * 40
+
+    def answer(self, head):
+        rows = [{'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success', 'head_sha': head}]
+        return {'total_count': 1, 'check_runs': rows}
+
+    def test_rows_for_another_commit_are_refused_by_both_readers(self):
+        for reader in (lambda: self.remote.commit_checks(self.sha, ['ci-gate']),
+                       lambda: run._single_run_checks(self.remote, self.sha, ['ci-gate'])):
+            with patch.object(self.remote, 'api', lambda path: self.answer('b' * 40)):
+                with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):
+                    reader()
+            with patch.object(self.remote, 'api', lambda path: self.answer(self.sha)):
+                self.assertEqual(reader(), {'ci-gate': 'pass'})
+            with patch.object(self.remote, 'api', lambda path: {'total_count': 1, 'check_runs': [
+                    {'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success'}]}):
+                with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):
+                    reader()
 
 
 class CompatibilityTests(Lifecycle):

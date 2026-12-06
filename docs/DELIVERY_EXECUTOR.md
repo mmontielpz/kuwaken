@@ -467,6 +467,9 @@ owner performs it natively, `resume` reconciles from observation.
 
 ### Conditional retirement
 
+Legacy and outside the supported boundary below: this opt-in path predates it, still reads the branch tip through Git
+transport and is not covered by the authorization, durability and identity contract. Do not rely on it.
+
 `accept --retire-branch` additionally grants deletion of the remote mission branch
 at the accepted SHA, and records the owner's declaration that no incident or hold
 names it. After verified closure the branch is retained, with a reason, unless the

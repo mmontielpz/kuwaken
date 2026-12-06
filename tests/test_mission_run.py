@@ -53,6 +53,8 @@ class LifecycleDouble(fx.HostedDouble):
             raise KeyboardInterrupt
 
     def run(self, tool, args, **kwargs):
+        if kwargs.get('mutates'):
+            self._authorize()  # as the real adapter does, directly before it would create the process
         if tool == self.gh and args[:2] == ['pr', 'ready']:
             self._effect('ready', lambda: setattr(self, 'draft', False))
         elif tool == self.gh and args[:2] == ['pr', 'merge']:
@@ -89,15 +91,18 @@ class LifecycleDouble(fx.HostedDouble):
                     raise native.d.Rejected('NATIVE_COMMAND_FAILED')
                 return {'ref': 'refs/' + name, 'object': {'type': 'commit', 'sha': tip}}
             if path.startswith('compare/'):
-                left = path[len('compare/'):].split('...')[0]
-                return {'status': 'ahead' if self.merged else 'diverged', 'merge_base_commit': {'sha': left}}
+                left, right = path[len('compare/'):].split('...')
+                status = 'identical' if left == right else 'ahead' if self.merged else 'diverged'
+                return {'status': status, 'merge_base_commit': {'sha': left}}
             checks = self.trunk
             if self.security is not None and path.startswith('commits/' + str(self.remote_head) + '/'):
                 checks = self.security
-            rows = [{'name': n, 'status': s, 'conclusion': c} for n, (s, c) in checks.items()]
+            head = path.split('/')[1]
+            rows = [{'name': n, 'status': s, 'conclusion': c, 'head_sha': head} for n, (s, c) in checks.items()]
             if path.startswith('commits/' + MERGE + '/'):
                 self.merge_reads += 1
-                rows += [{'name': n, 'status': s, 'conclusion': c} for n, s, c in self.trunk_namesakes]
+                rows += [{'name': n, 'status': s, 'conclusion': c, 'head_sha': head}
+                         for n, s, c in self.trunk_namesakes]
             return {'total_count': len(rows), 'check_runs': rows}
         return super().gh_json(*args)
 
