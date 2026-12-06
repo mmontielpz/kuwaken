@@ -2,6 +2,15 @@
 
 KUWAKEN is an experimental alpha (`2.0.0a1`) open-source project. Small documentation improvements and reports of confusing steps are useful. Keep the core beginner-friendly, tool-agnostic, and free of mandatory dependencies or services.
 
+## The short path
+
+1. **Clarify intent.** State the problem and what done looks like before you write code. Ask when it is ambiguous.
+2. **Plan in proportion.** A small change needs a sentence in the pull request. A new feature, policy change or restructuring needs a plan agreed with a maintainer first.
+3. **Test first where behavior changes.** Write the failing test, watch it fail, then make it pass. For a bug, find the root cause before patching the symptom.
+4. **Verify with evidence.** Run the documented checks on the exact commit and report the commands and real results. Write `NOT RUN` for anything you did not run.
+5. **Get an independent review.** A reviewer other than the author, or a separate review pass, reads the diff. Self-review is not independent review.
+6. **Deliver cleanly.** Use a short-lived topic branch from `main`, open one pull request, and let the merge close the branch.
+
 ## Propose a bounded change
 
 - Explain the problem, intended behavior, scope, and how the change will be checked.
@@ -34,7 +43,7 @@ It must report `CHECK_OK`; it compares the installed files with the bundle of th
 
 ## AI-assisted and agent-authored contributions
 
-AI assistance is welcome. A person must stand behind every issue and pull request: they have read it, can explain it, have the right to submit it and answer review. Say how AI was materially used and which checks you ran yourself; an agent's report is not evidence that a check passed. Unattended automated submissions without a responsible person may be closed. Dependency update pull requests from the configured Dependabot are the exception and are reviewed like any change.
+AI assistance is welcome. A person must stand behind every issue and pull request: they have read it, can explain it, have the right to submit it and answer review. Say which agent or tool and model materially produced the change (where you know it), what you reviewed yourself, and which checks you ran yourself; an agent's report is not evidence that a check passed. Unattended automated submissions without a responsible person may be closed. Dependency update pull requests from the configured Dependabot are the exception and are reviewed like any change.
 
 ## Prepare for review
 
@@ -62,7 +71,7 @@ flowchart LR
 - **Commits and versions:** use [Conventional Commits](https://www.conventionalcommits.org/) (`type(scope): summary`, where `type` matches the branch prefix families) and [SemVer](https://semver.org/). Version and tag changes need release authorization.
 - **Gates:** Gate 1 is explicit authorization of the plan, scope and tier. Gate 2 is acceptance of one exact candidate SHA; any new commit needs new acceptance. These are the two ordinary engineering gates.
 - **Merge and CI:** merge commits only, after required CI (`ci-gate`, strict) passes on the exact head, with a head-match guard (`--match-head-commit`). After the merge, reconcile the merge commit, remote `main`, the source branch and post-merge CI before recording closure.
-- **Branch retirement:** automatic branch deletion stays disabled (`delete_branch_on_merge=false`, read back on 2026-12-03). A branch is retired only on explicit owner authorization. The owner may include that authorization in Gate 2, conditional on successful delivery reconciliation; no authorization exists unless it is recorded. Before retiring, verify merged ancestry, evidence retention, dependent or stacked pull requests, active worktrees, and uncommitted or untracked content. Delete a local branch or worktree only when its commits are on `main` and nothing uncommitted or untracked would be lost. PR #77 and PR #78 lost their source branches while the setting was enabled; the responsible actor remains `UNKNOWN`.
+- **Branch retirement:** GitHub deletes the head branch of a merged pull request automatically (`delete_branch_on_merge=true`, enabled under owner authorization during Foundation Reset I1 and read back on 2026-12-06; it can change). Any other branch is retired only on explicit owner authorization. The owner may include that authorization in Gate 2, conditional on successful delivery reconciliation; no authorization exists unless it is recorded. Before retiring, verify merged ancestry, evidence retention, dependent or stacked pull requests, active worktrees, and uncommitted or untracked content. Delete a local branch or worktree only when its commits are on `main` and nothing uncommitted or untracked would be lost. PR #77 and PR #78 lost their source branches while the setting was enabled; the responsible actor remains `UNKNOWN`.
 - **Releases and maintenance:** releases are annotated tags on `main`, authorized separately from merging. Create `release/X.Y` from a tag only when an older published version needs a fix; fix `main` first, then cherry-pick.
 - **Synchronizing an accepted pull request:** the strict check may require merging `main` into an already accepted branch. That creates a new head, and Gate 2 acceptance binds to the exact accepted SHA, so it does not carry over, even when the pull request diff is unchanged. Pass `ci-gate` on the new head, record both head SHAs in the pull request and obtain acceptance of the new SHA before merging.
 - **Review policy:** the `main` ruleset requires a pull request and `ci-gate` (strict). The project's own rule is explicit maintainer acceptance (Gate 2) recorded in the pull request; GitHub's approving-review count stays at zero for the one-maintainer model, so a checklist or review click is not an authenticated approval. The ruleset also carries a GitHub-supplied setting for extra approval of unattributed changes; its behavioral effect with zero required approvals is UNKNOWN. A governance or acceptance-policy change never authorizes its own acceptance.
