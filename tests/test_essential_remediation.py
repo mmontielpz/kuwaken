@@ -408,39 +408,86 @@ class AcceptancePublicationTests(Lifecycle):
                           (self.directory / 'closure.jsonl').exists()), ('UNKNOWN', False, False), result)
         self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
 
-    def test_interrupting_every_publication_step_leaves_no_unrecoverable_state(self):
+    def sweep(self, after):
+        """Interrupt the nth sync or rename, before it happens or right after it has happened."""
         step = 0
         while True:
             step += 1
             self.fresh()
             self.delivered()
             seen = {'n': 0, 'hit': False}
-            real_fsync, real_replace = os.fsync, os.replace
 
             def counted(real, seen=seen, step=step):
                 def wrapper(*args, **kwargs):
                     seen['n'] += 1
-                    if seen['n'] == step:
+                    hit = seen['n'] == step
+                    if hit and not after:
                         seen['hit'] = True
                         raise KeyboardInterrupt
-                    return real(*args, **kwargs)
+                    value = real(*args, **kwargs)
+                    if hit:
+                        seen['hit'] = True
+                        raise KeyboardInterrupt  # the effect is durable; the process stops before it can say so
+                    return value
                 return wrapper
 
-            with patch.object(os, 'fsync', counted(real_fsync)), patch.object(os, 'replace', counted(real_replace)), \
+            with patch.object(os, 'fsync', counted(os.fsync)), patch.object(os, 'replace', counted(os.replace)), \
                     patch.object(run.Closure, '__init__', side_effect=d.Rejected('STOP_AFTER_PUBLICATION')):
                 code, result, _ = self.accept()  # the publication window only; closure interruptions are tested apart
             if not seen['hit']:
                 break
-            with self.subTest(step=step):
+            with self.subTest(step=step, after=after):
                 self.assertNotEqual(result['phase'], 'CLOSED')
-                record = self.directory / 'acceptance.json'
-                if record.exists():  # published: closure must resume from observation, never twice
-                    done = self.here('resume')[1]
-                    self.assertEqual(done['phase'], 'CLOSED', done)
-                else:  # never published: a clean capture must succeed
+                if (self.directory / 'acceptance.json').exists():  # published: closure resumes, never twice
+                    self.assertEqual(self.here('resume')[1]['phase'], 'CLOSED')
+                else:  # never published, an orphaned journal may remain: a clean capture must succeed
                     self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
                 self.assertEqual(self.host.mutations, mt.CLOSURE_MUTATIONS)
         self.assertGreater(step, 6)
+
+    def test_interrupting_every_publication_step_leaves_no_unrecoverable_state(self):
+        self.sweep(after=False)
+
+    def test_interrupting_right_after_every_publication_step_leaves_no_unrecoverable_state(self):
+        self.sweep(after=True)
+
+    def test_a_partial_buffered_write_beside_an_orphaned_journal_publishes_nothing(self):
+        self.delivered()
+        with patch.object(run.os, 'replace', mt._interrupted_record):  # journal published, record never is
+            self.assertEqual(self.accept()[1]['phase'], 'UNKNOWN')
+        orphan = (self.directory / 'closure.jsonl').read_bytes()
+        self.assertFalse((self.directory / 'acceptance.json').exists())
+        real = os.fdopen
+
+        class Partial:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.stream.close()
+
+            def write(self, data):
+                self.stream.write(data[:len(data) // 2])  # only the first half reaches the file
+                self.stream.flush()
+                raise OSError(28, 'injected')
+
+            def flush(self):
+                self.stream.flush()
+
+            def fileno(self):
+                return self.stream.fileno()
+
+        with patch.object(os, 'fdopen', lambda fd, mode='r', *a, **k: (Partial if mode.startswith('w') else (
+                lambda s: s))(real(fd, mode, *a, **k))):
+            result = self.accept()[1]
+        self.assertEqual((result['phase'], (self.directory / 'acceptance.json').exists()), ('UNKNOWN', False), result)
+        self.assertEqual(self.host.mutations, ['push', 'create'])
+        self.assertEqual(self.accept()[1]['phase'], 'CLOSED')  # the orphan is archived, never reused or overwritten
+        self.assertIn(orphan, [p.read_bytes() for p in self.directory.glob('closure.interrupted-*.jsonl')])
+        self.assertEqual(self.host.mutations, mt.CLOSURE_MUTATIONS)
 
     def test_a_failed_journal_write_forbids_every_further_append(self):
         self.delivered()
