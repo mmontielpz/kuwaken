@@ -316,6 +316,59 @@ class LifecycleTests(unittest.TestCase):
                         call()
         self.assertEqual((path.read_bytes(), self.host.mutations), (before, mutations))
 
+    # ---- I4.2b contract: fresh load after a failed append; recorded completion is not an observed effect ----
+    def fail_sync_on_done(self, step, reached):
+        real = run.ClosureJournal.append
+
+        def append(journal, event, **fields):
+            if event == 'done' and fields.get('step') == step:
+                def refuse(fd):
+                    reached.append(step)  # the injected sync failure really happened
+                    raise OSError(5, 'injected')
+                with patch.object(os, 'fsync', refuse):
+                    return real(journal, event, **fields)
+            return real(journal, event, **fields)
+        return patch.object(run.ClosureJournal, 'append', append)
+
+    def tail(self):
+        lines = (self.directory / 'closure.jsonl').read_bytes().splitlines()
+        return json.loads(lines[-1])
+
+    def drop_last_entries(self, count):
+        path = self.directory / 'closure.jsonl'
+        lines = path.read_bytes().splitlines(keepends=True)
+        path.write_bytes(b''.join(lines[:-count]))
+        return [json.loads(line) for line in lines[-count:]]
+
+    def test_fresh_load_after_a_failed_sync_closes_once_whether_the_trailing_entry_survives_or_not(self):
+        for step, drop in (('receipt', 0), ('receipt', 1), ('merge', 0), ('merge', 1)):
+            with self.subTest(step=step, trailing_entry='lost' if drop else 'survives'):
+                self.delivered()
+                reached = []
+                with self.fail_sync_on_done(step, reached):
+                    self.assertNotEqual(self.accept()[1]['phase'], 'CLOSED')
+                self.assertEqual(reached, [step])
+                self.assertEqual((self.tail()['event'], self.tail()['step']), ('done', step))  # written, unconfirmed
+                if drop:
+                    lost = self.drop_last_entries(drop)
+                    self.assertEqual((lost[-1]['event'], lost[-1]['step']), ('done', step))
+                    self.assertNotEqual((self.tail()['event'], self.tail().get('step')), ('done', step))
+                code, result, _ = self.here('resume')
+                self.assertEqual((result['phase'], self.host.mutations), ('CLOSED', CLOSURE_MUTATIONS), result)
+                self.assertTrue((self.directory / 'closure-receipt.json').exists())
+                self.fresh()
+
+    def test_a_recorded_done_without_the_observed_effect_is_never_success(self):
+        self.delivered()
+        self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
+        lost = self.drop_last_entries(1)  # only the last entry goes: trunk_verify and merge stay recorded as done
+        self.assertEqual((lost[-1]['event'], lost[-1]['step']), ('done', 'receipt'))
+        self.host.merged, self.host.base_tip = None, self.base  # the remote no longer shows the merge
+        before = list(self.host.mutations)
+        code, result, _ = self.here('resume')
+        self.assertEqual((code, result['phase'], result['reasons']), (2, 'BLOCKED', ['CLOSURE_STATE_REGRESSED']), result)
+        self.assertEqual(self.host.mutations, before, 'nothing is dispatched again')
+
     def test_acceptance_drift_mutates_nothing(self):
         self.delivered()
         for change, restore, reason in (
