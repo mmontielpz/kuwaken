@@ -944,12 +944,13 @@ def adopt(repo, directory, number, candidate, base, allowed, checks, security_ch
 
     observe()
     print(json.dumps(value, sort_keys=True, indent=2), file=sys.stderr)
-    print('Implementation authority and delivery are NOT_OBSERVED: this record does not show who authorized,\n'
-          'performed or delivered this work. This is not Gate 1 and does not authorize any of it after the fact.\n'
-          'Allowed paths and check names are your statement now; their completeness is not verified, and path\n'
-          'checks say nothing about file content or secrets in history. Review applicable security alerts for this\n'
-          'candidate before confirming. Assurance is POLICY_ONLY. This accepts exactly candidate %s\n'
-          '(%d commits) from now and authorizes its guarded merge and closure.'
+    print('Implementation authority and delivery are NOT_OBSERVED: this record\n'
+          'does not show who authorized, performed or delivered this work.\n'
+          'This is not Gate 1 and does not authorize any of it after the fact. Allowed paths and check names are your\n'
+          'statement now; their completeness is not verified, and path checks say nothing about file content or\n'
+          'secrets in history. Review applicable security alerts for this candidate before confirming.\n'
+          'Assurance is POLICY_ONLY. This accepts exactly candidate %s (%d commits)\n'
+          'from now and authorizes its guarded merge and closure.'
           % (candidate, len(commits)), file=sys.stderr)
     print('Type YES to accept: ', end='', flush=True, file=sys.stderr)
     d.require(sys.stdin.readline().rstrip('\r\n') == 'YES', 'APPROVAL_REQUIRED')
