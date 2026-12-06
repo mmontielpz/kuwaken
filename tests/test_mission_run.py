@@ -90,6 +90,8 @@ class LifecycleDouble(fx.HostedDouble):
                 return dict(row, **self.objects.get(sha, {}))
             if path.startswith('git/commits/'):
                 return {'sha': MERGE, 'tree': {'sha': self.tree}, 'parents': [{'sha': p} for p in self.parents]}
+            if path.startswith('compare/') and self.hosted_base and path.endswith('...' + self.hosted_base):
+                return {'status': 'diverged'}
             if path.startswith('compare/'):
                 return {'status': 'ahead' if self.merged else 'diverged'}
             checks = self.trunk
@@ -146,6 +148,16 @@ def _interrupted_record(path, *args, **kwargs):
     if str(path).endswith('acceptance.json'):
         raise KeyboardInterrupt
     return REAL_OPEN(path, *args, **kwargs)
+
+
+def _clock_expiring(expired):
+    """Closure's clock jumps past any acceptance once `expired()` holds."""
+    real = run.Closure.__init__
+
+    def init(closure, *args, **kwargs):
+        real(closure, *args, **kwargs)
+        closure.clock = lambda: time.time() + (run.m.MAX_LIFETIME * 2 if expired() else 0)
+    return patch.object(run.Closure, '__init__', init)
 
 
 class LifecycleTests(unittest.TestCase):
@@ -211,6 +223,19 @@ class LifecycleTests(unittest.TestCase):
     def fresh(self):
         self.tmp.cleanup()
         self.setUp()
+
+    def test_native_authority_that_expires_during_the_guard_starts_no_mutation(self):
+        self.delivered()
+        real, seen = run._acceptable, []
+
+        def acceptable(*args, **kwargs):
+            seen.append(1)
+            return real(*args, **kwargs)
+
+        before = list(self.host.mutations)
+        with patch.object(run, '_acceptable', side_effect=acceptable), _clock_expiring(lambda: len(seen) >= 2):
+            code, result, _ = self.accept()  # the first call is Gate 2 itself; the second precedes ready
+        self.assertEqual((result['reasons'], self.host.mutations), (['GRANT_EXPIRED'], before), result)
 
     def test_grant_resume_accept_reaches_verified_closure_without_prompts_or_files(self):
         candidate = self.delivered()
@@ -2117,6 +2142,55 @@ class AdoptionTests(unittest.TestCase):
         self.assertFalse((self.directory / 'acceptance.json').exists())
         _, result, _ = self.adopt()
         self.assertEqual(result.get('phase'), 'CLOSED', result)
+
+    def test_the_receipt_requires_the_hosted_base_to_contain_the_merge(self):
+        self.accepted_waiting()
+        self.host.trunk.update({name: ('completed', 'success') for name in ANALYSES})
+        self.host.hosted_base = 'f' * 40  # transport still reports the merge; the hosted base has moved off it
+        _, result, _ = self.resume()
+        self.assertEqual(result['reasons'], ['TRUNK_MERGE_NOT_ON_BASE'], result)
+        self.assertFalse((self.directory / 'closure-receipt.json').exists())
+
+    def test_authority_that_expires_during_the_guard_starts_no_mutation(self):
+        for read, done in ((4, []), (7, ['ready'])):
+            with self.subTest(read=read):
+                self.fresh()
+                self.accepted_before_ready()
+                real, seen = self.host.commit_object, []
+
+                def commit_object(sha):
+                    seen.append(sha)
+                    return real(sha)
+
+                with patch.object(self.host, 'commit_object', side_effect=commit_object), \
+                        _clock_expiring(lambda: len(seen) >= read):
+                    _, result, _ = self.resume()
+                self.assertEqual((result['reasons'], self.host.mutations), (['GRANT_EXPIRED'], done), result)
+                begun = [json.loads(line) for line in (self.directory / 'closure.jsonl').read_text().splitlines()]
+                self.assertEqual([e['step'] for e in begun if e['event'] == 'begin'], done)
+
+    def test_an_interrupted_journal_write_does_not_block_recapture(self):
+        for which, keep in ((1, 0), (1, 2), (2, 2)):  # the header write or the accept write; nothing or half
+            with self.subTest(write=which, keep=keep):
+                self.fresh()
+                self.ready_chain()
+                real, seen = os.write, []
+
+                def write(fd, data):
+                    if b'"event":' in bytes(data):
+                        seen.append(1)
+                        if len(seen) == which:
+                            if keep:
+                                real(fd, bytes(data)[:len(data) // keep])
+                            raise KeyboardInterrupt
+                    return real(fd, data)
+
+                with patch.object(run.os, 'write', side_effect=write):
+                    _, result, _ = self.adopt()
+                self.assertEqual(result['phase'], 'UNKNOWN', result)
+                _, result, _ = self.adopt()
+                self.assertEqual(result.get('phase'), 'CLOSED', result)
+                self.assertEqual(self.host.mutations, ['ready', 'merge'])
 
     def test_the_closure_target_satisfies_the_real_adapter_and_carries_no_plan(self):
         target = run._adoption_target(dict(repository='https://github.com/o/r', branch='feature/test',

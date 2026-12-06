@@ -785,18 +785,21 @@ def _record_acceptance(repo, directory, value, now):
             with ClosureJournal(journal, value['repository'], repo, create=False) as stale:
                 d.require(all(e['event'] == 'accept' for e in stale.entries[1:]), 'GRANT_EXISTS')
             os.replace(str(journal), str(directory / ('closure.interrupted-%d.jsonl' % now)))
-        with ClosureJournal(journal, value['repository'], repo) as local:
+        # Journal and record are each published whole or not at all, so an interrupted write never blocks a
+        # later capture. Closure needs both, and the record appears last.
+        started, pending = directory / '.pending-closure.jsonl', directory / '.pending-acceptance.json'
+        for leftover in (started, pending):
+            leftover.unlink(missing_ok=True)
+        with ClosureJournal(started, value['repository'], repo) as local:
             local.append('accept', grant_sha256=value['digest'], candidate=value['candidate_sha'])
-            # Published whole or not at all, so an interrupted write never blocks a later capture.
-            pending = directory / '.pending-acceptance.json'
-            pending.unlink(missing_ok=True)
-            fd = os.open(str(pending), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(fd, 'wb') as stream:
-                stream.write(d.canonical(value) + b'\n')
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(str(pending), str(acceptance))
-            os.fsync(folder)
+        os.replace(str(started), str(journal))
+        fd = os.open(str(pending), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(d.canonical(value) + b'\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(str(pending), str(acceptance))
+        os.fsync(folder)
 
 
 # ---- adopted pull requests ----
@@ -874,8 +877,8 @@ def _adoption_target(accepted):
                 pull_request=dict(base=accepted['pr_base'], draft=True), required_ci=accepted['required_checks'])
 
 
-def _hosted_base(remote, base, expected=None):
-    """The base tip from the hosted API, which local Git configuration cannot redirect. Transport must agree."""
+def _hosted_tip(remote, base):
+    """The base tip from the hosted API, which local Git configuration cannot redirect."""
     value = remote.api('git/ref/heads/' + urllib.parse.quote(base))
     try:
         d.require(value['ref'] == 'refs/heads/' + base, 'GH_RESPONSE_INVALID')
@@ -883,8 +886,21 @@ def _hosted_base(remote, base, expected=None):
     except (KeyError, TypeError):
         raise d.Rejected('GH_RESPONSE_INVALID') from None
     d.require(d.oid(sha), 'REMOTE_BASE_UNKNOWN')
+    return sha
+
+
+def _hosted_base(remote, base, expected=None):
+    """The hosted base tip, which Git transport (or the accepted base) must agree with."""
+    sha = _hosted_tip(remote, base)
     d.require(sha == (expected or remote.ref(remote.destination, 'refs/heads/' + base)), 'ADOPTION_BASE_MISMATCH')
     return sha
+
+
+def _hosted_contains(remote, sha, base):
+    """True only when the hosted base contains the commit, judged entirely by the hosted API."""
+    value = remote.api('compare/' + sha + '...' + _hosted_tip(remote, base))
+    d.require(isinstance(value, dict) and d.text(value.get('status')), 'GH_RESPONSE_INVALID')
+    return value['status'] in ('ahead', 'identical')
 
 
 def _local_candidate(repo, branch, candidate):
@@ -1114,6 +1130,7 @@ class Closure:
         d.require(not self._events('begin', name), 'CLOSURE_OUTCOME_UNRESOLVED')
         d.require(self.clock() < self.accepted['expires_at'], 'GRANT_EXPIRED')
         guard()
+        d.require(self.clock() < self.accepted['expires_at'], 'GRANT_EXPIRED')  # the guard itself takes time
         self._append('begin', step=name)
         cause = None
         try:
@@ -1170,7 +1187,8 @@ class Closure:
             commit = remote.commit_object(merge)
             d.require(commit['parents'] == [accepted['base_sha'], candidate], 'TRUNK_PARENTS_MISMATCH')
             d.require(commit['tree'] == accepted['tree'], 'TRUNK_TREE_MISMATCH')
-            d.require(remote.contains(merge, accepted['pr_base']), 'TRUNK_MERGE_NOT_ON_BASE')
+            d.require(_hosted_contains(remote, merge, accepted['pr_base']) if self.adopted
+                      else remote.contains(merge, accepted['pr_base']), 'TRUNK_MERGE_NOT_ON_BASE')
             security = self.trunk_security or self.security  # candidate names unless the owner named trunk ones
             required = sorted(set(accepted['required_checks']) | set(security))
             checks = (_single_run_checks(remote, merge, required) if self.trunk_security

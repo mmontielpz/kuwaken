@@ -353,7 +353,10 @@ contract and commit chain, carries both `NOT_OBSERVED` labels and has no
 `gate1_sha256`. Readers must not treat it as a native `CLOSED` receipt.
 
 The base tip must be the same from Git transport and from the GitHub API, so a
-local URL rewrite cannot supply it. Before ready and merge, the chain is read
+local URL rewrite cannot supply it, and the post-merge containment check uses the
+GitHub API alone. (Native and imported closure still read that containment tip
+through Git transport.) Acceptance expiry is checked again after the guard, so
+slow reads cannot carry a mutation past it. Before ready and merge, the chain is read
 first and the pull request, base and checks last. A change between that last read
 and the hosted mutation is still possible: ready has no head condition, and merge
 is conditioned on the head only. A base that moved in that window is detected
