@@ -367,6 +367,81 @@ class AcceptancePublicationTests(Lifecycle):
         self.assertLess(receipt[-1], done)
         self.assertIn('sync:' + self.directory.name, order[receipt[-1]:done], 'the receipt name must be synced too')
 
+    def test_closure_admission_honors_the_publication_lock(self):
+        self.delivered()
+        with patch.object(run.Closure, '__init__', side_effect=d.Rejected('STOP_AFTER_PUBLICATION')):
+            self.accept()
+        fd = os.open(str(self.directory), os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        before = list(self.host.mutations)
+        code, result, _ = self.here('resume')
+        self.assertEqual((result['reasons'], self.host.mutations), (['ACCEPTANCE_LOCKED'], before), result)
+
+    def test_a_failed_buffered_write_of_the_record_publishes_nothing(self):
+        self.delivered()
+        real = os.fdopen
+
+        class Failing:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.stream.close()
+
+            def write(self, data):
+                return self.stream.write(data)
+
+            def flush(self):
+                raise OSError(28, 'injected')
+
+            def fileno(self):
+                return self.stream.fileno()
+
+        with patch.object(os, 'fdopen', lambda fd, mode='r', *a, **k: (Failing if mode.startswith('w') else (lambda s: s))(
+                real(fd, mode, *a, **k))):
+            code, result, _ = self.accept()
+        self.assertEqual((result['phase'], (self.directory / 'acceptance.json').exists(),
+                          (self.directory / 'closure.jsonl').exists()), ('UNKNOWN', False, False), result)
+        self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
+
+    def test_interrupting_every_publication_step_leaves_no_unrecoverable_state(self):
+        step = 0
+        while True:
+            step += 1
+            self.fresh()
+            self.delivered()
+            seen = {'n': 0, 'hit': False}
+            real_fsync, real_replace = os.fsync, os.replace
+
+            def counted(real, seen=seen, step=step):
+                def wrapper(*args, **kwargs):
+                    seen['n'] += 1
+                    if seen['n'] == step:
+                        seen['hit'] = True
+                        raise KeyboardInterrupt
+                    return real(*args, **kwargs)
+                return wrapper
+
+            with patch.object(os, 'fsync', counted(real_fsync)), patch.object(os, 'replace', counted(real_replace)), \
+                    patch.object(run.Closure, '__init__', side_effect=d.Rejected('STOP_AFTER_PUBLICATION')):
+                code, result, _ = self.accept()  # the publication window only; closure interruptions are tested apart
+            if not seen['hit']:
+                break
+            with self.subTest(step=step):
+                self.assertNotEqual(result['phase'], 'CLOSED')
+                record = self.directory / 'acceptance.json'
+                if record.exists():  # published: closure must resume from observation, never twice
+                    done = self.here('resume')[1]
+                    self.assertEqual(done['phase'], 'CLOSED', done)
+                else:  # never published: a clean capture must succeed
+                    self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
+                self.assertEqual(self.host.mutations, mt.CLOSURE_MUTATIONS)
+        self.assertGreater(step, 6)
+
     def test_a_failed_journal_write_forbids_every_further_append(self):
         self.delivered()
         failed = {'on': False}
@@ -514,6 +589,20 @@ class ExactIdentityTests(Lifecycle):
         code, result, _ = self.accept()
         self.assertEqual((code, result['phase']), (0, 'CLOSED'), result)
 
+    def test_checks_observed_for_a_head_that_moved_cannot_credit_the_candidate(self):
+        self.delivered()
+        before = list(self.host.mutations)
+        real = self.host.ci
+
+        def moved(number):
+            value = real(number)
+            self.host.pr['headRefOid'] = 'f' * 40  # the pull request head moves while its checks are read
+            return value
+
+        with patch.object(self.host, 'ci', moved):
+            code, result, _ = self.accept()
+        self.assertEqual((result['reasons'], self.host.mutations), (['REMOTE_HEAD_CHANGED'], before), result)
+
     def test_a_moved_base_or_changed_head_cannot_pass(self):
         for field, reason, value in (('base', 'REMOTE_BASE_MOVED', 'c' * 40), ('head', 'REMOTE_HEAD_CHANGED', 'd' * 40)):
             with self.subTest(field=field):
@@ -584,38 +673,46 @@ class ContainmentTests(unittest.TestCase):
         value.update(over)
         return value
 
+    def compare(self, status, base=None, merge_base=None, ahead=1, behind=0):
+        return {'status': status, 'base_commit': {'sha': base or self.sha},
+                'merge_base_commit': {'sha': merge_base or self.sha}, 'ahead_by': ahead, 'behind_by': behind}
+
     def test_only_a_consistent_ahead_or_identical_comparison_proves_containment(self):
         self.tip = 'b' * 40
-        self.assertTrue(self.contains(self.ref(), {'status': 'ahead', 'merge_base_commit': {'sha': self.sha}}))
+        self.assertTrue(self.contains(self.ref(), self.compare('ahead')))
         self.tip = self.sha
-        self.assertTrue(self.contains(self.ref(sha=self.sha), {'status': 'identical',
-                                                               'merge_base_commit': {'sha': self.sha}}))
+        self.assertTrue(self.contains(self.ref(sha=self.sha), self.compare('identical', ahead=0)))
         self.tip = 'b' * 40
-        for status in ('behind', 'diverged'):
-            self.assertFalse(self.contains(self.ref(), {'status': status, 'merge_base_commit': {'sha': 'c' * 40}}))
+        self.assertFalse(self.contains(self.ref(), self.compare('behind', merge_base='c' * 40, ahead=0, behind=2)))
+        self.assertFalse(self.contains(self.ref(), self.compare('diverged', merge_base='c' * 40, ahead=1, behind=2)))
 
     def test_contradictory_comparisons_are_rejected(self):
         self.tip = 'b' * 40  # a different commit than the one asked about
-        for compare in ({'status': 'identical', 'merge_base_commit': {'sha': self.sha}},
-                        {'status': 'ahead', 'merge_base_commit': {'sha': 'c' * 40}},
-                        {'status': 'ahead', 'merge_base_commit': {'sha': self.tip}}):
+        for compare in (self.compare('identical', ahead=0),  # a different tip is not identical
+                        self.compare('ahead', merge_base='c' * 40),
+                        self.compare('ahead', merge_base=self.tip),
+                        self.compare('ahead', base='c' * 40),  # the comparison started somewhere else
+                        self.compare('ahead', ahead=0, behind=2),  # nothing ahead, and behind
+                        self.compare('ahead', ahead=1, behind=2),
+                        self.compare('ahead', ahead=-1),
+                        dict(self.compare('ahead'), ahead_by='1'),
+                        {k: v for k, v in self.compare('ahead').items() if k != 'base_commit'},
+                        {k: v for k, v in self.compare('ahead').items() if k != 'behind_by'}):
             with self.subTest(compare=compare):
                 with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):
                     self.contains(self.ref(), compare)
         self.tip = self.sha  # the same commit cannot be strictly ahead of itself
         with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):
-            self.contains(self.ref(), {'status': 'ahead', 'merge_base_commit': {'sha': self.sha}})
+            self.contains(self.ref(), self.compare('ahead'))
 
     def test_malformed_comparisons_and_refs_are_rejected_not_false(self):
-        for compare in ({}, {'status': 'ahead'}, {'status': 'ahead', 'merge_base_commit': 'x'},
-                        {'status': 5, 'merge_base_commit': {'sha': self.sha}},
-                        {'status': 'unheard-of', 'merge_base_commit': {'sha': self.sha}}, []):
+        for compare in ({}, {'status': 'ahead'}, dict(self.compare('ahead'), merge_base_commit='x'),
+                        dict(self.compare('ahead'), status=5), self.compare('unheard-of'), []):
             with self.subTest(compare=compare):
                 with self.assertRaises(d.Rejected):
                     self.contains(self.ref(), compare)
         with self.assertRaises(d.Rejected):
-            self.contains(self.ref(ref='refs/heads/main'), {'status': 'ahead',
-                                                            'merge_base_commit': {'sha': self.sha}})
+            self.contains(self.ref(ref='refs/heads/main'), self.compare('ahead'))
 
 
 class CheckRowIdentityTests(unittest.TestCase):
@@ -644,6 +741,39 @@ class CheckRowIdentityTests(unittest.TestCase):
                     {'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success'}]}):
                 with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):
                     reader()
+
+
+class CheckBracketTests(unittest.TestCase):
+    """`gh pr checks` names no commit, so the head is observed before and after it."""
+
+    def run_guard(self, states, draft=True):
+        candidate, base = 'a' * 40, 'c' * 40
+        reads = iter(states)
+
+        class Remote:
+            destination, ref_name = 'https://example.invalid/o/r.git', 'refs/heads/feature/test'
+
+            def pr_state(self, number):
+                head, state = next(reads)
+                return {'state': state, 'draft': draft, 'head': head, 'merge_sha': None}
+
+            def api_ref(self, ref):
+                return candidate if ref == self.ref_name else base
+
+            def ci(self, number):
+                return 'CI_PASS'
+
+        accepted = {'candidate_sha': candidate, 'pr_number': 7, 'base_sha': base}
+        run._acceptable(Remote(), {'pull_request': {'base': 'master'}}, accepted, draft)
+        return list(reads)
+
+    def test_the_head_must_be_the_candidate_on_both_sides_of_the_check_observation(self):
+        a, b = 'a' * 40, 'b' * 40
+        self.assertEqual(self.run_guard([(a, 'OPEN'), (a, 'OPEN')]), [])
+        for second in ((b, 'OPEN'), (a, 'MERGED'), (a, 'CLOSED')):
+            with self.subTest(second=second):
+                with self.assertRaisesRegex(d.Rejected, '^REMOTE_HEAD_CHANGED$'):
+                    self.run_guard([(a, 'OPEN'), second])
 
 
 class CompatibilityTests(Lifecycle):

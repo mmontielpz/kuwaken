@@ -280,12 +280,18 @@ class NativeRemote:
         value = self.api('compare/' + sha + '...' + tip)
         base_commit = value.get('merge_base_commit') if isinstance(value, dict) else None
         status = value.get('status') if isinstance(value, dict) else None
+        origin = value.get('base_commit') if isinstance(value, dict) else None
+        counts = (value.get('ahead_by'), value.get('behind_by')) if isinstance(value, dict) else (None, None)
         d.require(isinstance(base_commit, dict) and d.oid(base_commit.get('sha'))
+                  and isinstance(origin, dict) and origin.get('sha') == sha
+                  and all(type(n) is int and n >= 0 for n in counts)
                   and status in ('ahead', 'identical', 'behind', 'diverged'), 'GH_RESPONSE_INVALID')
         if status in ('identical', 'ahead'):
-            # identical is the same commit, ahead a strictly later tip whose merge base is this commit: any other
-            # pairing contradicts itself and proves nothing
-            d.require((sha == tip) == (status == 'identical') and base_commit['sha'] == sha, 'GH_RESPONSE_INVALID')
+            # identical is the same commit, ahead a strictly later tip whose merge base is this commit: the compared
+            # base, merge base and both counts must tell the same story, or the answer proves nothing
+            d.require((sha == tip) == (status == 'identical') and base_commit['sha'] == sha
+                      and counts == ((0, 0) if status == 'identical' else (counts[0], 0)) and (
+                          status == 'identical' or counts[0] > 0), 'GH_RESPONSE_INVALID')
             return True
         return False
 

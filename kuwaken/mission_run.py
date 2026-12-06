@@ -741,6 +741,9 @@ def _acceptable(remote, request, accepted, draft, security=()):
     ci = remote.ci(accepted['pr_number'])
     d.require(ci == 'CI_PASS', {'CI_PENDING': 'REQUIRED_CHECKS_PENDING',
                                 'CI_FAILED': 'REQUIRED_CHECKS_FAILED'}.get(ci, 'REQUIRED_CHECKS_UNKNOWN'))
+    # `gh pr checks` reports the pull request's current head and names no commit: bracket it with the same head
+    again = remote.pr_state(accepted['pr_number'])
+    d.require(again['state'] == 'OPEN' and again['head'] == candidate and again['draft'] is draft, 'REMOTE_HEAD_CHANGED')
     if security:
         checks = remote.commit_checks(candidate, security)
         d.require(not any(value == 'fail' for value in checks.values()), 'SECURITY_CHECKS_FAILED')
@@ -1006,8 +1009,7 @@ class Closure:
             d.require(remote.contains(merge, accepted['pr_base']), 'TRUNK_MERGE_NOT_ON_BASE')
             security = self.trunk_security or self.security  # candidate names unless the owner named trunk ones
             required = sorted(set(accepted['required_checks']) | set(security))
-            checks = (_single_run_checks(remote, merge, required) if self.trunk_security
-                      else remote.commit_checks(merge, required))
+            checks = _single_run_checks(remote, merge, required)  # a namesake run is ambiguous, never a pass
             _evidence(self.directory, 'trunk', dict(merge_sha=merge, checks=checks, observed_at=int(self.clock())))
             if any(v == 'fail' for v in checks.values()):
                 raise d.Rejected('TRUNK_CHECKS_FAILED')

@@ -93,7 +93,9 @@ class LifecycleDouble(fx.HostedDouble):
             if path.startswith('compare/'):
                 left, right = path[len('compare/'):].split('...')
                 status = 'identical' if left == right else 'ahead' if self.merged else 'diverged'
-                return {'status': status, 'merge_base_commit': {'sha': left}}
+                counts = {'identical': (0, 0), 'ahead': (1, 0), 'diverged': (1, 1)}[status]
+                return {'status': status, 'merge_base_commit': {'sha': left}, 'base_commit': {'sha': left},
+                        'ahead_by': counts[0], 'behind_by': counts[1]}
             checks = self.trunk
             if self.security is not None and path.startswith('commits/' + str(self.remote_head) + '/'):
                 checks = self.security
@@ -1001,7 +1003,8 @@ class LifecycleTests(unittest.TestCase):
         self.host.security = {'CodeQL': ('completed', 'success')}
         self.host.trunk['CodeQL'] = ('completed', 'success')
         code, result, _ = self.guided()
-        self.assertEqual((code, result.get('phase')), (0, 'CLOSED'), result)
+        # I4-D: a required trunk check with two runs on the commit is ambiguous with or without owner-named names
+        self.assertEqual(result['reasons'], ['TRUNK_CHECK_AMBIGUOUS'], result)
 
     def test_trunk_names_do_not_weaken_candidate_security(self):
         for state, expected in ((('completed', 'failure'), 'CI_FAILED'), (None, 'AWAITING_SECURITY_CHECKS')):
