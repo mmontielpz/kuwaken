@@ -10,7 +10,7 @@ import shutil
 import subprocess
 
 from . import delivery as d
-from .native_git import GitAdapter, PROVENANCE_TRAILER, decoded, provenance_token
+from .native_git import GitAdapter, Journal, PROVENANCE_TRAILER, decoded, provenance_token
 
 
 class Executor:
@@ -64,8 +64,9 @@ class Executor:
 
     def _journal_usable(self):
         """An unconfirmed result is not a base to continue from: refuse before any read, write or launch."""
-        journals = (self.journal, getattr(self.git_adapter, 'journal', None))  # only a native Journal has `failed`
-        d.require(not any(getattr(journal, 'failed', False) for journal in journals), 'JOURNAL_APPEND_FAILED')
+        journals = (self.journal, getattr(self.git_adapter, 'journal', None))
+        d.require(not any(isinstance(journal, Journal) and journal.failed for journal in journals),
+                  'JOURNAL_APPEND_FAILED')  # a host's own journal keeps its own contract
 
     def _reconcile(self):
         """Verify the durable journal and reconcile interrupted operations; ambiguity blocks."""

@@ -275,7 +275,8 @@ class IntegrationTests(unittest.TestCase):
         with patch.object(journal, 'append', append):
             with self.assertRaises(OSError):
                 executor.commit()
-        # a torn tail would make a re-read report JOURNAL_TORN_TAIL: the refusal must come first
+        # a torn tail would make a re-read report JOURNAL_TORN_TAIL: the refusal must come first, on every entry
+        self.rejected(executor._reconcile, 'JOURNAL_APPEND_FAILED')
         self.rejected(executor.commit, 'JOURNAL_APPEND_FAILED')
         self.rejected(adapter.recover, 'JOURNAL_APPEND_FAILED')
 
@@ -309,6 +310,20 @@ class IntegrationTests(unittest.TestCase):
         self.addCleanup(healthy.close)
         self.rejected(lambda: Executor(self.repo, self.plan, self.approve, healthy, None).prove_commit(self.base),
                       'COMMIT_IDENTITY_MISMATCH')  # healthy: the guard lets it through to the real check
+
+    def test_a_conforming_host_journal_with_an_unrelated_failed_member_is_not_refused(self):
+        class Host(SimpleJournal):
+            def failed(self):  # an unrelated method of the host's own: not the native append-failure state
+                return False
+
+        executor = Executor(self.repo, self.plan, self.approve, Host(), None)
+        self.rejected(lambda: executor.prove_commit(self.base), 'COMMIT_IDENTITY_MISMATCH')  # past the guard
+
+    def test_load_is_refused_on_a_failed_journal_before_it_can_repair(self):
+        journal = self.failed_journal()
+        with patch.object(os, 'ftruncate', side_effect=AssertionError('no truncate')), \
+                patch.object(os, 'fsync', side_effect=AssertionError('no sync')):
+            self.rejected(lambda: journal._load(True), 'JOURNAL_APPEND_FAILED')
 
     def test_a_healthy_journal_keeps_its_same_object_behavior(self):
         journal = self.journal()
