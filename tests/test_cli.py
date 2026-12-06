@@ -507,7 +507,7 @@ class CliGitMetadata(base_tests.Fixture):
         outside = self.sandbox / 'separate-git'
         repo = self.sandbox / 'work'
         git(self.sandbox, 'init', '-q', '--separate-git-dir', str(outside), str(repo))
-        git(repo, 'commit', '-q', '--allow-empty', '-m', 'c')
+        git(repo, '-c', 'maintenance.autoDetach=false', 'commit', '-q', '--allow-empty', '-m', 'c')  # maintenance finishes before the first digest
         oid = git(repo, 'rev-parse', 'HEAD')
         self.assertTrue((repo / '.git').is_file())
         self.assert_contained(repo, expect=[f'head: {oid}'])
@@ -515,7 +515,7 @@ class CliGitMetadata(base_tests.Fixture):
     def test_malicious_commondir_is_rejected(self):
         main = self.sandbox / 'mainrepo'
         git(self.sandbox, 'init', '-q', str(main))
-        git(main, 'commit', '-q', '--allow-empty', '-m', 'c')
+        git(main, '-c', 'maintenance.autoDetach=false', 'commit', '-q', '--allow-empty', '-m', 'c')  # maintenance finishes before the first digest
         linked = self.sandbox / 'linked'
         git(main, 'worktree', 'add', '-q', '-b', 'side', str(linked))
         entry = main / '.git' / 'worktrees' / 'linked'
@@ -546,7 +546,7 @@ class CliGitMetadata(base_tests.Fixture):
     def test_valid_repository_outside_the_framework_checkout_and_linked_worktree(self):
         repo = self.sandbox / 'real'
         git(self.sandbox, 'init', '-q', str(repo))
-        git(repo, 'commit', '-q', '--allow-empty', '-m', 'c')
+        git(repo, '-c', 'maintenance.autoDetach=false', 'commit', '-q', '--allow-empty', '-m', 'c')  # maintenance finishes before the first digest
         oid = git(repo, 'rev-parse', 'HEAD')
         self.assertFalse(str(repo).startswith(str(ROOT)))
         self.assert_contained(repo, expect=[f'head: {oid}', 'working tree state: UNKNOWN'])
@@ -577,7 +577,7 @@ class CliGitMetadata(base_tests.Fixture):
         script.chmod(0o755)
         repo = self.sandbox / 'hostile'
         git(self.sandbox, 'init', '-q', str(repo))
-        git(repo, 'commit', '-q', '--allow-empty', '-m', 'c')
+        git(repo, '-c', 'maintenance.autoDetach=false', 'commit', '-q', '--allow-empty', '-m', 'c')  # maintenance finishes before the first digest
         config = repo / '.git' / 'config'
         config.write_text(config.read_text() + f'[core]\n\tfsmonitor = {script}\n\thooksPath = {self.sandbox}\n')
         hooks = repo / '.git' / 'hooks'
