@@ -269,7 +269,8 @@ class NativeRemote:
           behind     sha != tip; only sha's side has commits; merge base is the tip
           diverged   sha != tip; both sides have commits; merge base is neither
         and always: the comparison starts at sha, counts are exact integers, total_commits equals ahead_by, and a
-        complete commit list (GitHub caps it at 250) ends at the tip."""
+        complete commit list ends at the tip. GitHub caps the list at 250, so an `ahead` answer whose list is cut
+        short cannot name the tip: it is confirmed by one reverse comparison of the same two immutable SHAs."""
         tip = self.ref(self.destination, 'refs/heads/' + base)
         d.require(tip is not None and d.oid(sha), 'REMOTE_BASE_UNKNOWN')
         value = self.api('compare/' + sha + '...' + tip)
@@ -290,6 +291,14 @@ class NativeRemote:
         d.require(status in shapes and all(shapes[status]), 'GH_RESPONSE_INVALID')
         complete = len(commits) == total
         d.require(not (complete and commits) or commits[-1].get('sha') == tip, 'GH_RESPONSE_INVALID')
+        if status == 'ahead' and not complete:
+            back = self.api('compare/' + tip + '...' + sha)
+            d.require(isinstance(back, dict), 'GH_RESPONSE_INVALID')
+            origin, merge_base = back.get('base_commit'), back.get('merge_base_commit')
+            numbers = (back.get('ahead_by'), back.get('behind_by'), back.get('total_commits'))
+            d.require(back.get('status') == 'behind' and isinstance(origin, dict) and origin.get('sha') == tip
+                      and isinstance(merge_base, dict) and merge_base.get('sha') == sha
+                      and all(type(n) is int for n in numbers) and numbers == (0, ahead, 0), 'GH_RESPONSE_INVALID')
         return status in ('identical', 'ahead')
 
     def commit_checks(self, sha, required):

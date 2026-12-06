@@ -1208,10 +1208,62 @@ class RemoteIdentityTests(unittest.TestCase):
                 'merge_base_commit': {'sha': merge_base or self.sha}, 'ahead_by': ahead, 'behind_by': behind,
                 'total_commits': total, 'commits': commits}
 
-    def contains(self, value, tip=None):
-        with patch.object(self.remote, 'ref', lambda *args: tip or self.tip), \
-                patch.object(self.remote, 'api', lambda path: value):
+    def contains(self, value, tip=None, back=None):
+        self.paths = []
+
+        def api(path):
+            self.paths.append(path)
+            return value if len(self.paths) == 1 else back
+        with patch.object(self.remote, 'ref', lambda *args: tip or self.tip), patch.object(self.remote, 'api', api):
             return self.remote.contains(self.sha, 'main')
+
+    def reverse(self, **changes):
+        value = {'status': 'behind', 'base_commit': {'sha': self.tip}, 'merge_base_commit': {'sha': self.sha},
+                 'ahead_by': 0, 'behind_by': 300, 'total_commits': 0, 'commits': []}
+        value.update(changes)
+        return value
+
+    def truncated(self):  # 300 commits ahead: GitHub lists 250 and the list cannot name the tip
+        return self.compare('ahead', ahead=300, commits=[{'sha': 'c' * 40}] * 250)
+
+    def test_a_complete_comparison_needs_no_second_call_and_a_truncated_one_is_confirmed_in_reverse(self):
+        self.assertTrue(self.contains(self.compare('ahead')))
+        self.assertEqual(self.paths, ['compare/%s...%s' % (self.sha, self.tip)])  # one call
+        self.assertTrue(self.contains(self.compare('identical', ahead=0, tip=self.sha), tip=self.sha))
+        self.assertEqual(len(self.paths), 1)
+        self.assertFalse(self.contains(self.compare('behind', merge_base=self.tip, ahead=0, behind=2)))
+        self.assertEqual(len(self.paths), 1)
+        self.assertTrue(self.contains(self.truncated(), back=self.reverse()))  # healthy truncated containment
+        self.assertEqual(self.paths, ['compare/%s...%s' % (self.sha, self.tip),
+                                      'compare/%s...%s' % (self.tip, self.sha)])  # the exact immutable SHAs
+
+    def test_a_truncated_comparison_without_coherent_reverse_evidence_is_rejected(self):
+        other = 'c' * 40
+        for label, back in (
+                ('no reverse answer', None),
+                ('not an object', []),
+                ('reverse of a foreign tip', self.reverse(base_commit={'sha': other})),
+                ('reverse merge base is another commit', self.reverse(merge_base_commit={'sha': other})),
+                ('reverse merge base is the tip', self.reverse(merge_base_commit={'sha': self.tip})),
+                ('reverse status is not behind', self.reverse(status='ahead')),
+                ('reverse counts inconsistent', self.reverse(behind_by=299)),
+                ('reverse says ahead', self.reverse(ahead_by=1)),
+                ('reverse total_commits not zero', self.reverse(total_commits=1)),
+                ('reverse count is a bool', self.reverse(ahead_by=False)),
+                ('reverse count is a string', self.reverse(behind_by='300')),
+                ('reverse without base_commit', {k: v for k, v in self.reverse().items() if k != 'base_commit'}),
+                ('reverse without counts', {'status': 'behind', 'base_commit': {'sha': self.tip},
+                                            'merge_base_commit': {'sha': self.sha}})):
+            with self.subTest(label):
+                with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):
+                    self.contains(self.truncated(), back=back)
+
+    def test_a_malformed_commits_collection_is_rejected_even_when_empty(self):
+        for label, commits in (('empty mapping', {}), ('empty string', ''), ('none', None), ('a tuple', ())):
+            with self.subTest(label):
+                with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):
+                    value = dict(self.compare('identical', ahead=0, tip=self.sha), commits=commits)  # set after the helper
+                    self.contains(value, tip=self.sha)
 
     def test_a_coherent_comparison_decides_containment_in_all_four_shapes(self):
         self.assertTrue(self.contains(self.compare('ahead')))
@@ -1219,8 +1271,6 @@ class RemoteIdentityTests(unittest.TestCase):
         self.assertTrue(self.contains(self.compare('identical', ahead=0, tip=self.sha), tip=self.sha))
         self.assertFalse(self.contains(self.compare('behind', merge_base=self.tip, ahead=0, behind=2)))  # healthy no
         self.assertFalse(self.contains(self.compare('diverged', merge_base='c' * 40, ahead=1, behind=2)))  # healthy no
-        capped = self.compare('ahead', ahead=300, commits=[{'sha': 'c' * 40}] * 250)  # GitHub lists at most 250
-        self.assertTrue(self.contains(capped))  # the list cannot name the tip then; counts and merge base still agree
 
     def test_contradictory_or_missing_identity_evidence_is_rejected_not_trusted(self):
         other = 'c' * 40
