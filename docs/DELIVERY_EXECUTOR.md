@@ -498,14 +498,26 @@ neither; none binds base, checks, holds or expiry at the host.
 
 **Hosted facts.** The accepted base, merge containment, and the mission branch's
 presence, tip and containment for retirement are read from the named repository's
-API (`git/matching-refs`). Every listed row must be well formed. A branch is present when exactly that name is listed,
-absent only when a successful unpaginated listing does not hold it, and otherwise
-unknown (`REMOTE_REF_UNKNOWN`), which authorizes and certifies nothing. Where Git
-transport is also read and disagrees, closure refuses (`REMOTE_REF_DISAGREEMENT`).
-Containment uses the API alone. Each fact holds when read: it can change before a
-command or before the host acts, and the API itself may lag. A post-merge mismatch
-withholds the receipt but does not undo a merge. A valid acceptance can therefore
-wait or stop while the host cannot be read.
+API (`git/matching-refs`, requested with `per_page=100`). An answer is used only if
+the command succeeded, the status is exactly 200, there is no `Link` header, the body
+is a JSON array with no duplicate keys, below 1 MiB and shorter than the page size,
+and **every** row is well formed: a branch name Git accepts (and printable ASCII)
+that starts with the requested name and is not repeated, type `commit`, and a
+lowercase hexadecimal object id that is not the null id, all of one length. Object
+id shape is as before; no new object format is supported. A branch is **present**
+when exactly that name is listed. It is **absent** only when such an answer does not
+hold it, Git transport also reports it absent, the API's canonical name for the
+repository equals the named one, and both channels agree on the base branch's tip.
+Anything else is unknown (`REMOTE_REF_UNKNOWN`), which authorizes and certifies
+nothing; disagreement between the channels refuses (`REMOTE_REF_DISAGREEMENT`).
+Absence is an observation at one moment, not a guarantee: GitHub's documentation does
+not specify the empty result, ordering or consistency of this listing, and the
+canonical name and a shared base tip corroborate, but do not prove, that the answer
+concerns the named repository. Only branch retirement acts on absence, by reporting
+`RETIRED` without deleting. Containment uses the API alone. Each fact holds when
+read: it can change before a command or before the host acts, and the API itself
+may lag. A post-merge mismatch withholds the receipt but does not undo a merge. A
+valid acceptance can therefore wait or stop while the host cannot be read.
 
 **Acceptance publication.** Capture and closure admission share a lock on the
 mission directory (`ACCEPTANCE_LOCKED`). The journal and then `acceptance.json`

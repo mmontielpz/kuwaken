@@ -2,6 +2,7 @@
 import copy
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -918,8 +919,105 @@ class NativeCLITests(unittest.TestCase):
                           return_value=subprocess.CompletedProcess([], code, data, b'')) as launched:
             result = remote.hosted_ref('refs/heads/feature/test')
         self.assertEqual(launched.call_args[0][0],
-                         ['/bin/gh', 'api', '-i', 'repos/o/r/git/matching-refs/heads/feature/test'])
+                         ['/bin/gh', 'api', '-i', 'repos/o/r/git/matching-refs/heads/feature/test?per_page=100'])
         return result
+
+    @staticmethod
+    def row(ref='refs/heads/feature/test', sha='a' * 40):
+        return {'ref': ref, 'object': {'type': 'commit', 'sha': sha}}
+
+    def test_every_listed_row_is_validated_before_non_membership_is_read(self):
+        """Each single defect of each row, in each position, makes the whole answer unknown."""
+        exact, sibling = 'refs/heads/feature/test', 'refs/heads/feature/test-2'
+        sha = 'a' * 40
+
+        def setref(value):
+            return lambda r: dict(r, ref=value(r['ref']) if callable(value) else value)
+
+        def setobj(**kw):
+            return lambda r: dict(r, object=dict(r['object'], **kw))
+
+        def dropobj(key):
+            return lambda r: dict(r, object={k: v for k, v in r['object'].items() if k != key})
+
+        defects = {
+            'no_ref': lambda r: {'object': r['object']}, 'ref_int': setref(123), 'ref_none': setref(None),
+            'ref_empty': setref(''), 'ref_foreign': setref('refs/heads/other'), 'ref_tag_namespace': setref('refs/tags/x'),
+            'ref_dotdot': setref(lambda v: v + '..x'), 'ref_space': setref(lambda v: v + ' x'),
+            'ref_control': setref(lambda v: v + '\x01'), 'ref_nonascii': setref(lambda v: v + '\u00e9'),
+            'ref_lock': setref(lambda v: v + '.lock'), 'ref_trailing_dot': setref(lambda v: v + '.'),
+            'ref_at_brace': setref(lambda v: v + '@{x'), 'ref_empty_component': setref(lambda v: v + '//x'),
+            'no_object': lambda r: {'ref': r['ref']}, 'object_none': lambda r: dict(r, object=None),
+            'object_list': lambda r: dict(r, object=[]), 'object_empty': lambda r: dict(r, object={}),
+            'no_type': dropobj('type'), 'type_tag': setobj(type='tag'), 'type_tree': setobj(type='tree'),
+            'type_int': setobj(type=1), 'type_none': setobj(type=None), 'type_case': setobj(type='Commit'),
+            'no_sha': dropobj('sha'), 'sha_int': setobj(sha=1), 'sha_none': setobj(sha=None),
+            'sha_short': setobj(sha=sha[:39]), 'sha_long': setobj(sha=sha + 'a'), 'sha_upper': setobj(sha=sha.upper()),
+            'sha_space': setobj(sha=sha + ' '), 'sha_nonhex': setobj(sha='g' * 40), 'sha_empty': setobj(sha=''),
+            'sha_null_40': setobj(sha='0' * 40), 'sha_null_64': setobj(sha='0' * 64),
+            'row_not_object': lambda r: 'x', 'row_none': lambda r: None, 'row_list': lambda r: [r]}
+        layouts = {'exact': lambda f: [f(self.row(exact))],
+                   'exact_between': lambda f: [self.row(sibling, 'b' * 40), f(self.row(exact)), self.row(sibling + '3', 'c' * 40)],
+                   'sibling_before': lambda f: [f(self.row(sibling, 'b' * 40)), self.row(exact)],
+                   'sibling_after': lambda f: [self.row(exact), f(self.row(sibling, 'b' * 40))],
+                   'only_sibling': lambda f: [f(self.row(sibling, 'b' * 40))]}
+        for (layout, build), (defect, mutate) in itertools.product(layouts.items(), defects.items()):
+            with self.subTest(layout=layout, defect=defect), self.assertRaisesRegex(d.Rejected, '^REMOTE_REF_UNKNOWN$'):
+                self.listing(rows=build(mutate))
+        for name, rows in dict(
+                duplicate_exact=[self.row(exact)] * 2, duplicate_sibling=[self.row(sibling, 'b' * 40)] * 2,
+                mixed_length_exact_64=[self.row(exact, 'a' * 64), self.row(sibling, 'b' * 40)],
+                mixed_length_sibling_64=[self.row(exact), self.row(sibling, 'b' * 64)]).items():
+            with self.subTest(layout=name), self.assertRaisesRegex(d.Rejected, '^REMOTE_REF_UNKNOWN$'):
+                self.listing(rows=rows)
+
+    def test_benign_variation_does_not_create_false_unknowns(self):
+        exact = self.row()
+        extra = dict(self.row('refs/heads/feature/test-2', 'b' * 40), node_id='x', url='u')
+        extra['object'] = dict(extra['object'], url='v')
+        self.assertEqual(self.listing(rows=[dict(exact, node_id='x'), extra]), 'a' * 40)
+        self.assertIsNone(self.listing(rows=[extra]))
+        self.assertEqual(self.listing(status=b'200'), None)
+        self.assertEqual(self.listing(rows=[self.row(sha='a' * 64)]), 'a' * 64)  # shape as before; no new format support
+
+    def test_the_answer_must_be_one_array_of_rows_with_unique_keys(self):
+        row = json.dumps(self.row('refs/heads/feature/test-2', 'b' * 40))
+        for name, body in dict(
+                empty_object=b'{}', object_with_rows=b'{"0": %s}' % row.encode(), null=b'null', text=b'"[]"', number=b'0',
+                duplicate_key=('[' + row.replace('"ref"', '"ref": "refs/heads/feature/test-2", "ref"', 1) + ']').encode(),
+                trailing_garbage=b'[] x', empty_body=b'').items():
+            with self.subTest(body=name), self.assertRaisesRegex(d.Rejected, '^REMOTE_REF_UNKNOWN$'):
+                self.listing(body=body)
+
+    def test_the_requested_branch_is_held_to_the_same_name_rules(self):
+        with patch('ai_sdlc.delivery_native.shutil.which', side_effect=['/bin/git', '/bin/gh']):
+            remote = native.NativeRemote(self.repo, self.request, self.private)
+        with patch.object(native.subprocess, 'run') as launched:
+            for ref in ('refs/heads/feature/a..b', 'refs/heads/feature/a b', 'refs/tags/feature/test', 'refs/heads/', ''):
+                with self.subTest(ref=ref), self.assertRaisesRegex(d.Rejected, '^REMOTE_REF_MISMATCH$'):
+                    remote.hosted_ref(ref)
+        launched.assert_not_called()
+
+    def test_a_page_that_may_be_truncated_or_oversized_is_unknown(self):
+        siblings = [self.row('refs/heads/feature/test-%03d' % n, 'b' * 40) for n in range(100)]
+        self.assertIsNone(self.listing(rows=siblings[:99]))  # one below the page size is complete
+        for rows in (siblings, [self.row(), *siblings[:99]]):
+            with self.subTest(rows=len(rows)), self.assertRaisesRegex(d.Rejected, '^REMOTE_REF_UNKNOWN$'):
+                self.listing(rows=rows)
+        padded = json.dumps([dict(self.row(), pad='x' * (1 << 20))]).encode()
+        with self.assertRaisesRegex(d.Rejected, '^REMOTE_REF_UNKNOWN$'):
+            self.listing(body=padded)
+
+    def test_branch_names_accepted_are_a_subset_of_those_git_accepts(self):
+        """Soundness against Git itself over generated names; ASCII policy may refuse more, never less."""
+        tokens = ['x', '.', '..', '/', '//', '@', '{', '.lock', '-', ' ', '~', '\\', '\x01', '\x7f', '*', ':', '[']
+        names = ['refs/heads/' + ''.join(parts) for size in (1, 2, 3)
+                 for parts in itertools.product(tokens, repeat=size)]
+        accepted = [name for name in names if native.NativeRemote._branch(name)]
+        self.assertGreater(len(accepted), 100)  # the property is not vacuous
+        unsound = [name for name in accepted
+                   if subprocess.run(['git', 'check-ref-format', name]).returncode != 0]
+        self.assertEqual(unsound, [])
 
     def test_listed_names_are_judged_as_git_judges_them(self):
         """A listing row Git would not accept as a branch name makes the whole answer unknown, never absence."""

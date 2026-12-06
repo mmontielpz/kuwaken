@@ -40,12 +40,17 @@ class LifecycleDouble(fx.HostedDouble):
         self.open_rows, self.fail, self.crash, self.deny = [], None, None, None
         self.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
         self.hosted, self.transport = {}, {}  # per-ref overrides: what the API, or Git transport, claims
+        self.queries = []  # the query string of every listing read
+        self.on_repository_read = None  # called when the repository's own name is read
+        self.reported_name = None  # the full name the API reports for the repository; None means the requested one
 
     def _truth(self, ref):
         return self.base_tip if ref == 'refs/heads/master' else self.remote_head
 
     def listing(self, path):
         """The matching-refs answer of the hosted API, as `gh api -i` prints it."""
+        path, _, query = path.partition('?')
+        self.queries.append(query)
         ref = 'refs/heads/' + path.split('/git/matching-refs/heads/', 1)[1]
         value = self.hosted.get(ref, self._truth(ref))
         if value == 'UNKNOWN':
@@ -96,6 +101,10 @@ class LifecycleDouble(fx.HostedDouble):
             return row
         if args[:2] == ('pr', 'list') and 'number' == args[-1]:
             return self.open_rows
+        if args[0] == 'api' and args[1] == 'repos/' + self.name:
+            if self.on_repository_read:
+                self.on_repository_read()
+            return {'full_name': self.reported_name or self.name}
         if args[0] == 'api':
             path = args[1].split('/', 3)[3]
             if path.startswith('git/commits/'):
@@ -1851,6 +1860,59 @@ class SharedClosureInvariantTests(unittest.TestCase):
         self.host.remote_head = None  # absent according to both
         self.assertEqual((self.retirement(), self.host.mutations.count('delete')), ('RETIRED', 0))
 
+    def test_every_hosted_listing_read_states_its_page_size(self):
+        self.retained()
+        self.assertEqual(self.retirement(), 'RETIRED')
+        self.assertGreater(len(self.host.queries), 2)
+        self.assertEqual(set(self.host.queries), {'per_page=100'})
+
+    def test_absence_is_certified_only_by_the_full_decision_table(self):
+        """Every row of the observation decision table, through the real retirement step."""
+        head, base = 'refs/heads/feature/test', 'refs/heads/master'
+        cases = {  # name: (hosted overrides, transport overrides, identity, expected retirement, deletes)
+            'present_and_agreed': ({}, {}, None, 'RETIRED', 1),
+            'absent_corroborated': ({head: None}, {head: None}, None, 'RETIRED', 0),
+            'hosted_unknown': ({head: 'UNKNOWN'}, {}, None, 'RETAINED:REMOTE_REF_UNKNOWN', 0),
+            'hosted_unknown_transport_absent': ({head: 'UNKNOWN'}, {head: None}, None, 'RETAINED:REMOTE_REF_UNKNOWN', 0),
+            'present_hosted_absent_transport': ({}, {head: None}, None, 'RETAINED:REMOTE_REF_DISAGREEMENT', 0),
+            'absent_hosted_present_transport': ({head: None}, {}, None, 'RETAINED:REMOTE_REF_DISAGREEMENT', 0),
+            'present_different_tips': ({head: 'f' * 40}, {head: 'e' * 40}, None, 'RETAINED:REMOTE_REF_DISAGREEMENT', 0),
+            'absent_anchor_unreadable': ({head: None}, {head: None}, None, 'RETAINED:REMOTE_REF_UNKNOWN', 0),
+            'absent_anchor_disagrees': ({head: None}, {head: None}, None, 'RETAINED:REMOTE_REF_DISAGREEMENT', 0),
+            'absent_anchor_missing': ({head: None}, {head: None}, None, 'RETAINED:REMOTE_REF_UNKNOWN', 0),
+            'absent_identity_differs': ({head: None}, {head: None}, 'x/y', 'RETAINED:REMOTE_REF_UNKNOWN', 0)}
+        for name, (hosted, transport, identity, expected, deletes) in cases.items():
+            with self.subTest(case=name):
+                self.fresh()
+                self.retained()
+                self.host.hosted.update(hosted)
+                self.host.transport.update(transport)
+                self.host.reported_name = identity
+                anchor = {'absent_anchor_unreadable': {base: 'UNKNOWN'}, 'absent_anchor_disagrees': {base: 'f' * 40},
+                          'absent_anchor_missing': {base: None}}.get(name)
+                if anchor:  # the base is read for the anchor only after the repository's own name
+                    self.host.on_repository_read = lambda: (self.host.hosted.update(anchor),
+                                                            self.host.transport.update(
+                                                                {base: None} if name == 'absent_anchor_missing' else {}))
+                self.assertEqual(self.retirement(), expected)
+                self.assertEqual(self.host.mutations.count('delete'), deletes)
+                done = [e['step'] for e in self.events() if e['event'] == 'done']
+                self.assertEqual('retire' in done, expected == 'RETIRED')
+        self.fresh()
+        self.retained()
+        self.host.hosted[head] = None
+        self.host.transport[head] = None
+        real = self.host.git_transport
+
+        def failing(*args, **kwargs):
+            if args[0] == 'ls-remote' and args[-1] == base:
+                raise native.d.Rejected('NATIVE_COMMAND_FAILED')
+            return real(*args, **kwargs)
+
+        with patch.object(self.host, 'git_transport', failing):  # the anchor read by transport fails
+            self.assertTrue(self.retirement().startswith('RETAINED:'))
+        self.assertEqual(self.host.mutations.count('delete'), 0)
+
     def test_an_unreadable_readback_after_deletion_certifies_nothing_until_observed(self):
         self.retained()
         real = self.host._effect
@@ -1872,7 +1934,7 @@ class SharedClosureInvariantTests(unittest.TestCase):
         real = self.host.listing
 
         def listing(path):
-            if path.endswith('/feature/test'):
+            if path.partition('?')[0].endswith('/feature/test'):
                 return b'HTTP/2.0 200 OK\n\r\n\r\n' + rows
             return real(path)
 

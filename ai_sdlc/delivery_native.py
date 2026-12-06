@@ -175,6 +175,8 @@ class NativeRemote:
         d.require(len(fields) == 1 and sep and observed == ref and d.oid(oid), 'REMOTE_REF_AMBIGUOUS')
         return oid
 
+    PAGE, BODY_LIMIT = 100, 1 << 20
+
     @staticmethod
     def _branch(name):
         """A branch name Git accepts, on top of the repository's existing reference validation."""
@@ -186,28 +188,57 @@ class NativeRemote:
         The tip when exactly that branch is listed; None when a successful, unpaginated listing does not hold
         it. Anything else is REMOTE_REF_UNKNOWN and never means absent. True only at the time of the read."""
         d.require(self._branch(ref) and ref.startswith('refs/heads/'), 'REMOTE_REF_MISMATCH')
-        path = 'repos/%s/git/matching-refs/%s' % (self.name, quote(ref[len('refs/'):], safe='/'))
+        path = 'repos/%s/git/matching-refs/%s?per_page=%d' % (self.name, quote(ref[len('refs/'):], safe='/'),
+                                                              self.PAGE)
         try:
             data = self.run(self.gh, ['api', '-i', path]).stdout
         except d.Rejected:
             raise d.Rejected('REMOTE_REF_UNKNOWN') from None
         head, separator, body = data.partition(b'\r\n\r\n')
         lines = [line.strip() for line in head.split(b'\n')]
-        d.require(separator and re.fullmatch(rb'HTTP/[0-9.]+ 200( .*)?', lines[0])
+        d.require(separator and len(body) <= self.BODY_LIMIT and re.fullmatch(rb'HTTP/[0-9.]+ 200( .*)?', lines[0])
                   and not any(line.lower().startswith(b'link:') for line in lines), 'REMOTE_REF_UNKNOWN')
         try:
             rows = json.loads(body, object_pairs_hook=d.object_pairs)
         except (ValueError, UnicodeError, RecursionError, d.Rejected):
             raise d.Rejected('REMOTE_REF_UNKNOWN') from None
+        # A page below the requested size cannot have been cut off; a full one may have been.
+        d.require(isinstance(rows, list) and len(rows) < self.PAGE, 'REMOTE_REF_UNKNOWN')
         tips = {}
-        d.require(isinstance(rows, list), 'REMOTE_REF_UNKNOWN')
         for row in rows:  # every row, not only the one asked for: a partly malformed answer proves nothing
-            name, target = (row.get('ref'), row.get('object')) if isinstance(row, dict) else (None, None)
-            d.require(isinstance(name, str) and name.startswith(ref) and self._branch(name) and name not in tips
-                      and isinstance(target, dict) and target.get('type') == 'commit' and d.oid(target.get('sha')),
-                      'REMOTE_REF_UNKNOWN')
-            tips[name] = target['sha']
+            name, tip = self._listed(row, ref)
+            d.require(name not in tips, 'REMOTE_REF_UNKNOWN')
+            tips[name] = tip
+        d.require(len({len(tip) for tip in tips.values()}) <= 1, 'REMOTE_REF_UNKNOWN')
         return tips.get(ref)
+
+    @classmethod
+    def _listed(cls, row, prefix):
+        """One listed branch as (name, tip), or REMOTE_REF_UNKNOWN. The null id names no commit."""
+        name = row.get('ref') if isinstance(row, dict) else None
+        target = row.get('object') if isinstance(row, dict) else None
+        kind, sha = (target.get('type'), target.get('sha')) if isinstance(target, dict) else (None, None)
+        d.require(isinstance(name, str) and name.startswith(prefix) and cls._branch(name)
+                  and kind == 'commit' and d.oid(sha) and set(sha) != {'0'}, 'REMOTE_REF_UNKNOWN')
+        return name, sha
+
+    def corroborated_absence(self, ref):
+        """True when both channels agree the branch is not there and the repository corroborates itself.
+
+        An observation at one moment, not a guarantee. The API's canonical name for the repository and a base
+        branch tip that both channels agree on corroborate that the answer is about the named repository; neither
+        proves it. False when the branch is present. Anything uncorroborated is unknown."""
+        if self.confirmed_ref(ref) is not None:
+            return False
+        try:
+            info = self.gh_json('api', 'repos/' + self.name)
+        except d.Rejected:
+            raise d.Rejected('REMOTE_REF_UNKNOWN') from None
+        d.require(isinstance(info, dict) and isinstance(info.get('full_name'), str)
+                  and info['full_name'].casefold() == self.name.casefold(), 'REMOTE_REF_UNKNOWN')
+        d.require(self.confirmed_ref('refs/heads/' + self.request['pull_request']['base']) is not None,
+                  'REMOTE_REF_UNKNOWN')
+        return True
 
     def confirmed_ref(self, ref):
         """The hosted answer, refused when Git transport to the destination says otherwise."""

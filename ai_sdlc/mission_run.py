@@ -1056,7 +1056,7 @@ class Closure:
     def retire(self, remote):
         """Closure stands whatever happens here; a failed prerequisite keeps the branch and says why."""
         def gone():
-            return 'absent' if remote.confirmed_ref(remote.ref_name) is None else None
+            return 'absent' if remote.corroborated_absence(remote.ref_name) else None
 
         try:
             self.step('retire', gone,
