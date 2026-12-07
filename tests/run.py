@@ -244,7 +244,7 @@ def release(root):
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('modules', nargs='*', help='test modules, for --level 1')
-    parser.add_argument('--level', choices=('1', '2', '3', 'auto'), default='2')
+    parser.add_argument('--level', type=lambda v: v if v == 'auto' else int(v), choices=(1, 2, 3, 'auto'), default=2)
     parser.add_argument('--base', help='with --level auto: the commit the change is measured from')
     parser.add_argument('--jobs', type=int, default=min(os.cpu_count() or 1, 8), help='parallel modules')
     parser.add_argument('--ci', action='store_true')
@@ -267,10 +267,8 @@ def main(argv):
         for line in choice['reasons'] + ['NOT RUN HERE: ' + a for a in choice['advisories']]:
             print('  ' + line)
         args.level, args.modules = choice['level'], choice['modules']
-    elif args.base:
+    elif args.base is not None:
         parser.error('--base is only for --level auto')
-    else:
-        args.level = int(args.level)
     if args.modules and args.level != 1:
         parser.error('naming modules selects part of the suite and requires --level 1')
     if args.ci and (args.level != 2 or args.release):

@@ -9,6 +9,7 @@ hosted checks: CI runs the full suite whatever it returns.
 An unknown base selects everything. browser_candidate only allows the website job to *compare* builds;
 the browser checks are omitted solely when base and head produce identical output (.github/workflows/ci.yml).
 """
+import json
 import os
 import re
 import subprocess
@@ -32,17 +33,24 @@ SENSITIVE = ('.github/', '.agents/', 'scripts/', 'tests/', 'docs/release/', 'doc
 def changed(base, worktree=False):
     """Changed paths from base to HEAD, or None when the base is unknown. A failing diff raises.
 
-    With worktree, paths changed in the working tree (staged, unstaged and untracked) are included."""
+    With worktree, every change counts: committed, staged, unstaged and untracked; a base that is not a revision
+    raises.
+    Paths are NUL-delimited, so no name is quoted or escaped."""
     if not base or base == '0' * 40:
         return None
-    done = subprocess.run(['git', 'diff', '--name-only', '--no-renames', base] + ([] if worktree else ['HEAD']),
-                          check=True, text=True, capture_output=True)
-    paths = [line for line in done.stdout.splitlines() if line]
-    if worktree:
-        extra = subprocess.run(['git', 'ls-files', '--others', '--exclude-standard'],
-                               check=True, text=True, capture_output=True)
-        paths = sorted(set(paths) | {line for line in extra.stdout.splitlines() if line})
-    return paths
+    if not worktree:
+        done = subprocess.run(['git', 'diff', '--name-only', '--no-renames', base, 'HEAD'],
+                              check=True, text=True, capture_output=True)
+        return [line for line in done.stdout.splitlines() if line]
+    if base.startswith('-'):
+        return None
+    paths = set()
+    for command in (['diff', '--cached', '--name-only', '--no-renames', '-z', base, '--'],  # committed and staged
+                    ['diff', '--name-only', '--no-renames', '-z', '--'],  # unstaged
+                    ['ls-files', '--others', '--exclude-standard', '-z']):  # untracked
+        done = subprocess.run(['git'] + command, check=True, capture_output=True)
+        paths.update(name.decode('utf-8', 'surrogateescape') for name in done.stdout.split(b'\0') if name)
+    return sorted(paths)
 
 
 def sensitive(path):
@@ -75,23 +83,31 @@ def website(env):
 # Local selection. Delivery, mission, verifier, installer, packaging, contract and CI changes need the release check
 # (tests/run.py documents this). Persistent contracts also need the historical compatibility reader, and changed
 # guarantee predicates need targeted mutations; this runner reports both and runs neither.
-RELEASE = (r'^(kuwaken/(delivery[a-z_]*|native_git|mission[a-z_]*)\.py|scripts/(verify_scope|install_skill)\.py'
-           r'|\.agents/|adapters/|templates/|pyproject\.toml|setup\.py|distribution-manifest\.json|\.github/'
-           r'|RESULT_CONTRACT\.md|docs/[A-Z_]+_CONTRACT\.md|docs/.*\.schema\.json)')
+RELEASE = (r'^(kuwaken/|scripts/|\.agents/|adapters/|templates/|pyproject\.toml|setup\.(py|cfg)|MANIFEST\.in'
+           r'|distribution-manifest\.json|\.github/|RESULT_CONTRACT\.md|docs/[A-Z_]+_CONTRACT\.md|docs/.*\.schema\.json'
+           r'|tests/test_distribution\.py$)')
 PERSISTENT = (r'^(kuwaken/(native_git|mission[a-z_]*|delivery[a-z_]*|experience[a-z_]*)\.py'
               r'|RESULT_CONTRACT\.md|docs/[A-Z_]+_CONTRACT\.md|docs/.*\.schema\.json)$')
-GUARANTEE = r'^(kuwaken/(native_git|mission[a-z_]*|delivery[a-z_]*)\.py|scripts/verify_scope\.py)$'
+GUARANTEE = (r'^(kuwaken/(native_git|mission[a-z_]*|delivery[a-z_]*|experience_(events|journal)|preflight)\.py'
+             r'|scripts/verify_scope\.py)$')
 
 
 def select(base, tests_dir='tests'):
     """The least verification that covers the change from base, including the working tree.
 
-    Level 1 only for changed test modules and inert files; any other change is level 2; release-class changes are
-    level 3; an unknown or failing base is level 3. A changed library module selects the full suite, not its
+    Level 1 only for changed test modules nothing else imports and for inert files that still exist; any other
+    change is level 2; release-class changes (every library and script file, anything in the wheel manifest, the
+    distribution test) are level 3, which costs only the few seconds of the release check; an unknown or failing
+    base, or an unreadable manifest, is level 3. A changed library module selects the full suite, not its
     importers, because tests also reach it through subprocesses and the command line."""
     try:
         paths = changed(base, worktree=True)
     except subprocess.CalledProcessError:
+        paths = None
+    try:
+        with open('distribution-manifest.json', encoding='utf-8') as handle:
+            wheel = set(json.load(handle)['wheel_framework'])
+    except (OSError, ValueError, KeyError, TypeError):
         paths = None
     if paths is None:
         return dict(level=3, modules=[], reasons=['impact unknown: full suite and release check'],
@@ -100,15 +116,22 @@ def select(base, tests_dir='tests'):
     if not paths:
         return dict(level=1, modules=[], reasons=['no changes since the base: invariants and diff check only'],
                     advisories=[])
+    shared = set()  # test modules that other test modules import: their callers need to run too
+    for name in os.listdir(tests_dir) if os.path.isdir(tests_dir) else ():
+        if name.endswith('.py'):
+            with open(os.path.join(tests_dir, name), encoding='utf-8', errors='replace') as handle:
+                shared.update(re.findall(r'^\s*(?:from|import) (test_\w+)', handle.read(), re.M))
     level, modules, reasons = 1, set(), []
     for path in paths:
         test = re.match(r'tests/(test_[A-Za-z0-9_]+)\.py$', path)
-        if re.search(RELEASE, path):
+        exists = os.path.lexists(path)
+        if re.search(RELEASE, path) or path in wheel:
             step, why = 3, 'release-class'
-        elif test and os.path.isfile(os.path.join(tests_dir, test.group(1) + '.py')):
+        elif test and test.group(1) not in shared and os.path.isfile(os.path.join(tests_dir, test.group(1) + '.py')):
             step, why = 1, 'test module'
             modules.add(test.group(1))
-        elif not sensitive(path) and (path.startswith('website/') or path.endswith('.md')):
+        elif exists and not sensitive(path) and (path.startswith('website/') or (
+                path.endswith('.md') and (path.startswith('docs/') or '/' not in path))):
             step, why = 1, 'inert'
         else:
             step, why = 2, 'full suite'

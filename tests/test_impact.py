@@ -282,8 +282,11 @@ class Selection(Repository):
 
     def setUp(self):
         super().setUp()
-        self.base = self.commit({'tests/test_a.py': 'x\n', 'tests/test_b.py': 'x\n', 'kuwaken/cli.py': 'x\n',
-                                 'kuwaken/delivery_native.py': 'x\n', 'pyproject.toml': 'x\n', 'docs/NOTES.md': 'x\n'})
+        self.base = self.commit({'tests/test_a.py': 'x\n', 'tests/test_b.py': 'x\n', 'tests/test_c.py': 'import test_a\n',
+                                 'tests/helper.py': 'x\n', 'kuwaken/cli.py': 'x\n', 'kuwaken/delivery_native.py': 'x\n',
+                                 'pyproject.toml': 'x\n', 'docs/NOTES.md': 'x\n', 'CHANGELOG.md': 'x\n',
+                                 'examples/first/README.md': 'x\n', 'tests/test_distribution.py': 'x\n',
+                                 'distribution-manifest.json': '{"wheel_framework": ["README.md", "LICENSE"]}\n'})
         cwd = os.getcwd()
         os.chdir(str(self.repo))
         self.addCleanup(os.chdir, cwd)
@@ -300,10 +303,17 @@ class Selection(Repository):
         for label, files, expect in (
                 ('a page', {'website/page.txt': 'y\n'}, (1, [])),
                 ('inert markdown', {'docs/NOTES.md': 'y\n'}, (1, [])),
-                ('one test module', {'tests/test_a.py': 'y\n'}, (1, ['test_a'])),
-                ('two test modules', {'tests/test_b.py': 'y\n', 'tests/test_a.py': 'y\n'}, (1, ['test_a', 'test_b'])),
-                ('a library module', {'kuwaken/cli.py': 'y\n'}, (2, [])),
-                ('a script', {'scripts/other.py': 'y\n'}, (2, [])),
+                ('one test module', {'tests/test_b.py': 'y\n'}, (1, ['test_b'])),
+                ('two test modules', {'tests/test_b.py': 'y\n', 'tests/test_c.py': 'y\n'}, (1, ['test_b', 'test_c'])),
+                ('markdown outside the wheel', {'CHANGELOG.md': 'y\n'}, (1, [])),
+                ('a test module other tests import', {'tests/test_a.py': 'y\n'}, (2, [])),
+                ('a test support file', {'tests/helper.py': 'y\n'}, (2, [])),
+                ('a library module', {'kuwaken/cli.py': 'y\n'}, (3, [])),
+                ('a script', {'scripts/other.py': 'y\n'}, (3, [])),
+                ('a wheel resource', {'README.md': 'y\n'}, (3, [])),
+                ('the distribution test', {'tests/test_distribution.py': 'y\n'}, (3, [])),
+                ('a packaging input', {'MANIFEST.in': 'y\n'}, (3, [])),
+                ('a path git would quote', {'.agents/caf\u00e9.md': 'y\n'}, (3, [])),
                 ('delivery code', {'kuwaken/delivery_native.py': 'y\n'}, (3, [])),
                 ('packaging', {'pyproject.toml': 'y\n'}, (3, [])),
                 ('a workflow', {'.github/workflows/ci.yml': 'y\n'}, (3, [])),
@@ -314,10 +324,11 @@ class Selection(Repository):
 
     def test_mixed_impact_takes_the_highest_level_and_modules_only_at_level_one(self):
         for label, files, expect in (
-                ('markdown and a test', {'docs/NOTES.md': 'y\n', 'tests/test_a.py': 'y\n'}, (1, ['test_a'])),
-                ('markdown and library', {'docs/NOTES.md': 'y\n', 'kuwaken/cli.py': 'y\n'}, (2, [])),
-                ('a test and library', {'tests/test_a.py': 'y\n', 'kuwaken/cli.py': 'y\n'}, (2, [])),
-                ('a test and delivery', {'tests/test_a.py': 'y\n', 'kuwaken/delivery_native.py': 'y\n'}, (3, [])),
+                ('markdown and a test', {'docs/NOTES.md': 'y\n', 'tests/test_b.py': 'y\n'}, (1, ['test_b'])),
+                ('markdown and a support file', {'docs/NOTES.md': 'y\n', 'tests/helper.py': 'y\n'}, (2, [])),
+                ('markdown and library', {'docs/NOTES.md': 'y\n', 'kuwaken/cli.py': 'y\n'}, (3, [])),
+                ('a test and a support file', {'tests/test_b.py': 'y\n', 'tests/helper.py': 'y\n'}, (2, [])),
+                ('a test and delivery', {'tests/test_b.py': 'y\n', 'kuwaken/delivery_native.py': 'y\n'}, (3, [])),
                 ('inert and release-class', {'website/page.txt': 'y\n', 'pyproject.toml': 'y\n'}, (3, []))):
             with self.subTest(label):
                 self.git('reset', '-q', '--hard', self.base)
@@ -325,12 +336,24 @@ class Selection(Repository):
 
     def test_unknown_or_failing_impact_escalates_to_everything(self):
         for label, base in (('no base', ''), ('null base', '0' * 40), ('a commit that does not exist', 'f' * 40),
-                            ('not a revision', 'not-a-revision')):
+                            ('not a revision', 'not-a-revision'), ('a path, not a revision', 'README.md'),
+                            ('an option', '--cached'), ('an option with a value', '--stat=1')):
             with self.subTest(label):
                 choice = self.select(base)
                 self.assertEqual((choice['level'], choice['modules']), (3, []))
                 self.assertTrue(any('REQUIRED' in a and 'compatibility' in a for a in choice['advisories']))
                 self.assertTrue(any('mutations' in a for a in choice['advisories']))
+
+    def test_a_git_failure_while_listing_the_change_is_unknown_impact(self):
+        real = impact.subprocess.run
+
+        def failing(command, *args, **kwargs):
+            if command[:2] == ['git', 'diff']:
+                raise subprocess.CalledProcessError(128, command)
+            return real(command, *args, **kwargs)
+        with unittest.mock.patch.object(impact.subprocess, 'run', failing):
+            choice = self.select()
+        self.assertEqual((choice['level'], choice['modules']), (3, []))
 
     def test_no_change_runs_only_the_invariants(self):
         choice = self.select()
@@ -339,17 +362,36 @@ class Selection(Repository):
     def test_the_working_tree_is_part_of_the_change(self):
         (self.repo / 'docs/NOTES.md').write_text('y\n', encoding='utf-8')  # unstaged, tracked
         self.assertEqual(self.select()['level'], 1)
-        (self.repo / 'kuwaken/cli.py').write_text('y\n', encoding='utf-8')
+        (self.repo / 'tests/helper.py').write_text('y\n', encoding='utf-8')
         self.assertEqual(self.select()['level'], 2)
-        self.git('add', 'kuwaken/cli.py')  # staged
+        self.git('add', 'tests/helper.py')  # staged
         self.assertEqual(self.select()['level'], 2)
-        (self.repo / 'kuwaken').joinpath('new.py').write_text('y\n', encoding='utf-8')  # untracked
-        self.assertIn('kuwaken/new.py: full suite', self.select()['reasons'])
+        (self.repo / 'tests').joinpath('other_helper.py').write_text('y\n', encoding='utf-8')  # untracked
+        self.assertIn('tests/other_helper.py: full suite', self.select()['reasons'])
         (self.repo / 'kuwaken/delivery_native.py').write_text('y\n', encoding='utf-8')
         self.assertEqual(self.select()['level'], 3)
         (self.repo / 'tests/test_b.py').unlink()  # a deleted test module cannot be selected: full suite
         self.assertIn('tests/test_b.py: full suite', self.select()['reasons'])
         self.assertEqual(impact.changed(self.base), [])  # the hosted decisions still read only commits
+
+    def test_a_staged_change_survives_restoring_the_working_copy(self):
+        (self.repo / 'kuwaken/cli.py').write_text('y\n', encoding='utf-8')
+        self.git('add', 'kuwaken/cli.py')
+        (self.repo / 'kuwaken/cli.py').write_text('x\n', encoding='utf-8')  # the working copy matches the base again
+        self.assertEqual(self.select()['level'], 3)
+
+    def test_a_deleted_inert_file_is_not_inert(self):
+        for path in ('examples/first/README.md', 'docs/NOTES.md'):
+            with self.subTest(path):
+                self.git('reset', '-q', '--hard', self.base)
+                (self.repo / path).unlink()
+                self.assertEqual(self.select()['level'], 2)
+
+    def test_an_unreadable_manifest_is_unknown_impact(self):
+        (self.repo / 'distribution-manifest.json').write_text('not json', encoding='utf-8')
+        choice = self.select()
+        self.assertEqual((choice['level'], choice['modules']), (3, []))
+        self.assertIn('impact unknown', choice['reasons'][0])
 
     def test_persistent_contracts_and_guarantee_predicates_are_reported_not_run(self):
         self.commit({'kuwaken/delivery_native.py': 'y\n'})
@@ -377,7 +419,8 @@ class AutoRunner(Repository):
         super().setUp()
         import run
         self.run_module = run
-        self.base = self.commit({'tests/test_a.py': 'x\n', 'kuwaken/cli.py': 'x\n', 'pyproject.toml': 'x\n'})
+        self.base = self.commit({'tests/test_a.py': 'x\n', 'tests/helper.py': 'x\n', 'kuwaken/cli.py': 'x\n',
+                                 'pyproject.toml': 'x\n', 'distribution-manifest.json': '{"wheel_framework": []}\n'})
         cwd = os.getcwd()
         os.chdir(str(self.repo))
         self.addCleanup(os.chdir, cwd)
@@ -403,7 +446,7 @@ class AutoRunner(Repository):
         code, calls, out = self.main('--level', 'auto', '--base', self.base, '--tests-dir', str(self.repo / 'tests'))
         self.assertEqual((code, calls['suite'], calls['release']), (0, [['test_experience_cli', 'test_verify_scope', 'test_a']], 0))
         self.assertIn('SELECTED: level=1 modules=test_a', out)
-        self.commit({'kuwaken/cli.py': 'y\n'})
+        self.commit({'tests/helper.py': 'y\n'})
         code, calls, out = self.main('--level', 'auto', '--base', self.base)
         self.assertEqual((code, calls['suite'], calls['release']), (0, [None], 0))
         self.commit({'pyproject.toml': 'y\n'})
@@ -424,9 +467,11 @@ class AutoRunner(Repository):
         self.assertEqual((code, calls['suite'], calls['release']), (0, [None], 1))
         code, calls, _ = self.main()
         self.assertEqual((calls['suite'], calls['release']), ([None], 0))
+        for spelling in ('02', '+2'):  # the explicit level keeps accepting every integer spelling
+            self.assertEqual(self.main('--level', spelling)[1]['suite'], [None], spelling)
 
     def test_the_hosted_policy_flag_is_refused_even_when_the_selection_is_the_full_suite(self):
-        self.commit({'kuwaken/cli.py': 'y\n'})  # selects level 2, the only level --ci accepts
+        self.commit({'tests/helper.py': 'y\n'})  # selects level 2, the only level --ci accepts
         with unittest.mock.patch('sys.stderr', new_callable=__import__('io').StringIO), \
                 self.assertRaises(SystemExit) as caught:
             self.run_module.main(['--level', 'auto', '--base', self.base, '--ci'])
@@ -435,7 +480,8 @@ class AutoRunner(Repository):
     def test_invalid_combinations_are_refused(self):
         for argv in (['--level', 'auto'], ['--level', 'auto', '--base', self.base, 'test_a'],
                      ['--level', 'auto', '--base', self.base, '--ci'],
-                     ['--level', 'auto', '--base', self.base, '--release'], ['--level', '2', '--base', self.base]):
+                     ['--level', 'auto', '--base', self.base, '--release'], ['--level', '2', '--base', self.base],
+                     ['--level', '2', '--base='], ['--level', 'auto', '--base='], ['--level', 'four']):
             with self.subTest(argv=argv):
                 with unittest.mock.patch('sys.stderr', new_callable=__import__('io').StringIO), \
                         self.assertRaises(SystemExit) as caught:
