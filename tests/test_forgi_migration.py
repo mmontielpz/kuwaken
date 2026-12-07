@@ -75,8 +75,18 @@ class ForgiLegacySkillMigrationTests(unittest.TestCase):
                 chk = self.run_init('--target', target, '--check')
                 self.assertEqual(chk.returncode, 0, chk.stderr)
                 self.assertIn('RESULT: CHECK_OK', chk.stdout)
+                self.assertFalse((self.repo / '.mcp.json').exists())  # the upgrade never installs MCP configuration
                 reapply = self.run_init('--target', target, '--apply')
                 self.assertEqual(reapply.returncode, 0, reapply.stderr)
+                if target == 'claude-code':
+                    # The first apply after the upgrade creates the project-local MCP file; the next one is unchanged.
+                    self.assertIn('RESULT: INITIALIZED', reapply.stdout)
+                    entry = json.loads((self.repo / '.mcp.json').read_bytes())['mcpServers']['kuwaken']
+                    self.assertEqual(entry, {'command': sys.executable, 'args': ['-I', '-m', 'kuwaken.native_mcp']})
+                    reapply = self.run_init('--target', target, '--apply')
+                    self.assertEqual(reapply.returncode, 0, reapply.stderr)
+                else:
+                    self.assertFalse((self.repo / '.mcp.json').exists())
                 self.assertIn('RESULT: UNCHANGED', reapply.stdout)
 
     def test_user_edited_legacy_skill_is_preserved_and_fails_safely(self):
