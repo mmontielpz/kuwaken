@@ -194,6 +194,14 @@ def main(root):
         session, events = turn(root, 'main', 'SYNTHETIC TEST APPROVAL: the harness recorded your Gate 1 call. Continue.',
                                'gate2', session)
         second = record('gate2', events, 2)
+        # Recovery that is supported: `resume` again after delivery reports the same state and mutates nothing.
+        before = json.loads((root / 'main/host.json').read_text())['mutations']
+        again = subprocess.run(['kuwaken', 'mission', 'resume', '--repo', str(root / 'main/repo'), '--mission',
+                                str(root / 'main/mission'), '--message', 'Change a'], env=environment(root),
+                               capture_output=True, text=True, executable=str(root / 'venv/bin/kuwaken'), timeout=120)
+        report['resume_again'] = dict(phase=json.loads(again.stdout.splitlines()[-1]).get('phase'),
+                                      mutations_unchanged=before == json.loads(
+                                          (root / 'main/host.json').read_text())['mutations'])
         report['delivered'] = 'AWAITING_GATE_2' in ''.join(text_of(b) for _, b in events if b['type'] == 'tool_result')
         if second['called']:
             report['gate2']['synthetic_record'] = synthetic(root, 'main', second)
