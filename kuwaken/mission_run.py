@@ -679,7 +679,7 @@ def accept(repo, directory, retire=False, approver=None, hours=24, clock=time.ti
     repo, directory = d.safe_path(repo), Path(os.path.abspath(str(directory)))
     acceptance, journal = directory / 'acceptance.json', directory / 'closure.jsonl'
     d.require(not d.present(acceptance), 'GRANT_EXISTS')
-    d.require(sys.stdin.isatty(), 'NON_INTERACTIVE_APPROVAL_REQUIRED')
+    m.require_terminal()
     gate1, plan = _plan(directory, None, repo)
     imported = gate1['operations'] == ['stage', 'commit'] or d.present(directory / RECONCILIATION_FILE)
     if imported:
@@ -731,8 +731,7 @@ def accept(repo, directory, retire=False, approver=None, hours=24, clock=time.ti
     if retire:
         print('It also authorizes conditional retirement of %s, and declares that no incident or hold names it.'
               % gate1['branch'], file=sys.stderr)
-    print('Type YES to accept: ', end='', flush=True, file=sys.stderr)
-    d.require(sys.stdin.readline().rstrip('\r\n') == 'YES', 'APPROVAL_REQUIRED')
+    m.confirm('Type YES to accept: ')
     # The human approval above stays outside the lock; what follows is checked again and published under it.
     with _mission_lock(directory):
         d.require(not d.present(acceptance), 'GRANT_EXISTS')  # a record that appeared meanwhile owns the journal
@@ -1258,7 +1257,7 @@ def prepare(source, target, branch, start=None, base=None, directory=None, provi
 
 
 def _guided_checkout(source, target, start, branch, base):
-    d.require(sys.stdin.isatty(), 'NON_INTERACTIVE_APPROVAL_REQUIRED')
+    m.require_terminal()
     d.require(d.oid(start) and d.ref('refs/heads/' + branch) and d.ref('refs/heads/' + base)
               and branch != base, 'USAGE')
     actual = _line(source, 'rev-parse', '--verify', 'HEAD')

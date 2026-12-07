@@ -17,6 +17,7 @@ import test_delivery_native_integration as fx  # noqa: E402  (module import: its
 
 from kuwaken import delivery as d  # noqa: E402
 from kuwaken import delivery_native as native  # noqa: E402
+from kuwaken import mission as m  # noqa: E402
 from kuwaken import mission_run as run  # noqa: E402
 
 MERGE = 'e' * 40
@@ -213,6 +214,62 @@ class LifecycleTests(unittest.TestCase):
     def fresh(self):
         self.tmp.cleanup()
         self.setUp()
+
+    def test_no_entry_point_can_confirm_a_gate_without_a_terminal(self):
+        grant_args = ('--mission-text', 'Change a', '--allow', 'a.txt', '--check', 'ci-gate', '--base', 'master')
+        environments = (('a typed answer without a terminal', {}),
+                        ('environment variables', {'KUWAKEN_YES': '1', 'CI': 'true', 'YES': 'YES'}))
+        for label, env in environments:
+            with self.subTest('grant: ' + label), patch.dict(os.environ, env):
+                code, result, _ = self.here('grant', *grant_args, answer='YES\n', tty=False)
+                self.assertEqual((code, result['reasons']), (2, ['NON_INTERACTIVE_APPROVAL_REQUIRED']))
+                self.assertFalse((self.directory / 'grant.json').exists())
+        self.grant()
+        code, result, _ = self.here('resume', '--message', 'Change a')
+        self.assertEqual(result['phase'], 'AWAITING_GATE_2')
+        before = list(self.host.mutations)
+        for label, env in environments:
+            with self.subTest('accept: ' + label), patch.dict(os.environ, env), \
+                    patch.object(run, '_plan', side_effect=AssertionError('observed before the terminal check')):
+                code, result, _ = self.here('accept', answer='YES\n', tty=False)
+                self.assertEqual((code, result['reasons']), (2, ['NON_INTERACTIVE_APPROVAL_REQUIRED']))
+                self.assertFalse((self.directory / 'acceptance.json').exists())
+                self.assertEqual(self.host.mutations, before)
+
+    def test_guided_checkout_needs_a_terminal_before_it_creates_anything(self):
+        target = Path(self.tmp.name) / 'guided-checkout'
+        with patch('sys.stdin', fx.io.StringIO('YES\n')):
+            with self.assertRaisesRegex(d.Rejected, 'NON_INTERACTIVE_APPROVAL_REQUIRED'):
+                run._guided_checkout(self.repo, target, self.base, 'feature/test', 'master')
+        self.assertFalse(target.exists())
+
+    def test_no_flag_stands_in_for_the_typed_confirmation(self):
+        from kuwaken import cli
+        grant_args = ('--mission-text', 'Change a', '--allow', 'a.txt', '--check', 'ci-gate', '--base', 'master')
+        for action, args in (('grant', grant_args), ('accept', ())):
+            for flag in (('--yes',), ('--confirm',), ('--approve', 'YES'), ('--non-interactive',)):
+                with self.subTest(action + ' ' + flag[0]):
+                    stdin, out, err = fx.io.StringIO('YES\n'), fx.io.StringIO(), fx.io.StringIO()
+                    with patch('sys.stdin', stdin), patch.object(stdin, 'isatty', return_value=True), \
+                            fx.redirect_stdout(out), fx.redirect_stderr(err):
+                        code = cli.main(['mission', action, '--repo', str(self.repo), *args, *flag])
+                    self.assertEqual((code, out.getvalue()), (2, ''))
+                    self.assertFalse((self.directory / 'grant.json').exists())
+                    self.assertFalse((self.directory / 'acceptance.json').exists())
+
+    def test_no_gate_function_accepts_a_confirmation_to_inject(self):
+        import inspect
+        for function in (m.capture, run.grant, run.accept):
+            names = list(inspect.signature(function).parameters)
+            with self.subTest(function.__name__):
+                self.assertFalse([n for n in names if any(w in n for w in ('confirm', 'approv', 'answer', 'yes'))
+                                  and n != 'approver'], names)
+        self.assertEqual(list(inspect.signature(m.confirm).parameters), ['prompt'])
+        self.assertEqual(list(inspect.signature(m.require_terminal).parameters), [])
+        with patch('sys.stdin', fx.io.StringIO('YES\n')), self.assertRaisesRegex(d.Rejected,
+                                                                                  'NON_INTERACTIVE_APPROVAL_REQUIRED'):
+            with fx.redirect_stderr(fx.io.StringIO()):
+                m.confirm('Type YES: ')  # called directly, a typed YES without a terminal still counts for nothing
 
     def test_grant_resume_accept_reaches_verified_closure_without_prompts_or_files(self):
         candidate = self.delivered()

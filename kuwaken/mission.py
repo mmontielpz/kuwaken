@@ -123,6 +123,17 @@ def _paths(repo, directory):
             _private_journal(repo, str(directory / 'mission.jsonl')))
 
 
+def require_terminal():
+    d.require(sys.stdin.isatty(), 'NON_INTERACTIVE_APPROVAL_REQUIRED')
+
+
+def confirm(prompt):
+    """Both gates end here: a typed YES on a terminal. Nothing can be passed in to stand for it."""
+    require_terminal()
+    print(prompt, end='', flush=True, file=sys.stderr)
+    d.require(sys.stdin.readline().rstrip('\r\n') == 'YES', 'APPROVAL_REQUIRED')
+
+
 def capture(repo, envelope, directory, approver, clock=time.time):
     """Show the complete grant and record it only after typed confirmation at a terminal."""
     repo = d.safe_path(repo)
@@ -136,11 +147,10 @@ def capture(repo, envelope, directory, approver, clock=time.time):
                  mission_directory=str(directory))
     clean(grant)
     grant['digest'] = d.digest(grant)
-    d.require(sys.stdin.isatty(), 'NON_INTERACTIVE_APPROVAL_REQUIRED')
+    require_terminal()
     print(json.dumps(grant, sort_keys=True, indent=2), file=sys.stderr)
-    print('Assurance is POLICY_ONLY. This is Gate 1 for delivery only, not acceptance.\n'
-          'Type YES to grant this mission envelope: ', end='', flush=True, file=sys.stderr)
-    d.require(sys.stdin.readline().rstrip('\r\n') == 'YES', 'APPROVAL_REQUIRED')
+    confirm('Assurance is POLICY_ONLY. This is Gate 1 for delivery only, not acceptance.\n'
+            'Type YES to grant this mission envelope: ')
     with MissionJournal(journal_path, grant['repository'], repo) as journal:
         journal.append('grant', grant_sha256=grant['digest'], backend=BACKEND, assurance=ASSURANCE,
                        expires_at=grant['expires_at'])
