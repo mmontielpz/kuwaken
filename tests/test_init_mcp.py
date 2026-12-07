@@ -65,7 +65,9 @@ class McpConfigTests(unittest.TestCase):
         code, out, _ = self.invoke()
         self.assertEqual(code, 0)
         self.assertIn('MCP Would create .mcp.json', out)
-        self.assertEqual(self.invoke('--dry-run')[0], 0)
+        code, out, _ = self.invoke('--dry-run')
+        self.assertEqual(code, 0)
+        self.assertIn('MCP Would create .mcp.json', out)
         self.assertEqual(tree(self.repo), before)
 
     def test_check_verifies_skill_only_and_ignores_the_mcp_file(self):
@@ -106,6 +108,9 @@ class McpConfigTests(unittest.TestCase):
             'edited owned entry': (self.expected.replace(b'"-I"', b'"-X"'), 'mcp_config_conflict'),
             'invalid json': (b'{not json', 'mcp_config_invalid'),
             'not an object': (b'[]', 'mcp_config_invalid'),
+            'servers not an object': (b'{"mcpServers": []}', 'mcp_config_invalid'),
+            'command-only edit': (self.expected.replace(sys.executable.encode(), b'/opt/other/bin/python'),
+                                  'mcp_config_conflict'),
         }
         for name, (data, reason) in cases.items():
             with self.subTest(name):
@@ -139,6 +144,48 @@ class McpConfigTests(unittest.TestCase):
         self.assertFalse(self.mcp.exists())
         self.assertFalse((self.repo / CLAUDE).exists())
 
+    def test_uninstall_keeps_a_config_that_is_not_exactly_ours_and_never_blocks_on_it(self):
+        self.invoke('--apply')
+        for data in (self.expected.replace(sys.executable.encode(), b'/opt/other/bin/python'), b'{not json'):
+            with self.subTest(data[:24]):
+                self.mcp.write_bytes(data)
+                code, out, err = self.invoke('--uninstall')
+                self.assertEqual((code, err), (0, ''))
+                self.assertEqual(self.mcp.read_bytes(), data)
+                self.assertFalse((self.repo / CLAUDE).exists())
+                self.mcp.unlink()
+                self.assertEqual(self.invoke('--apply')[0], 0)
+
+    def test_uninstall_leaves_an_unsafe_config_path_alone(self):
+        self.invoke('--apply')
+        self.mcp.unlink()
+        target = Path(self.temp.name) / 'elsewhere.json'
+        target.write_bytes(self.expected)
+        self.mcp.symlink_to(target)
+        self.assertEqual(self.invoke('--uninstall')[0], 0)
+        self.assertTrue(self.mcp.is_symlink())
+        self.assertEqual(target.read_bytes(), self.expected)
+
+    def test_uninstall_does_not_delete_a_config_replaced_after_inspection(self):
+        self.invoke('--apply')
+        real = init._remove_owned
+
+        def replace_then_remove(*args):
+            self.mcp.write_bytes(OTHER)
+            return real(*args)
+        with patch.object(init, '_remove_owned', replace_then_remove):
+            self.assertEqual(self.invoke('--uninstall')[0], 0)
+        self.assertEqual(self.mcp.read_bytes(), OTHER)
+
+    def test_a_config_appearing_after_preflight_is_refused_before_the_skill_is_written(self):
+        with patch.object(init, '_mcp_plan', return_value='create'):
+            self.mcp.write_bytes(OTHER)
+            code, _, err = self.invoke('--apply')
+        self.assertEqual(code, 2)
+        self.assertIn('reason=mcp_config_conflict', err)
+        self.assertEqual(self.mcp.read_bytes(), OTHER)
+        self.assertFalse((self.repo / '.claude').exists())
+
     def test_uninstall_without_skill_leaves_config(self):
         self.mcp.write_bytes(self.expected)
         self.assertIn('NOT_INSTALLED', self.invoke('--uninstall')[1])
@@ -167,12 +214,28 @@ class McpConfigTests(unittest.TestCase):
         before = tree(self.repo)
         self.assertEqual(auto()[0], 0)
         self.assertEqual(tree(self.repo), before)
+        exclude = self.repo / '.git/info/exclude'
+        exclude.write_bytes(exclude.read_bytes().replace(b'/.mcp.json\n', b''))
+        self.mcp.write_bytes(self.expected)
+        self.assertEqual(auto()[0], 0)
+        self.assertIn(b'/.mcp.json\n', exclude.read_bytes())  # an owned file is re-excluded after a partial run
+
+    def test_automatic_conflict_on_a_fresh_repository_changes_nothing_including_git_metadata(self):
         self.mcp.write_bytes(b'{"mcpServers": {"kuwaken": {}}}')
-        before = tree(self.repo)
-        code, _, err = auto()
+        git = self.repo / '.git'
+        before = {p.relative_to(git).as_posix(): (p.read_bytes() if p.is_file() else None)
+                  for p in sorted(git.rglob('*'))}
+        with tempfile.TemporaryDirectory(dir=self.temp.name) as bin_dir:
+            launcher = Path(bin_dir) / 'claude'
+            launcher.write_text('#!/bin/sh\nexit 97\n')
+            launcher.chmod(0o755)
+            with patch.dict(os.environ, PATH=bin_dir), patch.object(Path, 'cwd', return_value=self.repo):
+                code, _, err = self.run_main([])
         self.assertEqual(code, 2)
         self.assertIn('reason=mcp_config_conflict', err)
-        self.assertEqual(tree(self.repo), before)
+        self.assertEqual({p.relative_to(git).as_posix(): (p.read_bytes() if p.is_file() else None)
+                          for p in sorted(git.rglob('*'))}, before)
+        self.assertFalse((self.repo / '.claude').exists())
 
 
 def git_status(repo):

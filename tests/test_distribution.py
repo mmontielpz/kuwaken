@@ -444,6 +444,7 @@ def installed_mcp_checks(python, cli, tmp, env):
     run = subprocess.run([entry['command'], *entry['args']], cwd=tmp, env=launch, capture_output=True, text=True,
                          timeout=120, input=''.join(json.dumps(r) + '\n' for r in requests))
     replies = {r['id']: r['result'] for r in map(json.loads, run.stdout.splitlines())}
+    assert replies[1]['serverInfo']['name'] == 'kuwaken', replies[1]
     assert sorted(tool['name'] for tool in replies[2]['tools']) == [
         'kuwaken_gate1_grant', 'kuwaken_gate1_propose', 'kuwaken_gate2_accept', 'kuwaken_gate2_propose'], replies[2]
     assert replies[3]['isError'] and json.loads(replies[3]['content'][0]['text']) == {
