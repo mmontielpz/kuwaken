@@ -503,6 +503,14 @@ authenticates execution. If Gate 1 capture is interrupted before `context.json`
 exists, capture again in a new directory. Merge queues, auto-merge, signed commits
 and multi-line commit messages are unsupported.
 
+## Claude Code native adapter (fixtures only)
+
+`kuwaken/native_mcp.py` is a standard-library stdio MCP server whose two recording tools (`kuwaken_gate1_grant`, `kuwaken_gate2_accept`) are marked `anthropic/requiresUserInteraction`, so Claude Code asks for a permission decision on every call. It is not installed, not started by any command, and refuses to run unless `KUWAKEN_NATIVE_TEST_FIXTURE=1` is set: real missions still use the trusted terminal. Records it writes carry the distinct backend `claude-native`; the assurance stays `POLICY_ONLY`.
+
+What the code enforces: each recording tool takes the proposal a read-only tool derived, derives it again itself, and records it only when it is identical and was shown within 900 seconds (far inside any grant's lifetime); one backend must be used at both gates, so a native record never satisfies a trusted-terminal requirement or the reverse; the handlers never merge, push or deliver, which stay in the existing lifecycle commands.
+
+What it does not enforce: that a person decided. A client that speaks JSON-RPC to the server directly is not stopped, client identity is forgeable, and permission-mode behavior and how much of a large proposal the prompt displays are not verified. Native approval is a Claude Code-mediated policy decision, never proof of human approval.
+
 ## Delivery-to-closure evidence
 
 Use these boundaries when resuming a mission. Hosted observations apply to the

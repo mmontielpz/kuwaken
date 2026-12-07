@@ -451,9 +451,8 @@ def _trunk_names(value):
 
 # ---- Gate 1 ----
 
-def grant(repo, directory, text, allowed, checks, base=None, approver=None, hours=72, clock=time.time, attempts=1,
-          guided_checks=None):
-    """Derive the envelope from repository facts and capture it through the existing terminal backend."""
+def _envelope(repo, text, allowed, checks, base, hours, clock, attempts, guided_checks):
+    """The Gate 1 envelope, from repository facts, for any backend: (repo, envelope, author name, author email)."""
     repo = d.safe_path(repo)
     d.require(type(attempts) is int and 1 <= attempts <= m.MAX_CANDIDATES, 'GRANT_ATTEMPT_LIMIT_UNSUPPORTED')
     branch = _branch(repo)
@@ -478,6 +477,21 @@ def grant(repo, directory, text, allowed, checks, base=None, approver=None, hour
                     required_checks=sorted(set(checks)), expires_at=int(clock()) + hours * 3600,
                     attempt_limit=attempts,
                     minimum_assurance=m.ASSURANCE)
+    return repo, envelope, name, email
+
+
+def _context_file(directory, captured, name, email, guided_checks):
+    context = dict(contract=CONTEXT_CONTRACT, grant_sha256=captured['digest'], author_name=name, author_email=email)
+    if guided_checks is not None:
+        context.update(guided_checks)
+    _write(directory / 'context.json', d.canonical(context) + b'\n')
+
+
+def grant(repo, directory, text, allowed, checks, base=None, approver=None, hours=72, clock=time.time, attempts=1,
+          guided_checks=None):
+    """Derive the envelope from repository facts and capture it through the existing terminal backend."""
+    repo, envelope, name, email = _envelope(repo, text, allowed, checks, base, hours, clock, attempts, guided_checks)
+    branch = envelope['branch']
     default = default_directory(repo, branch)
     if directory is None:
         directory = default
@@ -486,11 +500,27 @@ def grant(repo, directory, text, allowed, checks, base=None, approver=None, hour
     if directory == default:
         _init_default_directory(repo, directory)
     captured = m.capture(repo, envelope, directory, approver or name, clock=clock)
-    context = dict(contract=CONTEXT_CONTRACT, grant_sha256=captured['digest'], author_name=name, author_email=email)
-    if guided_checks is not None:
-        context.update(guided_checks)
-    _write(directory / 'context.json', d.canonical(context) + b'\n')
+    _context_file(directory, captured, name, email, guided_checks)
     return captured, directory
+
+
+def grant_native(repo, directory, text, allowed, checks, base=None, hours=72, attempts=1, proposed=None,
+                 clock=time.time):
+    """Gate 1 for the native adapter. Without a proposal it only derives one; with the proposal a human was shown,
+    it records the grant if, and only if, the same facts derive exactly that proposal now."""
+    if proposed is not None:
+        m.require_fresh(proposed, clock)
+    moment = int(clock()) if proposed is None else proposed['captured_at']
+    repo, envelope, name, email = _envelope(repo, text, allowed, checks, base, hours, lambda: moment, attempts, None)
+    directory = Path(os.path.abspath(os.path.expanduser(str(directory))))
+    repo, captured, grant_path, journal_path = m.derive_grant(repo, envelope, directory, name, lambda: moment,
+                                                              m.NATIVE)
+    if proposed is None:
+        return captured
+    d.require(captured == proposed, 'NATIVE_PROPOSAL_STALE')
+    m.record_grant(repo, captured, grant_path, journal_path)
+    _context_file(directory, captured, name, email, None)
+    return captured
 
 
 # ---- delivery under Gate 1 ----
@@ -676,11 +706,29 @@ def _mission_lock(directory):
 def accept(repo, directory, retire=False, approver=None, hours=24, clock=time.time, security_checks=(),
            trunk_security_checks=()):
     """Capture Gate 2 for the exact delivered candidate, from observations made now."""
+    return _accept(repo, directory, retire, approver, hours, clock, security_checks, trunk_security_checks, False, None)
+
+
+def accept_native(repo, directory, retire=False, hours=24, proposed=None, clock=time.time, security_checks=(),
+                  trunk_security_checks=()):
+    """Gate 2 for the native adapter: without a proposal it only derives one, with one it records it if exact."""
+    return _accept(repo, directory, retire, None, hours, clock, security_checks, trunk_security_checks, True, proposed)
+
+
+def _accept(repo, directory, retire, approver, hours, clock, security_checks, trunk_security_checks, adapter, proposed):
     repo, directory = d.safe_path(repo), Path(os.path.abspath(str(directory)))
     acceptance, journal = directory / 'acceptance.json', directory / 'closure.jsonl'
     d.require(not d.present(acceptance), 'GRANT_EXISTS')
-    m.require_terminal()
+    if adapter:
+        if proposed is not None:
+            m.require_fresh(proposed, clock)
+        moment = int(clock()) if proposed is None else proposed['captured_at']
+        clock = lambda: moment  # noqa: E731  (what a human was shown is derived again at the moment it was shown)
+    else:
+        m.require_terminal()
     gate1, plan = _plan(directory, None, repo)
+    backend = m.NATIVE if adapter else m.BACKEND
+    d.require(gate1['backend'] == backend, 'ASSURANCE_LABEL_UNPROVEN')  # one backend at both gates, never mixed
     imported = gate1['operations'] == ['stage', 'commit'] or d.present(directory / RECONCILIATION_FILE)
     if imported:
         reconciled = _validate_imported_reconciliation(directory)
@@ -712,7 +760,7 @@ def accept(repo, directory, retire=False, approver=None, hours=24, clock=time.ti
         required_checks=gate1['required_checks'], operations=CLOSURE_OPERATIONS + (['retire'] if retire else []),
         retire=dict(ref='refs/heads/' + gate1['branch'], expected_sha=candidate,
                     no_incident_or_hold_declared=True) if retire else None,
-        expires_at=now + hours * 3600, backend=m.BACKEND, assurance=m.ASSURANCE,
+        expires_at=now + hours * 3600, backend=backend, assurance=m.ASSURANCE,
         approver=approver or context['author_name'], captured_at=now, mission_directory=str(directory))
     d.require(d.text(value['approver']), 'GRANT_INVALID')
     if imported:
@@ -723,15 +771,20 @@ def accept(repo, directory, retire=False, approver=None, hours=24, clock=time.ti
     remote = native.NativeRemote(repo, request, str(directory))
     remote.preflight()
     _acceptable(remote, request, value, True, security)
-    if security:
-        print('Review applicable security alerts for this candidate before confirming.', file=sys.stderr)
-    print(json.dumps(value, sort_keys=True, indent=2), file=sys.stderr)
-    print('Assurance is POLICY_ONLY. This accepts exactly candidate %s and authorizes its guarded merge and closure.'
-          % candidate, file=sys.stderr)
-    if retire:
-        print('It also authorizes conditional retirement of %s, and declares that no incident or hold names it.'
-              % gate1['branch'], file=sys.stderr)
-    m.confirm('Type YES to accept: ')
+    if adapter:
+        if proposed is None:
+            return value
+        d.require(value == proposed, 'NATIVE_PROPOSAL_STALE')
+    else:
+        if security:
+            print('Review applicable security alerts for this candidate before confirming.', file=sys.stderr)
+        print(json.dumps(value, sort_keys=True, indent=2), file=sys.stderr)
+        print('Assurance is POLICY_ONLY. This accepts exactly candidate %s and authorizes its guarded merge and closure.'
+              % candidate, file=sys.stderr)
+        if retire:
+            print('It also authorizes conditional retirement of %s, and declares that no incident or hold names it.'
+                  % gate1['branch'], file=sys.stderr)
+        m.confirm('Type YES to accept: ')
     # The human approval above stays outside the lock; what follows is checked again and published under it.
     with _mission_lock(directory):
         d.require(not d.present(acceptance), 'GRANT_EXISTS')  # a record that appeared meanwhile owns the journal
@@ -816,6 +869,7 @@ class Closure:
         repo, directory = self.repo, self.directory
         self.accepted = _acceptance(directory)
         gate1, plan = _plan(directory, self.accepted['gate1_sha256'], repo)
+        d.require(self.accepted['backend'] == gate1['backend'], 'ASSURANCE_LABEL_UNPROVEN')  # one backend, both gates
         self.request = plan['request']
         imported = gate1['operations'] == ['stage', 'commit'] or d.present(directory / RECONCILIATION_FILE)
         if imported:

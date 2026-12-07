@@ -15,6 +15,7 @@ GRANT_CONTRACT = 'kuwaken-grant/1'
 MISSION_JOURNAL_CONTRACT = 'kuwaken-mission-journal/1'
 OPERATIONS = ('stage', 'commit', 'push', 'pull_request')
 BACKEND, ASSURANCE = 'trusted-terminal', 'POLICY_ONLY'
+NATIVE, NATIVE_WINDOW = 'claude-native', 900  # the adapter's backend; seconds a shown proposal stays valid
 ASSURANCE_LEVELS = (ASSURANCE, 'TECHNICALLY_ENFORCED')
 MAX_LIFETIME = 7 * 24 * 3600
 # One initial candidate and one correction. The grant's attempt_limit may narrow this, never widen it.
@@ -55,8 +56,14 @@ def validate_envelope(value):
 
 
 def require_backend(record, code):
-    """The one place a recorded backend is read back: only the terminal backend's exact labels pass."""
-    d.require(record['backend'] == BACKEND and record['assurance'] == ASSURANCE, code)
+    """The one place a recorded backend is read back: only a known backend's exact labels pass."""
+    d.require(record['backend'] in (BACKEND, NATIVE) and record['assurance'] == ASSURANCE, code)
+
+
+def require_fresh(proposed, clock):
+    """A native proposal is valid only shortly after it was shown: the window is far inside any grant's lifetime."""
+    d.require(type(proposed) is dict and type(proposed.get('captured_at')) is int, 'NATIVE_PROPOSAL_STALE')
+    d.require(0 <= int(clock()) - proposed['captured_at'] <= NATIVE_WINDOW, 'NATIVE_PROPOSAL_STALE')
 
 
 class MissionJournal(Journal):
@@ -138,8 +145,8 @@ def confirm(prompt):
     d.require(sys.stdin.readline().rstrip('\r\n') == 'YES', 'APPROVAL_REQUIRED')
 
 
-def capture(repo, envelope, directory, approver, clock=time.time):
-    """Show the complete grant and record it only after typed confirmation at a terminal."""
+def derive_grant(repo, envelope, directory, approver, clock, backend):
+    """The complete grant for one backend, checked and digested, with nothing yet written."""
     repo = d.safe_path(repo)
     validate_envelope(envelope)
     directory, grant_path, journal_path = _paths(repo, directory)
@@ -147,22 +154,32 @@ def capture(repo, envelope, directory, approver, clock=time.time):
     now = int(clock())
     d.require(now < envelope['expires_at'] <= now + MAX_LIFETIME, 'GRANT_EXPIRY_INVALID')
     d.require(d.text(approver), 'GRANT_INVALID')
-    grant = dict(envelope, backend=BACKEND, assurance=ASSURANCE, approver=approver, captured_at=now,
+    grant = dict(envelope, backend=backend, assurance=ASSURANCE, approver=approver, captured_at=now,
                  mission_directory=str(directory))
     clean(grant)
     grant['digest'] = d.digest(grant)
-    require_terminal()
-    print(json.dumps(grant, sort_keys=True, indent=2), file=sys.stderr)
-    confirm('Assurance is POLICY_ONLY. This is Gate 1 for delivery only, not acceptance.\n'
-            'Type YES to grant this mission envelope: ')
+    return repo, grant, grant_path, journal_path
+
+
+def record_grant(repo, grant, grant_path, journal_path):
     with MissionJournal(journal_path, grant['repository'], repo) as journal:
-        journal.append('grant', grant_sha256=grant['digest'], backend=BACKEND, assurance=ASSURANCE,
+        journal.append('grant', grant_sha256=grant['digest'], backend=grant['backend'], assurance=ASSURANCE,
                        expires_at=grant['expires_at'])
         fd = os.open(str(grant_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, 'wb') as stream:
             stream.write(d.canonical(grant) + b'\n')
             stream.flush()
             os.fsync(stream.fileno())
+
+
+def capture(repo, envelope, directory, approver, clock=time.time):
+    """Show the complete grant and record it only after typed confirmation at a terminal."""
+    repo, grant, grant_path, journal_path = derive_grant(repo, envelope, directory, approver, clock, BACKEND)
+    require_terminal()
+    print(json.dumps(grant, sort_keys=True, indent=2), file=sys.stderr)
+    confirm('Assurance is POLICY_ONLY. This is Gate 1 for delivery only, not acceptance.\n'
+            'Type YES to grant this mission envelope: ')
+    record_grant(repo, grant, grant_path, journal_path)
     return grant
 
 
@@ -217,7 +234,7 @@ class Mission:
         path = _paths(self.repo, self.directory)[2].with_name(journal_name(self.attempt + 1))
         d.require(not d.present(path), 'GRANT_EXISTS')
         with MissionJournal(path, self.grant['repository'], self.repo) as journal:
-            journal.append('grant', grant_sha256=self.grant['digest'], backend=BACKEND, assurance=ASSURANCE,
+            journal.append('grant', grant_sha256=self.grant['digest'], backend=self.grant['backend'], assurance=ASSURANCE,
                            expires_at=self.grant['expires_at'])
 
     def close(self):
