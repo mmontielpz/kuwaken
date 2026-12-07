@@ -8,6 +8,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import unittest.mock
 
 import impact
 
@@ -274,6 +275,172 @@ class PublicationBasis(Repository):
     def test_only_the_dispatched_commit_is_checked_out(self):
         self.assertIsNone(re.search(r'^ +ref:', PAGES, re.M))
         self.assertIn('    needs: authorize\n', PAGES)
+
+
+class Selection(Repository):
+    """The local verification depth: deterministic, conservative, and aware of the working tree."""
+
+    def setUp(self):
+        super().setUp()
+        self.base = self.commit({'tests/test_a.py': 'x\n', 'tests/test_b.py': 'x\n', 'kuwaken/cli.py': 'x\n',
+                                 'kuwaken/delivery_native.py': 'x\n', 'pyproject.toml': 'x\n', 'docs/NOTES.md': 'x\n'})
+        cwd = os.getcwd()
+        os.chdir(str(self.repo))
+        self.addCleanup(os.chdir, cwd)
+
+    def select(self, base=None):
+        return impact.select(self.base if base is None else base, str(self.repo / 'tests'))
+
+    def level(self, files, **kwargs):
+        self.commit(files)
+        choice = self.select(**kwargs)
+        return choice['level'], choice['modules']
+
+    def test_healthy_changes_select_the_least_covering_level(self):
+        for label, files, expect in (
+                ('a page', {'website/page.txt': 'y\n'}, (1, [])),
+                ('inert markdown', {'docs/NOTES.md': 'y\n'}, (1, [])),
+                ('one test module', {'tests/test_a.py': 'y\n'}, (1, ['test_a'])),
+                ('two test modules', {'tests/test_b.py': 'y\n', 'tests/test_a.py': 'y\n'}, (1, ['test_a', 'test_b'])),
+                ('a library module', {'kuwaken/cli.py': 'y\n'}, (2, [])),
+                ('a script', {'scripts/other.py': 'y\n'}, (2, [])),
+                ('delivery code', {'kuwaken/delivery_native.py': 'y\n'}, (3, [])),
+                ('packaging', {'pyproject.toml': 'y\n'}, (3, [])),
+                ('a workflow', {'.github/workflows/ci.yml': 'y\n'}, (3, [])),
+                ('a contract', {'docs/DELIVERY_CONTRACT.md': 'y\n'}, (3, []))):
+            with self.subTest(label):
+                self.git('reset', '-q', '--hard', self.base)
+                self.assertEqual(self.level(files), expect)
+
+    def test_mixed_impact_takes_the_highest_level_and_modules_only_at_level_one(self):
+        for label, files, expect in (
+                ('markdown and a test', {'docs/NOTES.md': 'y\n', 'tests/test_a.py': 'y\n'}, (1, ['test_a'])),
+                ('markdown and library', {'docs/NOTES.md': 'y\n', 'kuwaken/cli.py': 'y\n'}, (2, [])),
+                ('a test and library', {'tests/test_a.py': 'y\n', 'kuwaken/cli.py': 'y\n'}, (2, [])),
+                ('a test and delivery', {'tests/test_a.py': 'y\n', 'kuwaken/delivery_native.py': 'y\n'}, (3, [])),
+                ('inert and release-class', {'website/page.txt': 'y\n', 'pyproject.toml': 'y\n'}, (3, []))):
+            with self.subTest(label):
+                self.git('reset', '-q', '--hard', self.base)
+                self.assertEqual(self.level(files), expect)
+
+    def test_unknown_or_failing_impact_escalates_to_everything(self):
+        for label, base in (('no base', ''), ('null base', '0' * 40), ('a commit that does not exist', 'f' * 40),
+                            ('not a revision', 'not-a-revision')):
+            with self.subTest(label):
+                choice = self.select(base)
+                self.assertEqual((choice['level'], choice['modules']), (3, []))
+                self.assertTrue(any('REQUIRED' in a and 'compatibility' in a for a in choice['advisories']))
+                self.assertTrue(any('mutations' in a for a in choice['advisories']))
+
+    def test_no_change_runs_only_the_invariants(self):
+        choice = self.select()
+        self.assertEqual((choice['level'], choice['modules'], choice['advisories']), (1, [], []))
+
+    def test_the_working_tree_is_part_of_the_change(self):
+        (self.repo / 'docs/NOTES.md').write_text('y\n', encoding='utf-8')  # unstaged, tracked
+        self.assertEqual(self.select()['level'], 1)
+        (self.repo / 'kuwaken/cli.py').write_text('y\n', encoding='utf-8')
+        self.assertEqual(self.select()['level'], 2)
+        self.git('add', 'kuwaken/cli.py')  # staged
+        self.assertEqual(self.select()['level'], 2)
+        (self.repo / 'kuwaken').joinpath('new.py').write_text('y\n', encoding='utf-8')  # untracked
+        self.assertIn('kuwaken/new.py: full suite', self.select()['reasons'])
+        (self.repo / 'kuwaken/delivery_native.py').write_text('y\n', encoding='utf-8')
+        self.assertEqual(self.select()['level'], 3)
+        (self.repo / 'tests/test_b.py').unlink()  # a deleted test module cannot be selected: full suite
+        self.assertIn('tests/test_b.py: full suite', self.select()['reasons'])
+        self.assertEqual(impact.changed(self.base), [])  # the hosted decisions still read only commits
+
+    def test_persistent_contracts_and_guarantee_predicates_are_reported_not_run(self):
+        self.commit({'kuwaken/delivery_native.py': 'y\n'})
+        advisories = ' '.join(self.select()['advisories'])
+        self.assertIn('compatibility', advisories)
+        self.assertIn('mutations', advisories)
+        self.git('reset', '-q', '--hard', self.base)
+        self.commit({'kuwaken/cli.py': 'y\n'})
+        self.assertEqual(self.select()['advisories'], [])
+        self.git('reset', '-q', '--hard', self.base)
+        self.commit({'pyproject.toml': 'y\n'})
+        self.assertEqual(self.select()['advisories'], [])  # packaging is not a persistent contract
+
+    def test_the_hosted_decisions_are_unchanged_by_the_selection_code(self):
+        self.commit({'kuwaken/cli.py': 'y\n'})
+        env = {'BASE_SHA': self.base, 'EVENT': 'pull_request'}
+        self.assertEqual(impact.py39(env), {'py39': 'run'})
+        self.assertEqual(impact.website(env)['relevant'], 'false')
+
+
+class AutoRunner(Repository):
+    """`run.py --level auto --base SHA` executes exactly the selected existing verification."""
+
+    def setUp(self):
+        super().setUp()
+        import run
+        self.run_module = run
+        self.base = self.commit({'tests/test_a.py': 'x\n', 'kuwaken/cli.py': 'x\n', 'pyproject.toml': 'x\n'})
+        cwd = os.getcwd()
+        os.chdir(str(self.repo))
+        self.addCleanup(os.chdir, cwd)
+
+    def main(self, *argv):
+        calls = {'suite': [], 'release': 0}
+
+        def suite(tests_dir, jobs, modules, skips, exact, only=None, out=None):
+            calls['suite'].append(only)
+            return []
+
+        def release(root):
+            calls['release'] += 1
+            return 0
+        with unittest.mock.patch.object(self.run_module, 'run_suite', suite), \
+                unittest.mock.patch.object(self.run_module, 'release', release), \
+                unittest.mock.patch('sys.stdout', new_callable=__import__('io').StringIO) as out:
+            code = self.run_module.main(list(argv))
+        return code, calls, out.getvalue()
+
+    def test_each_selected_level_runs_the_existing_execution(self):
+        self.commit({'tests/test_a.py': 'y\n'})
+        code, calls, out = self.main('--level', 'auto', '--base', self.base, '--tests-dir', str(self.repo / 'tests'))
+        self.assertEqual((code, calls['suite'], calls['release']), (0, [['test_experience_cli', 'test_verify_scope', 'test_a']], 0))
+        self.assertIn('SELECTED: level=1 modules=test_a', out)
+        self.commit({'kuwaken/cli.py': 'y\n'})
+        code, calls, out = self.main('--level', 'auto', '--base', self.base)
+        self.assertEqual((code, calls['suite'], calls['release']), (0, [None], 0))
+        self.commit({'pyproject.toml': 'y\n'})
+        code, calls, out = self.main('--level', 'auto', '--base', self.base)
+        self.assertEqual((code, calls['suite'], calls['release']), (0, [None], 1))
+        self.assertIn('pyproject.toml: release-class', out)
+
+    def test_unknown_impact_runs_everything_and_says_what_it_does_not_run(self):
+        code, calls, out = self.main('--level', 'auto', '--base', 'f' * 40)
+        self.assertEqual((code, calls['suite'], calls['release']), (0, [None], 1))
+        self.assertIn('NOT RUN HERE: historical compatibility reader: REQUIRED', out)
+
+    def test_a_failing_selected_suite_fails_and_the_explicit_levels_are_unchanged(self):
+        with unittest.mock.patch.object(self.run_module, 'run_suite', lambda *a, **k: ['x failed']), \
+                unittest.mock.patch('sys.stderr', new_callable=__import__('io').StringIO):
+            self.assertEqual(self.run_module.main(['--level', 'auto', '--base', self.base]), 1)
+        code, calls, _ = self.main('--level', '3')
+        self.assertEqual((code, calls['suite'], calls['release']), (0, [None], 1))
+        code, calls, _ = self.main()
+        self.assertEqual((calls['suite'], calls['release']), ([None], 0))
+
+    def test_the_hosted_policy_flag_is_refused_even_when_the_selection_is_the_full_suite(self):
+        self.commit({'kuwaken/cli.py': 'y\n'})  # selects level 2, the only level --ci accepts
+        with unittest.mock.patch('sys.stderr', new_callable=__import__('io').StringIO), \
+                self.assertRaises(SystemExit) as caught:
+            self.run_module.main(['--level', 'auto', '--base', self.base, '--ci'])
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_invalid_combinations_are_refused(self):
+        for argv in (['--level', 'auto'], ['--level', 'auto', '--base', self.base, 'test_a'],
+                     ['--level', 'auto', '--base', self.base, '--ci'],
+                     ['--level', 'auto', '--base', self.base, '--release'], ['--level', '2', '--base', self.base]):
+            with self.subTest(argv=argv):
+                with unittest.mock.patch('sys.stderr', new_callable=__import__('io').StringIO), \
+                        self.assertRaises(SystemExit) as caught:
+                    self.run_module.main(argv)
+                self.assertEqual(caught.exception.code, 2)
 
 
 if __name__ == '__main__':

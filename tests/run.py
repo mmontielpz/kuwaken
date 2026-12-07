@@ -4,6 +4,7 @@
     python -B tests/run.py --level 1 test_cli    L1: the named modules plus fixed invariants and the diff check
     python -B tests/run.py --level 3             L3: L2 plus release artifact and installation lifecycle verification
     python -B tests/run.py --release             release artifact and installation lifecycle verification alone
+    python -B tests/run.py --level auto --base SHA   the least of these that covers the change from SHA
 
 Run --level 3 or --release before delivery when a change touches bundled resources, the Skill, packaging, the
 installer, delivery or mission code, the verifier, contracts or CI. When in doubt, run it. L3 certification also
@@ -243,7 +244,8 @@ def release(root):
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('modules', nargs='*', help='test modules, for --level 1')
-    parser.add_argument('--level', type=int, choices=(1, 2, 3), default=2)
+    parser.add_argument('--level', choices=('1', '2', '3', 'auto'), default='2')
+    parser.add_argument('--base', help='with --level auto: the commit the change is measured from')
     parser.add_argument('--jobs', type=int, default=min(os.cpu_count() or 1, 8), help='parallel modules')
     parser.add_argument('--ci', action='store_true')
     parser.add_argument('--release', action='store_true')
@@ -255,6 +257,20 @@ def main(argv):
         return worker(args.tests_dir, args.worker, args.report)
     if args.jobs < 1:
         parser.error('--jobs must be at least 1')
+    if args.level == 'auto':
+        if not args.base or args.modules or args.ci or args.release:
+            parser.error('--level auto needs --base and takes no modules, --ci or --release')
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+        import impact
+        choice = impact.select(args.base, args.tests_dir)
+        print('SELECTED: level=%d modules=%s' % (choice['level'], ','.join(choice['modules']) or '-'))
+        for line in choice['reasons'] + ['NOT RUN HERE: ' + a for a in choice['advisories']]:
+            print('  ' + line)
+        args.level, args.modules = choice['level'], choice['modules']
+    elif args.base:
+        parser.error('--base is only for --level auto')
+    else:
+        args.level = int(args.level)
     if args.modules and args.level != 1:
         parser.error('naming modules selects part of the suite and requires --level 1')
     if args.ci and (args.level != 2 or args.release):

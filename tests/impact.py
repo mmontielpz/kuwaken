@@ -3,6 +3,9 @@
   python -B tests/impact.py py39      py39=run|omit
   python -B tests/impact.py website   relevant=true|false, browser_candidate=true|false
 
+select() chooses the local verification depth for `tests/run.py --level auto --base SHA`. It never narrows the
+hosted checks: CI runs the full suite whatever it returns.
+
 An unknown base selects everything. browser_candidate only allows the website job to *compare* builds;
 the browser checks are omitted solely when base and head produce identical output (.github/workflows/ci.yml).
 """
@@ -26,13 +29,20 @@ GOVERNANCE = {'AGENTS.md', 'CLAUDE.md', 'WORKFLOW.md', 'RESULT_CONTRACT.md', 'SE
 SENSITIVE = ('.github/', '.agents/', 'scripts/', 'tests/', 'docs/release/', 'docs/product/')
 
 
-def changed(base):
-    """Changed paths from base to HEAD, or None when the base is unknown. A failing diff raises."""
+def changed(base, worktree=False):
+    """Changed paths from base to HEAD, or None when the base is unknown. A failing diff raises.
+
+    With worktree, paths changed in the working tree (staged, unstaged and untracked) are included."""
     if not base or base == '0' * 40:
         return None
-    done = subprocess.run(['git', 'diff', '--name-only', '--no-renames', base, 'HEAD'],
+    done = subprocess.run(['git', 'diff', '--name-only', '--no-renames', base] + ([] if worktree else ['HEAD']),
                           check=True, text=True, capture_output=True)
-    return [line for line in done.stdout.splitlines() if line]
+    paths = [line for line in done.stdout.splitlines() if line]
+    if worktree:
+        extra = subprocess.run(['git', 'ls-files', '--others', '--exclude-standard'],
+                               check=True, text=True, capture_output=True)
+        paths = sorted(set(paths) | {line for line in extra.stdout.splitlines() if line})
+    return paths
 
 
 def sensitive(path):
@@ -60,6 +70,56 @@ def website(env):
     candidate = bool(env.get('EVENT') == 'pull_request' and relevant and paths
                      and not any(re.search(GUARDED, p) for p in paths))
     return {'relevant': str(relevant).lower(), 'browser_candidate': str(candidate).lower()}
+
+
+# Local selection. Delivery, mission, verifier, installer, packaging, contract and CI changes need the release check
+# (tests/run.py documents this). Persistent contracts also need the historical compatibility reader, and changed
+# guarantee predicates need targeted mutations; this runner reports both and runs neither.
+RELEASE = (r'^(kuwaken/(delivery[a-z_]*|native_git|mission[a-z_]*)\.py|scripts/(verify_scope|install_skill)\.py'
+           r'|\.agents/|adapters/|templates/|pyproject\.toml|setup\.py|distribution-manifest\.json|\.github/'
+           r'|RESULT_CONTRACT\.md|docs/[A-Z_]+_CONTRACT\.md|docs/.*\.schema\.json)')
+PERSISTENT = (r'^(kuwaken/(native_git|mission[a-z_]*|delivery[a-z_]*|experience[a-z_]*)\.py'
+              r'|RESULT_CONTRACT\.md|docs/[A-Z_]+_CONTRACT\.md|docs/.*\.schema\.json)$')
+GUARANTEE = r'^(kuwaken/(native_git|mission[a-z_]*|delivery[a-z_]*)\.py|scripts/verify_scope\.py)$'
+
+
+def select(base, tests_dir='tests'):
+    """The least verification that covers the change from base, including the working tree.
+
+    Level 1 only for changed test modules and inert files; any other change is level 2; release-class changes are
+    level 3; an unknown or failing base is level 3. A changed library module selects the full suite, not its
+    importers, because tests also reach it through subprocesses and the command line."""
+    try:
+        paths = changed(base, worktree=True)
+    except subprocess.CalledProcessError:
+        paths = None
+    if paths is None:
+        return dict(level=3, modules=[], reasons=['impact unknown: full suite and release check'],
+                    advisories=['historical compatibility reader: REQUIRED (impact unknown)',
+                                'targeted mutations: REQUIRED for any changed guarantee predicate (impact unknown)'])
+    if not paths:
+        return dict(level=1, modules=[], reasons=['no changes since the base: invariants and diff check only'],
+                    advisories=[])
+    level, modules, reasons = 1, set(), []
+    for path in paths:
+        test = re.match(r'tests/(test_[A-Za-z0-9_]+)\.py$', path)
+        if re.search(RELEASE, path):
+            step, why = 3, 'release-class'
+        elif test and os.path.isfile(os.path.join(tests_dir, test.group(1) + '.py')):
+            step, why = 1, 'test module'
+            modules.add(test.group(1))
+        elif not sensitive(path) and (path.startswith('website/') or path.endswith('.md')):
+            step, why = 1, 'inert'
+        else:
+            step, why = 2, 'full suite'
+        level = max(level, step)
+        reasons.append('%s: %s' % (path, why))
+    advisories = []
+    if any(re.search(PERSISTENT, p) for p in paths):
+        advisories.append('historical compatibility reader: REQUIRED (persistent contract changed)')
+    if any(re.search(GUARANTEE, p) for p in paths):
+        advisories.append('targeted mutations: REQUIRED for each changed guarantee predicate')
+    return dict(level=level, modules=sorted(modules) if level == 1 else [], reasons=reasons, advisories=advisories)
 
 
 def main(argv):
