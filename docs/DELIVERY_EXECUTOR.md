@@ -511,6 +511,8 @@ What the code enforces: each recording tool takes the proposal a read-only tool 
 
 Every successful reply also carries a `note` beside the proposal, and a caller echoes the reply as it received it. The MCP boundary therefore sets aside a `note` equal to the server's own text before comparing. A proposal that reaches the canonical comparison and differs from the re-derived one is refused as `NATIVE_PROPOSAL_STALE`. A missing or non-object `proposal` is refused as `USAGE`. The reply shape, the canonical proposal and the digest are unchanged.
 
+Before Gate 1 (both backends) the grant derivation refuses an inherited `GIT_*` variable other than the two that `mission` commands drop (`UNSAFE_GIT_ENVIRONMENT`), and an untracked file outside the allowed paths as delivery sees it, without the global ignore file (`UNTRACKED_OUTSIDE_SCOPE`). A provider file such as `.claude/settings.local.json` needs a repository ignore rule, for example the exact line `/.claude/settings.local.json` in `.git/info/exclude`; a file excluded that way is not covered by delivery's worktree checks.
+
 What it does not enforce: that a person decided. A client that speaks JSON-RPC to the server directly is not stopped, client identity is forgeable, and permission-mode behavior and how much of a large proposal the prompt displays are not verified. Native approval is a Claude Code-mediated policy decision, never proof of human approval.
 
 ## Delivery-to-closure evidence
