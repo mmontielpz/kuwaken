@@ -202,7 +202,12 @@ def verify_release_artifacts(output, reference_source, expected_wheel_digest):
 
         # Same version, same Skill payload: artifacts replace each other under one installation. A changed
         # payload must be refused without touching the installation, and moves only by uninstall and apply.
-        changed = bundled(ROOT) != bundled(reference_source)
+        current, previous = bundled(ROOT), bundled(reference_source)
+        changed = current != previous
+        # A different file set is refused on inventory first; the same files with different bytes on the version.
+        conflict, other = (('installation_inventory_conflict', 'installation_version_conflict')
+                           if current.keys() != previous.keys()
+                           else ('installation_version_conflict', 'installation_inventory_conflict'))
         install(wheel, ROOT)
         init('--apply')
         for artifact, source in ((reference, reference_source), (wheel, ROOT)):
@@ -212,11 +217,28 @@ def verify_release_artifacts(output, reference_source, expected_wheel_digest):
                 refused = subprocess.run([str(cli), 'init', *target, '--check'], env=env, cwd=project,
                                          capture_output=True, text=True)
                 check.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
-                check.assertIn('reason=installation_version_conflict', refused.stdout + refused.stderr)
+                check.assertIn('reason=' + conflict, refused.stdout + refused.stderr)
+                check.assertNotIn('reason=' + other, refused.stdout + refused.stderr)
                 check.assertEqual(skill_files(), before, 'a refused check changed the installation')
                 init('--uninstall')
                 init('--apply')
             init('--check')
+
+        # Version-conflict coverage must not depend on the reference payload: same files, one recorded digest changed.
+        manifest = skill / '.install-manifest.json'
+        original = manifest.read_bytes()
+        record = json.loads(original)
+        record['files'][sorted(record['files'])[0]] = 'f' * 64
+        manifest.write_text(json.dumps(record), encoding='utf-8')
+        before = skill_files()
+        refused = subprocess.run([str(cli), 'init', *target, '--check'], env=env, cwd=project,
+                                 capture_output=True, text=True)
+        check.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+        check.assertIn('reason=installation_version_conflict', refused.stdout + refused.stderr)
+        check.assertNotIn('reason=installation_inventory_conflict', refused.stdout + refused.stderr)
+        check.assertEqual(skill_files(), before, 'a refused check changed the installation')
+        manifest.write_bytes(original)
+        init('--check')
 
         installed_product_checks(python, cli, tempfile.mkdtemp(dir=tmp))
         subprocess.run([str(cli), 'init', *target, '--uninstall'], env=env, cwd=project, check=True)
@@ -237,6 +259,7 @@ class PackageDataTests(unittest.TestCase):
         content, _ = installer.bundle_content()
         expected_refs = {
             'references/INDEX.md',
+            'references/native-interaction.md',
             'references/practices/architecture-and-design.md',
             'references/practices/quality-and-security.md',
             'references/practices/reliability-and-devops.md',
@@ -423,6 +446,34 @@ class CliModuleCompletenessTests(unittest.TestCase):
 
 
 @unittest.skipUnless(importlib.util.find_spec('setuptools'), 'setuptools is required to build the wheel')
+def installed_mcp_checks(python, cli, tmp, env):
+    """The installed product writes a project-local MCP entry that starts the installed, fixture-guarded server."""
+    repo = tmp / 'mcp-repo'
+    subprocess.run(['git', 'init', '-q', str(repo)], check=True, env=env)
+    done = subprocess.run([str(cli), 'init', '--repo', str(repo), '--target', 'claude-code', '--apply'],
+                          env=env, cwd=tmp, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stdout[-400:] + done.stderr[-400:]
+    entry = json.loads((repo / '.mcp.json').read_bytes())['mcpServers']['kuwaken']
+    assert entry['command'] == str(python) and entry['args'] == ['-I', '-m', 'kuwaken.native_mcp'], entry
+    assert (repo / '.claude/skills/kuwaken/references/native-interaction.md').is_file()
+    requests = [{'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}},
+                {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'},
+                {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {
+                    'name': 'kuwaken_gate1_propose', 'arguments': {
+                        'repo': str(repo), 'mission_dir': str(repo / '.mission'), 'mission_text': 'x',
+                        'allow': ['README.md'], 'check': ['ci-gate'], 'base': 'main'}}}]
+    launch = {k: v for k, v in env.items() if k != 'KUWAKEN_NATIVE_TEST_FIXTURE'}
+    run = subprocess.run([entry['command'], *entry['args']], cwd=tmp, env=launch, capture_output=True, text=True,
+                         timeout=120, input=''.join(json.dumps(r) + '\n' for r in requests))
+    replies = {r['id']: r['result'] for r in map(json.loads, run.stdout.splitlines())}
+    assert replies[1]['serverInfo']['name'] == 'kuwaken', replies[1]
+    assert sorted(tool['name'] for tool in replies[2]['tools']) == [
+        'kuwaken_gate1_grant', 'kuwaken_gate1_propose', 'kuwaken_gate2_accept', 'kuwaken_gate2_propose'], replies[2]
+    assert replies[3]['isError'] and json.loads(replies[3]['content'][0]['text']) == {
+        'reasons': ['NATIVE_FIXTURE_ONLY']}, replies[3]
+    assert not (repo / '.mission').exists()
+
+
 class InstalledProductTests(unittest.TestCase):
     def test_sdist_to_wheel_install_runs_preflight_without_the_checkout(self):
         with tempfile.TemporaryDirectory(prefix='kuwaken-installed-') as tmp:
@@ -453,6 +504,7 @@ class InstalledProductTests(unittest.TestCase):
             shutil.rmtree(source)
             shutil.rmtree(unpacked)
             installed_product_checks(virtualenv / 'bin/python', virtualenv / 'bin/kuwaken', tmp)
+            installed_mcp_checks(virtualenv / 'bin/python', virtualenv / 'bin/kuwaken', tmp, env)
             # The lifecycle runs from the installed package; only the test doubles are copied beside it.
             doubles = tmp / 'doubles'
             doubles.mkdir()

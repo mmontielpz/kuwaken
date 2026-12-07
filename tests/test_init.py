@@ -90,7 +90,7 @@ class InitTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn('Installed and verified .agents/skills/kuwaken/', out)
         self.assertIn('Installed and verified .claude/skills/kuwaken/', out)
-        self.assertEqual(exclude.read_bytes(), existing + b'\n/.agents/skills/kuwaken/\n/.claude/skills/kuwaken/\n')
+        self.assertEqual(exclude.read_bytes(), existing + b'\n/.agents/skills/kuwaken/\n/.claude/skills/kuwaken/\n/.mcp.json\n')
         self.assertEqual(stat.S_IMODE(exclude.stat().st_mode), 0o640)
         for name in ('AGENTS.md', 'TASK.md'):
             self.assertEqual(snapshot(self.repo)[name], before[name])
@@ -173,7 +173,7 @@ class InitTests(unittest.TestCase):
         self.assertEqual(snapshot(self.destination), intact)
         self.assertEqual(self.invoke('--target', 'claude-code', '--check')[0], 0)
         self.assertEqual(exclude.read_bytes(), exclude_before +
-                         b'/.agents/skills/kuwaken/\n/.claude/skills/kuwaken/\n')
+                         b'/.agents/skills/kuwaken/\n/.claude/skills/kuwaken/\n/.mcp.json\n')
 
     def test_auto_no_provider_uses_agents_and_declines_legacy_migration(self):
         self.install_v1()

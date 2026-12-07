@@ -4,6 +4,7 @@
     "framework/LICENSE": "LICENSE",
     "framework/README.md": "templates/skill-outcomes-link.md",
     "references/INDEX.md": ".agents/skills/kuwaken/references/INDEX.md",
+    "references/native-interaction.md": ".agents/skills/kuwaken/references/native-interaction.md",
     "references/practices/architecture-and-design.md": ".agents/skills/kuwaken/references/practices/architecture-and-design.md",
     "references/practices/quality-and-security.md": ".agents/skills/kuwaken/references/practices/quality-and-security.md",
     "references/practices/reliability-and-devops.md": ".agents/skills/kuwaken/references/practices/reliability-and-devops.md",
@@ -14,6 +15,7 @@
   "wheel_framework": [
     ".agents/skills/kuwaken/SKILL.md",
     ".agents/skills/kuwaken/references/INDEX.md",
+    ".agents/skills/kuwaken/references/native-interaction.md",
     ".agents/skills/kuwaken/references/practices/architecture-and-design.md",
     ".agents/skills/kuwaken/references/practices/quality-and-security.md",
     ".agents/skills/kuwaken/references/practices/reliability-and-devops.md",

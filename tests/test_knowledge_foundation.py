@@ -20,6 +20,7 @@ import install_skill as installer  # noqa: E402
 
 EXPECTED_REFERENCES = (
     'references/INDEX.md',
+    'references/native-interaction.md',
     'references/practices/architecture-and-design.md',
     'references/practices/quality-and-security.md',
     'references/practices/reliability-and-devops.md',

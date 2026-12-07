@@ -22,7 +22,7 @@ USAGE = ('usage: kuwaken init [--dry-run]\n'
          'Without --repo, initialize the current repository using providers on PATH; --dry-run previews.\n'
          'With --repo and no action, preview the selected target (default: agents).\n'
          '--target claude-code selects .claude/skills/kuwaken; the bundle is identical.\n'
-         '--apply creates only the offline Skill bundle; --upgrade replaces an intact older managed bundle; add --dry-run to preview.\n'
+         'The claude-code target also creates a project-local .mcp.json when absent; an existing one is never edited.\n'         '--apply creates only the offline Skill bundle; --upgrade replaces an intact older managed bundle; add --dry-run to preview.\n'
          '--uninstall removes only an intact manifest-verified bundle; add --dry-run to preview.\n'
          '--check verifies local files only; no provider is probed or authorized.\n'
          'Optional EXPERIMENTAL capture (with --apply or --check only): --journal FILE --repo-classification C\n'
@@ -372,6 +372,60 @@ def _discover_targets():
     return providers, sorted(targets or {'agents'})
 
 
+MCP = Path('.mcp.json')
+# The journal's closed /1 reason set is frozen; MCP refusals map onto it while stderr keeps the specific code.
+JOURNAL_REASON = {'mcp_config_conflict': 'installation_content_conflict',
+                  'mcp_config_invalid': 'validation_or_io_failure',
+                  'mcp_interpreter_unknown': 'validation_or_io_failure'}
+
+
+def _mcp_text(command):
+    entry = {'command': command, 'args': ['-I', '-m', 'kuwaken.native_mcp']}
+    return (json.dumps({'mcpServers': {'kuwaken': entry}}, indent=2) + '\n').encode('ascii')
+
+
+def _mcp_plan(fd, removing=False):
+    """Classify the project-local MCP file. Owned means exactly the bytes this interpreter's init writes.
+
+    Installing refuses unsafe, invalid or conflicting files; removing never raises and only ever acts on 'owned'."""
+    try:
+        data = _read(fd, MCP.name, MAX_MANIFEST)
+    except FileNotFoundError:
+        if not sys.executable:
+            raise Refused('mcp_interpreter_unknown') from None
+        return 'create'
+    except (Refused, OSError):
+        if removing:
+            return 'preserved'
+        raise
+    if data == _mcp_text(sys.executable):
+        return 'owned'
+    if removing:
+        return 'preserved'
+    try:
+        servers = json.loads(data).get('mcpServers', {})
+    except (ValueError, AttributeError):
+        raise Refused('mcp_config_invalid') from None
+    if not isinstance(servers, dict):
+        raise Refused('mcp_config_invalid')
+    if 'kuwaken' in servers:
+        raise Refused('mcp_config_conflict')
+    return 'preserved'
+
+
+def _mcp_create(fd):
+    try:
+        _write_file(fd, MCP.name, _mcp_text(sys.executable))
+    except FileExistsError:
+        raise Refused('mcp_config_conflict') from None
+
+
+def _mcp_report(state, preview):
+    label = {'create': 'Would create' if preview else 'Created', 'owned': 'Verified',
+             'preserved': 'Preserved unmodified (add the kuwaken server by hand)'}[state]
+    print('MCP %s %s' % (label, MCP))
+
+
 @contextmanager
 def _stage_excludes(git, skills, preview):
     """Prepare anchored rules in an exclusive lock, then publish after bundle verification."""
@@ -388,7 +442,7 @@ def _stage_excludes(git, skills, preview):
             permissions = stat.S_IMODE(os.stat('exclude', dir_fd=info, follow_symlinks=False).st_mode)
         except FileNotFoundError:
             original, permissions = b'', None
-        rules = [('/' + skill.as_posix() + '/').encode('ascii') for skill in skills]
+        rules = [('/' + skill.as_posix() + ('' if skill == MCP else '/')).encode('ascii') for skill in skills]
         missing = [rule for rule in rules if rule not in original.splitlines()]
         if not missing or preview:
             yield False
@@ -458,8 +512,13 @@ def _auto_initialize(preview):
                     if legacy:
                         raise Refused('legacy_installation_present')
                     plans[skill] = _existing(fd, content, hashes, installer, skill)
+                mcp = _mcp_plan(fd) if 'claude-code' in targets else None
+                if mcp == 'create' and not preview:
+                    _mcp_create(fd)  # before any Git or Skill write: a late-appearing file leaves no residue
+                    started = True
                 target = None
-                with _directory(anchor, common.parts[1:]) as git, _stage_excludes(git, plans, preview) as pending:
+                with _directory(anchor, common.parts[1:]) as git, _stage_excludes(
+                        git, [*plans, MCP] if mcp in ('create', 'owned') else plans, preview) as pending:
                     if not preview:
                         for skill, exists in plans.items():
                             if not exists:
@@ -491,6 +550,8 @@ def _auto_initialize(preview):
     print('Providers on PATH: ' + (', '.join(providers) if providers else 'none (agents target selected)'))
     for skill, exists in plans.items():
         print('%s %s/' % ('Verified' if exists else 'Would install' if preview else 'Installed and verified', skill))
+    if mcp:
+        _mcp_report(mcp, preview)
     if started and all(plans.values()):
         print('Updated local Git exclusions.')
     result = 'PREVIEW' if preview else 'INITIALIZED' if started else 'UNCHANGED'
@@ -607,6 +668,8 @@ def _execute(repo, mode, target):
                         return 0, {'ok': True, 'result': 'UPGRADED', 'file_count': len(content),
                                    'manifest_sha256': installer.digest(content[installer.MANIFEST])}
                     raise Refused('legacy_installation_present')
+                mcp = (_mcp_plan(fd, removing) if target == 'claude-code' and mode not in ('check', 'upgrade', 'upgrade-preview')
+                       else None)
                 if removing:
                     print('AI-SDLC INIT 1')
                     print('repository: ' + json.dumps(str(root), ensure_ascii=True))
@@ -616,9 +679,13 @@ def _execute(repo, mode, target):
                     with _directory(fd, skill.parts) as destination:
                         owned = _validate_owned_manifest(destination, installer)
                     if mode == 'uninstall-preview':
+                        if mcp == 'owned':
+                            print('REMOVE ' + json.dumps(MCP.as_posix()))
                         return _preview_removal(skill, owned, installer)
                     started = True
                     _remove_owned(fd, owned, installer, skill)
+                    if mcp == 'owned' and _mcp_plan(fd, True) == 'owned':  # re-read: never delete a replaced file
+                        os.unlink(MCP.name, dir_fd=fd)
                     print('RESULT: UNINSTALLED')
                     return 0, {'ok': True, 'result': 'UNINSTALLED'}
                 if mode in ('upgrade', 'upgrade-preview'):
@@ -659,19 +726,24 @@ def _execute(repo, mode, target):
                     print('%s %s sha256=%s' % ('UNCHANGED' if exists else 'CREATE',
                                               json.dumps(rel, ensure_ascii=True), installer.digest(data)))
                 print('Provider discovery, permissions and task approval: UNVERIFIED')
+                if mcp:
+                    _mcp_report(mcp, mode not in ('apply', 'upgrade'))
                 sys.stdout.flush()
                 result = 'PREVIEW'
                 if mode == 'check':
                     print('RESULT: CHECK_OK')
                     result = 'CHECK_OK'
-                elif exists:
+                elif exists and mcp != 'create':
                     print('RESULT: UNCHANGED')
                     result = 'UNCHANGED'
                 elif mode in ('apply', 'upgrade'):
+                    if mcp == 'create':
+                        _mcp_create(fd)  # first: a late-appearing file is refused before anything else is written
                     started = True
-                    _apply(fd, content, installer, skill)
-                    if not _existing(fd, content, hashes, installer, skill):
-                        raise Refused('installation_missing')
+                    if not exists:
+                        _apply(fd, content, installer, skill)
+                        if not _existing(fd, content, hashes, installer, skill):
+                            raise Refused('installation_missing')
                     print('RESULT: INITIALIZED')
                     result = 'INITIALIZED'
                 else:
@@ -686,7 +758,7 @@ def _execute(repo, mode, target):
         # Never echo OS/JSON/installer messages: they may contain untrusted bytes.
         reason = str(error) if isinstance(error, Refused) else 'validation_or_io_failure'
         sys.stderr.write('RESULT: %s reason=%s\n' % ('PARTIAL' if started else 'BLOCKED', reason))
-        return (1 if started else 2), {'ok': False, 'reason': reason, 'partial': started}
+        return (1 if started else 2), {'ok': False, 'reason': JOURNAL_REASON.get(reason, reason), 'partial': started}
 
 
 def main(argv):
