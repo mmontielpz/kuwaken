@@ -504,10 +504,22 @@ def grant(repo, directory, text, allowed, checks, base=None, approver=None, hour
     return captured, directory
 
 
+FIXTURE = 'KUWAKEN_NATIVE_TEST_FIXTURE'
+
+
+def _fixture_only(repo, directory):
+    """The native backend is for isolated test fixtures: the marker names a directory both paths must lie inside."""
+    root = os.environ.get(FIXTURE, '')
+    inside = [os.path.isabs(root) and os.path.commonpath([os.path.realpath(root), os.path.realpath(str(p))])
+              == os.path.realpath(root) for p in (repo, directory)]
+    d.require(all(inside), 'NATIVE_FIXTURE_ONLY')
+
+
 def grant_native(repo, directory, text, allowed, checks, base=None, hours=72, attempts=1, proposed=None,
                  clock=time.time):
     """Gate 1 for the native adapter. Without a proposal it only derives one; with the proposal a human was shown,
     it records the grant if, and only if, the same facts derive exactly that proposal now."""
+    _fixture_only(repo, directory)
     if proposed is not None:
         m.require_fresh(proposed, clock)
     moment = int(clock()) if proposed is None else proposed['captured_at']
@@ -517,7 +529,8 @@ def grant_native(repo, directory, text, allowed, checks, base=None, hours=72, at
                                                               m.NATIVE)
     if proposed is None:
         return captured
-    d.require(captured == proposed, 'NATIVE_PROPOSAL_STALE')
+    d.require(d.canonical(captured) == d.canonical(proposed), 'NATIVE_PROPOSAL_STALE')  # bytes: 1 is not true
+    m.require_fresh(proposed, clock)  # the derivation above may have taken time
     m.record_grant(repo, captured, grant_path, journal_path)
     _context_file(directory, captured, name, email, None)
     return captured
@@ -719,7 +732,9 @@ def _accept(repo, directory, retire, approver, hours, clock, security_checks, tr
     repo, directory = d.safe_path(repo), Path(os.path.abspath(str(directory)))
     acceptance, journal = directory / 'acceptance.json', directory / 'closure.jsonl'
     d.require(not d.present(acceptance), 'GRANT_EXISTS')
+    real = clock
     if adapter:
+        _fixture_only(repo, directory)
         if proposed is not None:
             m.require_fresh(proposed, clock)
         moment = int(clock()) if proposed is None else proposed['captured_at']
@@ -774,7 +789,7 @@ def _accept(repo, directory, retire, approver, hours, clock, security_checks, tr
     if adapter:
         if proposed is None:
             return value
-        d.require(value == proposed, 'NATIVE_PROPOSAL_STALE')
+        d.require(d.canonical(value) == d.canonical(proposed), 'NATIVE_PROPOSAL_STALE')  # bytes: 7.0 is not 7
     else:
         if security:
             print('Review applicable security alerts for this candidate before confirming.', file=sys.stderr)
@@ -788,6 +803,8 @@ def _accept(repo, directory, retire, approver, hours, clock, security_checks, tr
     # The human approval above stays outside the lock; what follows is checked again and published under it.
     with _mission_lock(directory):
         d.require(not d.present(acceptance), 'GRANT_EXISTS')  # a record that appeared meanwhile owns the journal
+        if adapter:
+            m.require_fresh(proposed, real)  # the observations above may have taken time
         # A correction started while the question was open makes what was shown stale.
         d.require(_plan(directory, gate1['digest'], repo)[1]['digest'] == plan['digest'], 'ACCEPTANCE_STALE')
         if imported:

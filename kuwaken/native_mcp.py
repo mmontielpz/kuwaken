@@ -1,20 +1,20 @@
 """A stdio MCP adapter for Claude Code. Fixture use only in this increment: nothing installs or starts it.
 
-Native approval is the permission prompt Claude Code shows for a tool marked requiresUserInteraction. It is POLICY_ONLY
-and distinct from the trusted terminal: a process that speaks JSON-RPC to this server directly is not stopped, and
-client identity is forgeable. Nothing here proves a human approved. The handlers only record what they derive again
-themselves, so what a person was shown is exactly what is recorded. They never merge, push or deliver."""
+The two recording tools carry the metadata Claude Code documents as requiring a user interaction. This adapter cannot
+verify that a prompt was shown or what it displayed: a process that speaks JSON-RPC to this server directly is not
+stopped, and client identity is forgeable. Nothing here proves a human approved; the backend is POLICY_ONLY and
+distinct from the trusted terminal. The handlers record only a proposal that is byte-identical to what they derive
+again themselves, shortly after it was made. They never merge, push or deliver."""
 import contextlib
 import json
-import os
 import sys
 
 from . import delivery as d
 from . import mission_run as run
 
-FIXTURE = 'KUWAKEN_NATIVE_TEST_FIXTURE'
-NOTE = ('claude-native, POLICY_ONLY: approval mediated by the Claude Code permission prompt; '
-        'not proof of human approval, and not the trusted terminal.')
+FIXTURE = run.FIXTURE
+NOTE = ('claude-native, POLICY_ONLY: intended to be mediated by a Claude Code permission prompt, which this tool '
+        'cannot verify; not proof of human approval, and not the trusted terminal.')
 
 
 def _facts(a):
@@ -32,8 +32,9 @@ def _gate1(a, proposed):
 
 def _gate2(a, proposed):
     d.require(isinstance(a.get('repo'), str) and isinstance(a.get('mission_dir'), str)
+              and type(a.get('retire', False)) is bool and type(a.get('hours', 24)) is int
               and all(isinstance(a.get(k, []), list) for k in ('security_check', 'trunk_security_check')), 'USAGE')
-    return run.accept_native(a['repo'], a['mission_dir'], retire=a.get('retire') is True, hours=a.get('hours', 24),
+    return run.accept_native(a['repo'], a['mission_dir'], retire=a.get('retire', False), hours=a.get('hours', 24),
                              proposed=proposed, security_checks=a.get('security_check', []),
                              trunk_security_checks=a.get('trunk_security_check', []))
 
@@ -66,7 +67,7 @@ def listing():
 def call(name, arguments):
     """One tool call: (text, is_error). Failures carry only a stable reason code."""
     try:
-        d.require(os.environ.get(FIXTURE) == '1' and name in TOOLS and isinstance(arguments, dict), 'USAGE')
+        d.require(name in TOOLS and isinstance(arguments, dict), 'USAGE')
         function, _, asking, _ = TOOLS[name]
         proposed = arguments.get('proposal') if asking else None
         d.require(not asking or isinstance(proposed, dict), 'USAGE')
@@ -85,10 +86,11 @@ def serve(lines, out):
             m = json.loads(line)
         except ValueError:
             continue
-        method, mid = m.get('method'), m.get('id')
-        if mid is None:
+        if not isinstance(m, dict) or m.get('id') is None:
             continue
-        params = m.get('params') or {}
+        method, mid, params = m.get('method'), m['id'], m.get('params')
+        if not isinstance(params, dict):
+            params = {}
         if method == 'initialize':
             result = dict(protocolVersion=params.get('protocolVersion', '2025-06-18'), capabilities=dict(tools={}),
                           serverInfo=dict(name='kuwaken', version='0'))
