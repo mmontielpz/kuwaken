@@ -333,6 +333,82 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual(self.host.mutations, before)
                 self.fresh()
 
+    # ---- the MCP round trip: a caller echoes the reply it received, note included ----
+
+    GATES = (('gate_one', 'grant.json'), ('gate_two', 'acceptance.json'))
+
+    def gate_one(self):
+        reply, failed = self.native('kuwaken_gate1_propose', **self.native_facts())
+        self.assertFalse(failed, reply)
+        return 'kuwaken_gate1_grant', reply, self.native_facts()
+
+    def gate_two(self):
+        self.native_delivered()
+        facts = dict(repo=str(self.repo), mission_dir=str(self.directory))
+        reply, failed = self.native('kuwaken_gate2_propose', **facts)
+        self.assertFalse(failed, reply)
+        return 'kuwaken_gate2_accept', reply, facts
+
+    def clocked(self, now):
+        """The real MCP handlers, with the clock the recorder reads fixed at `now`."""
+        stack = contextlib.ExitStack()
+        for name in ('grant_native', 'accept_native'):
+            original = getattr(run, name)
+            stack.enter_context(patch.object(
+                run, name, side_effect=lambda *a, _call=original, **k: _call(*a, clock=lambda: now, **k)))
+        return stack
+
+    def test_a_reply_echoed_verbatim_is_recorded_at_both_gates(self):
+        for gate, record in self.GATES:
+            with self.subTest(gate):
+                self.fresh()
+                tool, reply, facts = getattr(self, gate)()
+                self.assertEqual(reply['note'], native_mcp.NOTE)
+                result, failed = self.native(tool, proposal=reply, **facts)
+                self.assertFalse(failed, result)
+                self.assertTrue((self.directory / record).exists())
+
+    def test_only_the_exact_note_is_set_aside_and_every_other_difference_is_refused(self):
+        for gate, record in self.GATES:
+            tool, reply, facts = getattr(self, gate)()
+            scope = 'allowed_paths' if gate == 'gate_one' else 'candidate_sha'
+
+            def altered(key):
+                value = reply[key]
+                return value + ['x'] if isinstance(value, list) else value[:-1] + ('0' if value[-1] != '0' else '1')
+            variants = {'unknown extra key': dict(reply, extra=1), 'edited note': dict(reply, note=native_mcp.NOTE + ' '),
+                        'empty note': dict(reply, note=''), **{key: dict(reply, **{key: altered(key)})
+                                                               for key in ('digest', 'backend', scope)}}
+            for label, proposal in variants.items():
+                with self.subTest(gate=gate, label=label):
+                    before = list(self.host.mutations)
+                    result, failed = self.native(tool, proposal=proposal, **facts)
+                    self.assertEqual((failed, result['reasons']), (True, ['NATIVE_PROPOSAL_STALE']))
+                    self.assertEqual((self.host.mutations, (self.directory / record).exists()), (before, False))
+            result, failed = self.native(tool, proposal={k: v for k, v in reply.items() if k != 'note'}, **facts)
+            self.assertFalse(failed, result)  # the same proposal without the note still records
+            self.fresh()
+
+    def test_freshness_boundaries_hold_through_the_mcp_handlers(self):
+        for gate, record in self.GATES:
+            for seconds, recorded in ((0, True), (m.NATIVE_WINDOW, True), (m.NATIVE_WINDOW + 1, False), (-1, False)):
+                with self.subTest(gate=gate, seconds=seconds):
+                    self.fresh()
+                    tool, reply, facts = getattr(self, gate)()
+                    with self.clocked(reply['captured_at'] + seconds):
+                        result, failed = self.native(tool, proposal=reply, **facts)
+                    self.assertEqual((failed, (self.directory / record).exists()), (not recorded, recorded), result)
+                    if not recorded:
+                        self.assertEqual(result['reasons'], ['NATIVE_PROPOSAL_STALE'])
+
+    def test_an_empty_gate_two_proposal_is_rejected_and_records_nothing(self):
+        self.native_delivered()
+        facts = dict(repo=str(self.repo), mission_dir=str(self.directory))
+        for empty in ({}, {'note': native_mcp.NOTE}):
+            result, failed = self.native('kuwaken_gate2_accept', proposal=empty, **facts)
+            self.assertEqual((failed, result['reasons']), (True, ['NATIVE_PROPOSAL_STALE']))
+            self.assertFalse((self.directory / 'acceptance.json').exists())
+
     def test_a_read_only_tool_and_a_missing_proposal_or_fixture_can_never_record(self):
         proposal, _ = self.native('kuwaken_gate1_propose', **self.native_facts())
         proposal.pop('note')
