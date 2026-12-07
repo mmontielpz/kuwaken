@@ -241,6 +241,29 @@ class MissionTests(unittest.TestCase):
         self.capture()
         self.refused('GRANT_ATTEMPT_EXCEEDED', '--attempt', '2')
 
+    def test_no_other_backend_satisfies_the_terminal_backend_at_either_read_site(self):
+        self.capture()
+        path = self.directory / 'grant.json'
+        original = path.read_bytes()
+        for backend, assurance in (('claude-native', 'POLICY_ONLY'), ('claude-native', 'TECHNICALLY_ENFORCED'),
+                                   ('Trusted-Terminal', 'POLICY_ONLY'), ('trusted-terminal ', 'POLICY_ONLY'),
+                                   ('', 'POLICY_ONLY'), ('trusted-terminal', 'policy_only'), ('other', '')):
+            with self.subTest(backend=backend, assurance=assurance):
+                value = dict(json.loads(original), backend=backend, assurance=assurance)
+                value['digest'] = d.digest({k: v for k, v in value.items() if k != 'digest'})
+                path.write_bytes(d.canonical(value))
+                self.refused('ASSURANCE_LABEL_UNPROVEN')
+                journal = self.private / ('journal-%d' % len(backend + assurance))
+                journal.mkdir(mode=0o700, exist_ok=True)
+                with m.MissionJournal(journal / ('mission-%s-%s.jsonl' % (len(backend), len(assurance))),
+                                      value['repository'], self.repo) as opened:
+                    with self.assertRaisesRegex(d.Rejected, '^JOURNAL_INVALID$'):
+                        opened.append('grant', grant_sha256=value['digest'], backend=backend, assurance=assurance,
+                                      expires_at=value['expires_at'])
+                    self.assertEqual([e['event'] for e in opened.entries], ['header'])
+        path.write_bytes(original)
+        self.assertEqual(self.deliver()[0], 1)  # the genuine grant is unaffected
+
     def test_expired_altered_relocated_or_unsafe_grant_mutates_nothing(self):
         past = int(time.time()) - 1000
         self.capture(self.envelope(expires_at=past + 10), clock=lambda: past)

@@ -773,7 +773,7 @@ def _acceptance(directory):
                   and isinstance(value['reconciliation_digest'], str)
                   and re.fullmatch(r'[0-9a-f]{64}', value['reconciliation_digest']), 'IMPORTED_SECURITY_REQUIRED')
     d.require(value['digest'] == d.digest({k: v for k, v in value.items() if k != 'digest'}), 'GRANT_ALTERED')
-    d.require(value['backend'] == m.BACKEND and value['assurance'] == m.ASSURANCE, 'ASSURANCE_LABEL_UNPROVEN')
+    m.require_backend(value, 'ASSURANCE_LABEL_UNPROVEN')
     d.require(value['mission_directory'] == str(directory), 'GRANT_RELOCATED')
     return value
 
