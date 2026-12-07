@@ -71,6 +71,10 @@ def call(name, arguments):
         function, _, asking, _ = TOOLS[name]
         proposed = arguments.get('proposal') if asking else None
         d.require(not asking or isinstance(proposed, dict), 'USAGE')
+        if asking and proposed.get('note') == NOTE:
+            # Every reply carries NOTE beside the proposal, and a caller echoes the reply as it received it. Only that
+            # exact text is set aside here; any other extra key or edited note still differs from the re-derivation.
+            proposed = {key: value for key, value in proposed.items() if key != 'note'}
         with contextlib.redirect_stdout(sys.stderr):
             record = function(arguments, proposed)
         return json.dumps(dict(record, note=NOTE), sort_keys=True), False

@@ -509,6 +509,8 @@ and multi-line commit messages are unsupported.
 
 What the code enforces: each recording tool takes the proposal a read-only tool derived, derives it again itself, and records it only when it is byte-identical and was made within 900 seconds (far inside any grant's lifetime), checked again just before it is recorded; one backend must be used at both gates, so a native record never satisfies a trusted-terminal requirement or the reverse; the handlers never merge, push or deliver, which stay in the existing lifecycle commands.
 
+Every successful reply also carries a `note` beside the proposal, and a caller echoes the reply as it received it. The MCP boundary therefore sets aside a `note` equal to the server's own text before comparing; any other extra key or edited note still differs from the re-derivation and is refused as stale (`NATIVE_PROPOSAL_STALE`, which is also the code for a malformed or empty proposal). The reply shape, the canonical proposal and the digest are unchanged.
+
 What it does not enforce: that a person decided. A client that speaks JSON-RPC to the server directly is not stopped, client identity is forgeable, and permission-mode behavior and how much of a large proposal the prompt displays are not verified. Native approval is a Claude Code-mediated policy decision, never proof of human approval.
 
 ## Delivery-to-closure evidence
