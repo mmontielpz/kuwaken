@@ -42,7 +42,8 @@ TARGETS = ('agents', 'claude-code')
 INIT_REASONS = (
     'duplicate_manifest_key', 'external_git_metadata', 'framework_overlap', 'framework_unavailable',
     'installation_content_conflict', 'installation_inventory_conflict', 'installation_missing',
-    'installation_version_conflict', 'invalid_git_root', 'invalid_manifest', 'inventory_limit', 'oversized_file',
+    'installation_version_conflict', 'invalid_git_root', 'invalid_manifest', 'inventory_limit',
+    'mcp_config_conflict', 'mcp_config_invalid', 'mcp_interpreter_unknown', 'oversized_file',
     'unsafe_file', 'unsafe_path', 'unsupported_filesystem_primitives', 'validation_or_io_failure',
 )
 APPROVAL = ('PENDING', 'APPROVED', 'REVISED', 'REJECTED')

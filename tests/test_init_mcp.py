@@ -4,6 +4,7 @@ from contextlib import redirect_stdout, redirect_stderr
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import socket
 import subprocess
@@ -15,6 +16,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from kuwaken import experience_journal as jr
 from kuwaken import initializer as init
 
 CLAUDE = '.claude/skills/kuwaken'
@@ -143,6 +145,57 @@ class McpConfigTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertFalse(self.mcp.exists())
         self.assertFalse((self.repo / CLAUDE).exists())
+
+    def run_auto(self, *args):
+        with tempfile.TemporaryDirectory(dir=self.temp.name) as bin_dir:
+            launcher = Path(bin_dir) / 'claude'
+            launcher.write_text('#!/bin/sh\nexit 97\n')
+            launcher.chmod(0o755)
+            with patch.dict(os.environ, PATH=bin_dir), patch.object(Path, 'cwd', return_value=self.repo):
+                return self.run_main(list(args))
+
+    def test_refusals_are_recorded_as_valid_install_failed_events(self):
+        journal = Path(self.temp.name) / 'j' / 'j.jsonl'
+        journal.parent.mkdir()
+        cases = (('conflict', b'{"mcpServers": {"kuwaken": {}}}', 'mcp_config_conflict'),
+                 ('invalid', b'{not json', 'mcp_config_invalid'),
+                 ('interpreter', None, 'mcp_interpreter_unknown'))
+        for name, data, reason in cases:
+            with self.subTest(name):
+                self.mcp.unlink(missing_ok=True)
+                if data:
+                    self.mcp.write_bytes(data)
+                with patch.object(sys, 'executable', '' if data is None else sys.executable):
+                    code, _, err = self.invoke('--apply', '--journal', str(journal), '--repo-classification', 'synthetic')
+                self.assertEqual(code, 2)
+                self.assertIn('reason=' + reason, err)
+                self.assertNotIn('JOURNAL:', err)
+                last = jr.parse_journal(journal.read_bytes())[0][-1]
+                self.assertEqual((last['type'], last['data']['reason_code']), ('install.failed', reason))
+
+    def test_upgrade_never_installs_or_inspects_the_mcp_file(self):
+        self.invoke('--apply')
+        self.mcp.write_bytes(b'{"mcpServers": {"kuwaken": {"command": "other"}}}\n')
+        before = tree(self.repo)
+        for args in (('--upgrade',), ('--upgrade', '--dry-run')):
+            code, out, err = self.invoke(*args)
+            self.assertEqual((code, err), (0, ''))
+            self.assertNotIn('MCP ', out)
+        self.assertEqual(tree(self.repo), before)
+        self.mcp.unlink()
+        self.assertEqual(self.invoke('--upgrade')[0], 0)
+        self.assertFalse(self.mcp.exists())
+
+    def test_automatic_late_conflict_leaves_no_git_or_skill_residue(self):
+        shutil.rmtree(self.repo / '.git/info')
+        self.mcp.write_bytes(OTHER)
+        with patch.object(init, '_mcp_plan', return_value='create'):
+            code, _, err = self.run_auto()
+        self.assertEqual(code, 2)
+        self.assertIn('reason=mcp_config_conflict', err)
+        self.assertEqual(self.mcp.read_bytes(), OTHER)
+        self.assertFalse((self.repo / '.git/info').exists())
+        self.assertFalse((self.repo / '.claude').exists())
 
     def test_uninstall_keeps_a_config_that_is_not_exactly_ours_and_never_blocks_on_it(self):
         self.invoke('--apply')

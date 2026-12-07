@@ -509,13 +509,13 @@ def _auto_initialize(preview):
                         raise Refused('legacy_installation_present')
                     plans[skill] = _existing(fd, content, hashes, installer, skill)
                 mcp = _mcp_plan(fd) if 'claude-code' in targets else None
+                if mcp == 'create' and not preview:
+                    _mcp_create(fd)  # before any Git or Skill write: a late-appearing file leaves no residue
+                    started = True
                 target = None
                 with _directory(anchor, common.parts[1:]) as git, _stage_excludes(
                         git, [*plans, MCP] if mcp in ('create', 'owned') else plans, preview) as pending:
                     if not preview:
-                        if mcp == 'create':
-                            _mcp_create(fd)  # first: a late-appearing file is refused before anything else is written
-                            started = True
                         for skill, exists in plans.items():
                             if not exists:
                                 started = True
@@ -664,7 +664,7 @@ def _execute(repo, mode, target):
                         return 0, {'ok': True, 'result': 'UPGRADED', 'file_count': len(content),
                                    'manifest_sha256': installer.digest(content[installer.MANIFEST])}
                     raise Refused('legacy_installation_present')
-                mcp = (_mcp_plan(fd, removing) if target == 'claude-code' and mode not in ('check', 'upgrade-preview')
+                mcp = (_mcp_plan(fd, removing) if target == 'claude-code' and mode not in ('check', 'upgrade', 'upgrade-preview')
                        else None)
                 if removing:
                     print('AI-SDLC INIT 1')

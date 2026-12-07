@@ -198,7 +198,13 @@ class FailureEvents(InitJournalCase):
         case('content conflict', 'installation_content_conflict', '--check')
         victim.write_bytes(saved)
         self.assertEqual(self.invoke('--check')[0], 0)  # the installation is intact again
-        self.assertEqual(set(seen), EXPECTED_REASONS)  # all 16 shipped reasons were exercised
+        for reason in ('mcp_config_conflict', 'mcp_config_invalid', 'mcp_interpreter_unknown'):
+            self.journal.unlink()
+            found, data, code = self.failed('--apply', '--target', 'claude-code',
+                                            patches=[mock.patch.object(init, '_mcp_plan', side_effect=init.Refused(reason))])
+            self.assertEqual((found, data), (reason, {'target': 'claude-code', 'reason_code': reason, 'partial': False}))
+            seen[reason] = code
+        self.assertEqual(set(seen), EXPECTED_REASONS)  # all 19 shipped reasons were exercised
         self.assertTrue(all(code == 2 for code in seen.values()))
 
     def test_partial_failures_are_flagged(self):  # J-13 (partial)
