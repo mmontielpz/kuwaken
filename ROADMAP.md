@@ -46,6 +46,8 @@ Planning record only: it authorizes no implementation, merge, release, publicati
 | K-019 (+K-020) Technical isolation and credential scope verification | P0 | M03-01 / M03-04 |
 | K-021 (+K-022) Portable capability definitions and budget ledger | P2 | M03-02 |
 
+**Deterministic Lightweight Orchestrator (OD-52).** A core capability delivered through the existing resumable lifecycle and delivery capabilities (M04-C, M03-03; K-007, K-009), with no new milestone. Immediate target: balanced operational maturity of 8/10, sufficient to build KARASU using KUWAKEN; 9/10 engineering excellence follows from real use and measurement. The scale is a judgment, not a measurement. Planned slices, each needing its own authorization: S0 live self-dogfooding; S1 enforced local verification; S2 post-commit recovery; S3 bounded correction.
+
 The owner elevated K-007 to P0 on 2026-12-03 (previous revision preserved externally). The target developer experience (two ordinary gates, no redundant approvals, no blanket permissions) is a qualification target, not a demonstrated capability. [Dogfooding Case Study #001](docs/research/RESEARCH_AGENDA.md#9-dogfooding-case-study-001-m03-01-capability-preflight) feeds M03-02 to M03-04. Branch and release workflow: [CONTRIBUTING.md](CONTRIBUTING.md#branch--release-governance-d04).
 
 ## KUWAKEN Experimental Alpha Operational Roadmap (`ST-00`–`ST-06`, owner-approved 2026-12-02)
@@ -589,7 +591,7 @@ Each slice is independently testable and approved separately. "Test" is the evid
 
 ## Out of scope for V1.0 (global)
 
-Agent orchestration, swarms or schedulers; any hosted service, database or telemetry; mandatory browser, container or Playwright; sandboxing or preventing agent actions; secret scanning; language- or project-specific logic in the core; Private Project B features.
+Adaptive agent orchestration, swarms or schedulers (deterministic mission sequencing is in scope, OD-52); any hosted service, database or telemetry; mandatory browser, container or Playwright; sandboxing or preventing agent actions; secret scanning; language- or project-specific logic in the core; Private Project B features.
 
 ## Additive developer experience track — DX-001 (2026-11-13)
 

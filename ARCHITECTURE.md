@@ -39,7 +39,7 @@ flowchart LR
   REPO[("Target Git repository")]
   EVID[("Evidence outside the repository<br/>baseline, results, journals, receipts")]
   REMOTE["Git and GitHub CLI<br/>delivery, CI observation"]
-  ORCH["Worker-reviewer orchestration<br/>continuous backlog"]
+  ORCH["Orchestrator continuous backlog<br/>adaptive agent orchestration (KARASU)"]
 
   DEV -->|"authorizes"| CLI
   DEV -->|"works through"| AGENT
@@ -140,7 +140,7 @@ flowchart TB
 
   MANUAL["Manual path: baseline, any agent edits, result-template<br/>complete result.json, verify"] --> VERDICT["PASS 0, PARTIAL 1, BLOCKED 2"]
 
-  FUT["Worker-reviewer orchestration<br/>continuous backlog<br/>autonomous multi-mission<br/>policy-based acceptance in the CLI"]
+  FUT["Orchestrator continuous backlog<br/>adaptive agent orchestration (KARASU)<br/>autonomous multi-mission<br/>policy-based acceptance in the CLI"]
 
   class RUN,EDIT,VAL,SEAL,DELIVER,CI,STOP,FIX,MERGE,RECEIPT,UNRES impl
   class G1A,G1B,ACCEPT gate
@@ -157,6 +157,10 @@ flowchart TB
 - The verifier never resets, cleans, deletes or checks out anything. Recovery is the owner's decision.
 
 **Observed live (manual path).** The manual path (`baseline`, native agent edit, completed result record, `verify`) was observed live on a shared fixture with four native Linux CLIs, and independently in a clean room for Claude Code. Those records are scoped to earlier candidates and to Linux `x86_64`; see [QUALIFICATION_MATRIX.md](QUALIFICATION_MATRIX.md) and [docs/qualification/ST03-MULTI-PROVIDER-QUALIFICATION.md](docs/qualification/ST03-MULTI-PROVIDER-QUALIFICATION.md). They do not qualify the current candidate.
+
+## Deterministic Lightweight Orchestrator
+
+A core KUWAKEN capability (OD-52): it sequences authorized missions through fixed, evidence-gated transitions and stops at a human gate or an exception. Today it is partial: `mission resume` (with `--wait`) advances one mission with one writer, delivers under Gate 1 and closes after Gate 2. Outside guided missions it does not run or record local verification; correction is a manual sequence; a stop after the commit can be unrecoverable. A continuous backlog is planned. Choosing agents, models, teams and global resources is adaptive orchestration and belongs to KARASU, outside this repository.
 
 ## Evidence map
 
@@ -176,7 +180,7 @@ flowchart TB
 
 ## Non-goals
 
-An agent swarm or scheduler, a database or service, a mandatory CI vendor, a permission broker, anything that claims to sandbox an agent, and language-specific logic in the core.
+An agent swarm or scheduler, a database or service, a mandatory CI vendor, a permission broker, anything that claims to sandbox an agent, and language-specific logic in the core. Deterministic mission sequencing in the foreground is not a scheduler.
 
 ## Related
 
