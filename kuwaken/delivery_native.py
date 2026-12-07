@@ -262,8 +262,11 @@ class NativeRemote:
     def contains(self, sha, base):
         """True only when the base branch is observed to contain the commit.
 
-        The comparison `sha...tip` must be one coherent answer bound to this commit and to the observed tip, or it is
-        refused as contradictory evidence (never trusted, never read as a plain no):
+        The comparison `sha...tip` must be one coherent answer bound to this commit, or it is refused as contradictory
+        evidence (never trusted, never read as a plain no). It is bound to the observed tip only where the answer lets
+        that be checked: `identical` and `behind` through the merge base, a complete list through its last commit,
+        and a cut-short `ahead` list through one reverse comparison. A cut-short `diverged` answer is not bound to the
+        tip; it returns False, which can only reject, never accept:
           identical  sha == tip; no commits either way; merge base is sha
           ahead      sha != tip; only the tip side has commits; merge base is sha
           behind     sha != tip; only sha's side has commits; merge base is the tip
