@@ -1,0 +1,184 @@
+"""Project-local MCP configuration installed with the Claude Code target: ownership, preservation, refusal."""
+
+from contextlib import redirect_stdout, redirect_stderr
+import io
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from kuwaken import initializer as init
+
+CLAUDE = '.claude/skills/kuwaken'
+OTHER = b'{\n  "mcpServers": {"other": {"command": "x"}}\n}\n'
+
+
+def tree(root):
+    return {p.relative_to(root).as_posix(): (p.read_bytes() if p.is_file() else None)
+            for p in sorted(root.rglob('*')) if '.git/' not in p.as_posix() + '/' and p.name != '.git'}
+
+
+class McpConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='kuwaken-mcp-')
+        self.addCleanup(self.temp.cleanup)
+        self.repo = Path(self.temp.name) / 'repo'
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        self.mcp = self.repo / '.mcp.json'
+        self.expected = init._mcp_text(sys.executable)
+
+    def run_main(self, argv, **env):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err), \
+                patch('subprocess.run', side_effect=AssertionError('subprocess forbidden')), \
+                patch.object(socket, 'socket', side_effect=AssertionError('network forbidden')):
+            code = init.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def invoke(self, *args):
+        return self.run_main(['--repo', str(self.repo), '--target', 'claude-code', *args])
+
+    def test_apply_creates_exact_config_and_is_idempotent(self):
+        code, out, err = self.invoke('--apply')
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn('RESULT: INITIALIZED', out)
+        self.assertEqual(self.mcp.read_bytes(), self.expected)
+        entry = json.loads(self.expected)['mcpServers']['kuwaken']
+        self.assertEqual(entry, {'command': sys.executable, 'args': ['-I', '-m', 'kuwaken.native_mcp']})
+        before = tree(self.repo)
+        code, out, err = self.invoke('--apply')
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn('RESULT: UNCHANGED', out)
+        self.assertIn('MCP Verified .mcp.json', out)
+        self.assertEqual(tree(self.repo), before)
+
+    def test_preview_and_check_create_nothing(self):
+        before = tree(self.repo)
+        code, out, _ = self.invoke()
+        self.assertEqual(code, 0)
+        self.assertIn('MCP Would create .mcp.json', out)
+        self.assertEqual(self.invoke('--dry-run')[0], 0)
+        self.assertEqual(tree(self.repo), before)
+
+    def test_check_verifies_skill_only_and_ignores_the_mcp_file(self):
+        self.invoke('--apply')
+        self.mcp.write_bytes(b'{not json')
+        code, out, err = self.invoke('--check')
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn('RESULT: CHECK_OK', out)
+        self.assertNotIn('MCP ', out)
+
+    def test_existing_skill_without_config_gets_config_on_apply(self):
+        self.invoke('--apply')
+        self.mcp.unlink()
+        code, out, _ = self.invoke('--apply')
+        self.assertEqual(code, 0)
+        self.assertIn('RESULT: INITIALIZED', out)
+        self.assertEqual(self.mcp.read_bytes(), self.expected)
+
+    def test_agents_target_never_writes_config(self):
+        code, _, _ = self.run_main(['--repo', str(self.repo), '--apply'])
+        self.assertEqual(code, 0)
+        self.assertFalse(self.mcp.exists())
+
+    def test_unrelated_existing_config_is_preserved_byte_identical(self):
+        self.mcp.write_bytes(OTHER)
+        code, out, err = self.invoke('--apply')
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn('MCP Preserved unmodified', out)
+        self.assertEqual(self.mcp.read_bytes(), OTHER)
+        self.assertTrue((self.repo / CLAUDE / 'SKILL.md').is_file())
+        code, out, _ = self.invoke('--uninstall')
+        self.assertEqual(code, 0)
+        self.assertEqual(self.mcp.read_bytes(), OTHER)
+
+    def test_conflicts_and_unsafe_files_are_refused_without_mutation(self):
+        cases = {
+            'conflicting entry': (b'{"mcpServers": {"kuwaken": {"command": "other"}}}\n', 'mcp_config_conflict'),
+            'edited owned entry': (self.expected.replace(b'"-I"', b'"-X"'), 'mcp_config_conflict'),
+            'invalid json': (b'{not json', 'mcp_config_invalid'),
+            'not an object': (b'[]', 'mcp_config_invalid'),
+        }
+        for name, (data, reason) in cases.items():
+            with self.subTest(name):
+                self.mcp.write_bytes(data)
+                before = tree(self.repo)
+                code, _, err = self.invoke('--apply')
+                self.assertEqual(code, 2)
+                self.assertIn('reason=' + reason, err)
+                self.assertEqual(tree(self.repo), before)
+                self.assertFalse((self.repo / '.claude').exists())
+        self.mcp.unlink()
+        target = Path(self.temp.name) / 'elsewhere.json'
+        target.write_bytes(OTHER)
+        self.mcp.symlink_to(target)
+        before = tree(self.repo)
+        code, _, err = self.invoke('--apply')
+        self.assertEqual(code, 2)
+        self.assertIn('reason=unsafe_file', err)
+        self.assertEqual(tree(self.repo), before)
+        self.assertEqual(target.read_bytes(), OTHER)
+
+    def test_uninstall_removes_only_owned_config(self):
+        self.invoke('--apply')
+        before = tree(self.repo)
+        code, out, _ = self.invoke('--uninstall', '--dry-run')
+        self.assertEqual(code, 0)
+        self.assertIn('REMOVE ".mcp.json"', out)
+        self.assertEqual(tree(self.repo), before)
+        code, out, _ = self.invoke('--uninstall')
+        self.assertEqual(code, 0)
+        self.assertFalse(self.mcp.exists())
+        self.assertFalse((self.repo / CLAUDE).exists())
+
+    def test_uninstall_without_skill_leaves_config(self):
+        self.mcp.write_bytes(self.expected)
+        self.assertIn('NOT_INSTALLED', self.invoke('--uninstall')[1])
+        self.assertEqual(self.mcp.read_bytes(), self.expected)
+
+    def test_automatic_init_installs_excludes_and_preserves_with_claude_launcher(self):
+        def auto(*args):
+            with tempfile.TemporaryDirectory(dir=self.temp.name) as bin_dir:
+                launcher = Path(bin_dir) / 'claude'
+                launcher.write_text('#!/bin/sh\nexit 97\n')
+                launcher.chmod(0o755)
+                with patch.dict(os.environ, PATH=bin_dir), patch.object(Path, 'cwd', return_value=self.repo):
+                    return self.run_main(list(args))
+        before = tree(self.repo)
+        code, out, err = auto('--dry-run')
+        self.assertEqual(code, 0, err)
+        self.assertIn('MCP Would create .mcp.json', out)
+        self.assertEqual(tree(self.repo), before)
+        code, out, err = auto()
+        self.assertEqual((code, err), (0, ''))
+        self.assertEqual(self.mcp.read_bytes(), self.expected)
+        self.assertIn(b'/.mcp.json\n', (self.repo / '.git/info/exclude').read_bytes())
+        self.assertEqual(git_status(self.repo), '')
+        self.assertIn('RESULT: UNCHANGED', auto()[1])
+        self.mcp.write_bytes(OTHER)
+        before = tree(self.repo)
+        self.assertEqual(auto()[0], 0)
+        self.assertEqual(tree(self.repo), before)
+        self.mcp.write_bytes(b'{"mcpServers": {"kuwaken": {}}}')
+        before = tree(self.repo)
+        code, _, err = auto()
+        self.assertEqual(code, 2)
+        self.assertIn('reason=mcp_config_conflict', err)
+        self.assertEqual(tree(self.repo), before)
+
+
+def git_status(repo):
+    return subprocess.run(['git', '-C', str(repo), 'status', '--porcelain'],
+                          capture_output=True, text=True, check=True).stdout
+
+
+if __name__ == '__main__':
+    unittest.main()

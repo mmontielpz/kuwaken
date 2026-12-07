@@ -50,7 +50,7 @@ class ClaudeTargetTests(unittest.TestCase):
         before = tree(self.repo)
         code, out, err = self.invoke('--target', 'claude-code', '--uninstall', '--dry-run')
         self.assertEqual((code, err), (0, ''))
-        self.assertEqual(sum(line.startswith('REMOVE ') for line in out.splitlines()), len(self.content))
+        self.assertEqual(sum(line.startswith('REMOVE ') for line in out.splitlines()), len(self.content) + 1)  # + owned .mcp.json
         self.assertTrue(out.endswith('RESULT: PREVIEW\n'))
         self.assertEqual(tree(self.repo), before)
         (self.repo / CLAUDE / 'SKILL.md').write_text('edited')
@@ -86,7 +86,7 @@ class ClaudeTargetTests(unittest.TestCase):
     def test_apply_installs_identical_nested_bundle_without_claude_md(self):
         self.assertEqual(self.invoke('--target', 'claude-code', '--apply')[0], 0)
         base = self.repo / CLAUDE
-        self.assertEqual(len(self.content), 11)  # 3 core payload files + 7 native references + the ownership manifest
+        self.assertEqual(len(self.content), 12)  # 3 core payload files + 8 native references + the ownership manifest
         installed = {p.relative_to(base).as_posix() for p in base.rglob('*') if p.is_file()}
         self.assertEqual(installed, set(self.content))
         for name, data in self.content.items():

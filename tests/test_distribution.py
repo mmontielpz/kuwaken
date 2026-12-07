@@ -237,6 +237,7 @@ class PackageDataTests(unittest.TestCase):
         content, _ = installer.bundle_content()
         expected_refs = {
             'references/INDEX.md',
+            'references/native-interaction.md',
             'references/practices/architecture-and-design.md',
             'references/practices/quality-and-security.md',
             'references/practices/reliability-and-devops.md',
@@ -423,6 +424,33 @@ class CliModuleCompletenessTests(unittest.TestCase):
 
 
 @unittest.skipUnless(importlib.util.find_spec('setuptools'), 'setuptools is required to build the wheel')
+def installed_mcp_checks(python, cli, tmp, env):
+    """The installed product writes a project-local MCP entry that starts the installed, fixture-guarded server."""
+    repo = tmp / 'mcp-repo'
+    subprocess.run(['git', 'init', '-q', str(repo)], check=True, env=env)
+    done = subprocess.run([str(cli), 'init', '--repo', str(repo), '--target', 'claude-code', '--apply'],
+                          env=env, cwd=tmp, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stdout[-400:] + done.stderr[-400:]
+    entry = json.loads((repo / '.mcp.json').read_bytes())['mcpServers']['kuwaken']
+    assert entry['command'] == str(python) and entry['args'] == ['-I', '-m', 'kuwaken.native_mcp'], entry
+    assert (repo / '.claude/skills/kuwaken/references/native-interaction.md').is_file()
+    requests = [{'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}},
+                {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'},
+                {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {
+                    'name': 'kuwaken_gate1_propose', 'arguments': {
+                        'repo': str(repo), 'mission_dir': str(repo / '.mission'), 'mission_text': 'x',
+                        'allow': ['README.md'], 'check': ['ci-gate'], 'base': 'main'}}}]
+    launch = {k: v for k, v in env.items() if k != 'KUWAKEN_NATIVE_TEST_FIXTURE'}
+    run = subprocess.run([entry['command'], *entry['args']], cwd=tmp, env=launch, capture_output=True, text=True,
+                         timeout=120, input=''.join(json.dumps(r) + '\n' for r in requests))
+    replies = {r['id']: r['result'] for r in map(json.loads, run.stdout.splitlines())}
+    assert sorted(tool['name'] for tool in replies[2]['tools']) == [
+        'kuwaken_gate1_grant', 'kuwaken_gate1_propose', 'kuwaken_gate2_accept', 'kuwaken_gate2_propose'], replies[2]
+    assert replies[3]['isError'] and json.loads(replies[3]['content'][0]['text']) == {
+        'reasons': ['NATIVE_FIXTURE_ONLY']}, replies[3]
+    assert not (repo / '.mission').exists()
+
+
 class InstalledProductTests(unittest.TestCase):
     def test_sdist_to_wheel_install_runs_preflight_without_the_checkout(self):
         with tempfile.TemporaryDirectory(prefix='kuwaken-installed-') as tmp:
@@ -453,6 +481,7 @@ class InstalledProductTests(unittest.TestCase):
             shutil.rmtree(source)
             shutil.rmtree(unpacked)
             installed_product_checks(virtualenv / 'bin/python', virtualenv / 'bin/kuwaken', tmp)
+            installed_mcp_checks(virtualenv / 'bin/python', virtualenv / 'bin/kuwaken', tmp, env)
             # The lifecycle runs from the installed package; only the test doubles are copied beside it.
             doubles = tmp / 'doubles'
             doubles.mkdir()

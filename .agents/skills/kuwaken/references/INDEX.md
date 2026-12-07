@@ -25,4 +25,10 @@ Load only the references relevant to the active task during the **Bound** phase.
 | [repository-migration.md](use-cases/repository-migration.md) | Package/CLI/Skill rename, dependency upgrade, contract-preserving migration | FORGI identity migration (PR #66) |
 | [website-engineering.md](use-cases/website-engineering.md) | Static docs site, brand assets, CSS/theme, accessibility, Playwright browser checks | Mascot & FORGI website updates (PR #65, PR #66) |
 
+## Native Interaction
+
+| Module | Select When |
+| :--- | :--- |
+| [native-interaction.md](native-interaction.md) | Using the KUWAKEN native MCP tools or a Gate decision inside Claude Code; terminal fallback |
+
 *(Other use cases — bug fixing, feature work, REST APIs, CLI/TUI, desktop, mobile, AI/ML, legacy modernization — use the core practice modules above until dedicated playbooks are justified by real engineering demand.)*
