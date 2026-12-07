@@ -54,6 +54,11 @@ def validate_envelope(value):
     d.require(value['minimum_assurance'] == ASSURANCE, 'ASSURANCE_UNAVAILABLE')
 
 
+def require_backend(record, code):
+    """The one place a recorded backend is read back: only the terminal backend's exact labels pass."""
+    d.require(record['backend'] == BACKEND and record['assurance'] == ASSURANCE, code)
+
+
 class MissionJournal(Journal):
     """The delivery journal's hash chain, lock and fsync with a separate contract and event set."""
 
@@ -81,8 +86,8 @@ class MissionJournal(Journal):
             return
         grant = entry['grant_sha256']
         if event == 'grant':
-            d.require('grant' not in status and entry['backend'] == BACKEND and entry['assurance'] == ASSURANCE,
-                      'JOURNAL_INVALID')
+            d.require('grant' not in status, 'JOURNAL_INVALID')
+            require_backend(entry, 'JOURNAL_INVALID')
             status['grant'] = grant
             return
         d.require(status.get('grant') == grant, 'JOURNAL_INVALID')
@@ -174,7 +179,7 @@ class Mission:
         d.keys(grant, ENVELOPE + ' ' + CAPTURE + ' digest')
         d.require(grant['digest'] == d.digest({k: v for k, v in grant.items() if k != 'digest'}), 'GRANT_ALTERED')
         validate_envelope({k: grant[k] for k in ENVELOPE.split()})
-        d.require(grant['backend'] == BACKEND and grant['assurance'] == ASSURANCE, 'ASSURANCE_LABEL_UNPROVEN')
+        require_backend(grant, 'ASSURANCE_LABEL_UNPROVEN')
         d.require(grant['mission_directory'] == str(directory), 'GRANT_RELOCATED')
         self.grant, self.clock, self.repo, self.directory = grant, clock, repo, directory
         self.attempt = latest_attempt(directory)

@@ -659,6 +659,9 @@ class LifecycleTests(unittest.TestCase):
         self.blocked('GRANT_ALTERED')
         rewrite(True, assurance='TECHNICALLY_ENFORCED')
         self.blocked('ASSURANCE_LABEL_UNPROVEN')
+        for backend in ('claude-native', 'Trusted-Terminal', ''):
+            rewrite(True, backend=backend)
+            self.blocked('ASSURANCE_LABEL_UNPROVEN')
         path.write_bytes((self.directory / 'grant.json').read_bytes())
         self.blocked('GRANT_GATE_MISMATCH')
         path.write_bytes(original)
