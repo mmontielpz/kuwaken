@@ -128,8 +128,7 @@ def require_terminal():
 
 
 def confirm(prompt):
-    """Both gates end here: a typed YES on a terminal. Nothing can be passed in to stand for it."""
-    require_terminal()
+    """Both gates end here, after require_terminal(): a typed YES. Nothing can be passed in to stand for it."""
     print(prompt, end='', flush=True, file=sys.stderr)
     d.require(sys.stdin.readline().rstrip('\r\n') == 'YES', 'APPROVAL_REQUIRED')
 

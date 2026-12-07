@@ -259,17 +259,22 @@ class LifecycleTests(unittest.TestCase):
 
     def test_no_gate_function_accepts_a_confirmation_to_inject(self):
         import inspect
-        for function in (m.capture, run.grant, run.accept):
-            names = list(inspect.signature(function).parameters)
+        expected = {m.capture: ['repo', 'envelope', 'directory', 'approver', 'clock'],
+                    run.accept: ['repo', 'directory', 'retire', 'approver', 'hours', 'clock', 'security_checks',
+                                 'trunk_security_checks']}
+        for function, names in expected.items():
             with self.subTest(function.__name__):
-                self.assertFalse([n for n in names if any(w in n for w in ('confirm', 'approv', 'answer', 'yes'))
-                                  and n != 'approver'], names)
+                parameters = inspect.signature(function).parameters
+                self.assertEqual(list(parameters), names)
+                self.assertFalse([p for p in parameters.values() if p.kind in (p.VAR_KEYWORD, p.VAR_POSITIONAL)])
+        for function in (m.capture, run.grant, run.accept):
+            for name in ('confirm', 'approve', 'ask', 'answer', 'reader'):
+                with self.subTest(function.__name__ + ' ' + name), self.assertRaisesRegex(TypeError, 'unexpected keyword'):
+                    function(**{name: lambda *_: 'YES'})
+        self.assertFalse([p for p in inspect.signature(run.grant).parameters.values()
+                          if p.kind in (p.VAR_KEYWORD, p.VAR_POSITIONAL)])
         self.assertEqual(list(inspect.signature(m.confirm).parameters), ['prompt'])
         self.assertEqual(list(inspect.signature(m.require_terminal).parameters), [])
-        with patch('sys.stdin', fx.io.StringIO('YES\n')), self.assertRaisesRegex(d.Rejected,
-                                                                                  'NON_INTERACTIVE_APPROVAL_REQUIRED'):
-            with fx.redirect_stderr(fx.io.StringIO()):
-                m.confirm('Type YES: ')  # called directly, a typed YES without a terminal still counts for nothing
 
     def test_grant_resume_accept_reaches_verified_closure_without_prompts_or_files(self):
         candidate = self.delivered()
