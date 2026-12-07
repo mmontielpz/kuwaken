@@ -11,7 +11,7 @@ RESOURCES = json.loads((ROOT / 'distribution-manifest.json').read_text(encoding=
 CLI_MODULES = (
     '__init__', '__main__', '_root', 'adapters', 'cli', 'delivery', 'delivery_executor', 'delivery_native',
     'experience', 'experience_events', 'experience_journal', 'initializer', 'measurement', 'mission',
-    'mission_run', 'native_git', 'preflight', 'result_template',
+    'mission_run', 'native_git', 'native_mcp', 'preflight', 'result_template',
 )
 
 

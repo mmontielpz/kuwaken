@@ -241,12 +241,12 @@ class MissionTests(unittest.TestCase):
         self.capture()
         self.refused('GRANT_ATTEMPT_EXCEEDED', '--attempt', '2')
 
-    def test_no_other_backend_satisfies_the_terminal_backend_at_either_read_site(self):
+    def test_no_unknown_backend_label_is_read_back_at_either_read_site(self):
         self.capture()
         path = self.directory / 'grant.json'
         original = path.read_bytes()
-        for backend, assurance in (('claude-native', 'POLICY_ONLY'), ('claude-native', 'TECHNICALLY_ENFORCED'),
-                                   ('Trusted-Terminal', 'POLICY_ONLY'), ('trusted-terminal ', 'POLICY_ONLY'),
+        for backend, assurance in (('claude-native', 'TECHNICALLY_ENFORCED'), ('Claude-Native', 'POLICY_ONLY'),
+                                   ('claude-native ', 'POLICY_ONLY'), ('Trusted-Terminal', 'POLICY_ONLY'), ('trusted-terminal ', 'POLICY_ONLY'),
                                    ('', 'POLICY_ONLY'), ('trusted-terminal', 'policy_only'), ('other', '')):
             with self.subTest(backend=backend, assurance=assurance):
                 value = dict(json.loads(original), backend=backend, assurance=assurance)

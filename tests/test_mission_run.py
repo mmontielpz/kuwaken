@@ -8,6 +8,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest.mock import patch
@@ -18,6 +19,7 @@ import test_delivery_native_integration as fx  # noqa: E402  (module import: its
 from kuwaken import delivery as d  # noqa: E402
 from kuwaken import delivery_native as native  # noqa: E402
 from kuwaken import mission as m  # noqa: E402
+from kuwaken import native_mcp  # noqa: E402
 from kuwaken import mission_run as run  # noqa: E402
 
 MERGE = 'e' * 40
@@ -214,6 +216,440 @@ class LifecycleTests(unittest.TestCase):
     def fresh(self):
         self.tmp.cleanup()
         self.setUp()
+
+    # ---- the native adapter: fixtures only, the same lifecycle, never the trusted terminal ----
+
+    def native(self, tool, **arguments):
+        stdin, out, err = fx.io.StringIO(''), fx.io.StringIO(), fx.io.StringIO()
+
+        def bound(repo, request, *args):
+            self.host.request = request
+            return self.host
+
+        with patch.dict(os.environ, {native_mcp.FIXTURE: self.tmp.name}), patch('kuwaken.delivery_native.NativeRemote', side_effect=bound), \
+                patch('sys.stdin', stdin), patch.object(stdin, 'isatty', return_value=False), \
+                fx.redirect_stdout(out), fx.redirect_stderr(err):
+            text, failed = native_mcp.call(tool, arguments)
+        self.assertEqual(out.getvalue(), '')  # stdout belongs to the protocol alone
+        return json.loads(text), failed
+
+    def inside_fixture(self):
+        marker = patch.dict(os.environ, {native_mcp.FIXTURE: self.tmp.name})
+        marker.start()
+        self.addCleanup(marker.stop)
+
+    def native_facts(self, **more):
+        run._init_default_directory(self.repo, self.directory)
+        return dict(repo=str(self.repo), mission_dir=str(self.directory), mission_text='Change a', allow=['a.txt'],
+                    check=['ci-gate'], base='master', **more)
+
+    def native_grant(self):
+        proposal, failed = self.native('kuwaken_gate1_propose', **self.native_facts())
+        self.assertFalse(failed, proposal)
+        proposal.pop('note')
+        self.assertEqual((proposal['backend'], proposal['assurance']), ('claude-native', 'POLICY_ONLY'))
+        self.assertFalse((self.directory / 'grant.json').exists())  # proposing records nothing
+        result, failed = self.native('kuwaken_gate1_grant', proposal=proposal, **self.native_facts())
+        self.assertFalse(failed, result)
+        return proposal
+
+    def native_delivered(self):
+        grant = self.native_grant()
+        code, result, prompts = self.here('resume', '--message', 'Change a')
+        self.assertEqual((code, result['phase'], prompts), (0, 'AWAITING_GATE_2', ''), result)
+        return grant, result['candidate_sha']
+
+    def native_propose_close(self):
+        proposal, failed = self.native('kuwaken_gate2_propose', repo=str(self.repo), mission_dir=str(self.directory))
+        self.assertFalse(failed, proposal)
+        proposal.pop('note')
+        return proposal
+
+    def test_native_lifecycle_closes_with_two_native_decisions_and_no_terminal(self):
+        grant, candidate = self.native_delivered()
+        self.assertEqual(json.loads((self.directory / 'grant.json').read_text())['backend'], 'claude-native')
+        journal = [json.loads(line) for line in (self.directory / 'mission.jsonl').read_text().splitlines()]
+        self.assertEqual([e['backend'] for e in journal if e['event'] == 'grant'], ['claude-native'])
+        before = list(self.host.mutations)
+        proposal = self.native_propose_close()
+        self.assertEqual((proposal['candidate_sha'], proposal['backend']), (candidate, 'claude-native'))
+        self.assertEqual((self.host.mutations, (self.directory / 'acceptance.json').exists()), (before, False))
+        result, failed = self.native('kuwaken_gate2_accept', repo=str(self.repo), mission_dir=str(self.directory),
+                                     proposal=proposal)
+        self.assertFalse(failed, result)
+        self.assertEqual(self.host.mutations, before)  # the handler itself never touches the remote
+        code, result, prompts = self.here('resume')
+        self.assertEqual((code, result['phase'], result['merge_sha'], prompts), (0, 'CLOSED', MERGE, ''), result)
+        self.assertEqual(self.host.mutations, CLOSURE_MUTATIONS)
+
+    def test_a_proposal_is_exactly_what_is_recorded_or_nothing_is(self):
+        proposal, _ = self.native('kuwaken_gate1_propose', **self.native_facts())
+        proposal.pop('note')
+        for label, field, value in (('digest', 'digest', '0' * 64), ('paths', 'allowed_paths', ['a.txt', 'b.txt']),
+                                    ('time', 'captured_at', proposal['captured_at'] + 1),
+                                    ('backend', 'backend', 'trusted-terminal'), ('checks', 'required_checks', ['other'])):
+            with self.subTest(label):
+                altered = dict(proposal, **{field: value})
+                result, failed = self.native('kuwaken_gate1_grant', proposal=altered, **self.native_facts())
+                self.assertEqual((failed, result['reasons'][0] in ('NATIVE_PROPOSAL_STALE',)), (True, True), result)
+                self.assertEqual(sorted(p.name for p in self.directory.iterdir()), [])
+        self.git('commit', '--allow-empty', '-m', 'base moves')  # the facts a person was shown are no longer the facts
+        result, failed = self.native('kuwaken_gate1_grant', proposal=proposal, **self.native_facts())
+        self.assertEqual((failed, result['reasons']), (True, ['NATIVE_PROPOSAL_STALE']))
+        self.assertEqual(sorted(p.name for p in self.directory.iterdir()), [])
+
+    def test_a_proposal_goes_stale_long_before_it_could_expire(self):
+        self.inside_fixture()
+        proposal, _ = self.native('kuwaken_gate1_propose', **self.native_facts())
+        proposal.pop('note')
+        facts = self.native_facts()
+        arguments = (facts['repo'], facts['mission_dir'], facts['mission_text'], facts['allow'], facts['check'])
+        for seconds in (m.NATIVE_WINDOW + 1, 72 * 3600, -1):
+            with self.subTest(seconds), self.assertRaisesRegex(d.Rejected, '^NATIVE_PROPOSAL_STALE$'):
+                run.grant_native(*arguments, base='master', proposed=proposal,
+                                 clock=lambda: proposal['captured_at'] + seconds)
+            self.assertEqual(sorted(p.name for p in self.directory.iterdir()), [])
+        run.grant_native(*arguments, base='master', proposed=proposal, clock=lambda: proposal['captured_at'] + m.NATIVE_WINDOW)
+
+    def test_a_handler_cannot_write_to_the_protocol_channel(self):
+        def noisy(*args, **kwargs):
+            print('NOT PROTOCOL')
+            return dict(phase='X')
+        with patch.object(native_mcp.run, 'grant_native', noisy):
+            result, failed = self.native('kuwaken_gate1_propose', **self.native_facts())  # asserts stdout stays empty
+        self.assertEqual((failed, result['phase']), (False, 'X'))
+
+    def test_a_grant_relabelled_with_the_other_backend_is_refused_by_its_journal(self):  # the digest binds the label
+        for first in ('native', 'terminal'):
+            with self.subTest(first):
+                self.native_grant() if first == 'native' else self.grant()
+                path = self.directory / 'grant.json'
+                value = json.loads(path.read_text())
+                value['backend'] = 'trusted-terminal' if first == 'native' else 'claude-native'
+                value['digest'] = d.digest({k: v for k, v in value.items() if k != 'digest'})
+                path.write_bytes(d.canonical(value) + b'\n')
+                before = list(self.host.mutations)
+                self.blocked('GRANT_ALTERED', 'resume', '--message', 'Change a')
+                self.assertEqual(self.host.mutations, before)
+                self.fresh()
+
+    def test_a_read_only_tool_and_a_missing_proposal_or_fixture_can_never_record(self):
+        proposal, _ = self.native('kuwaken_gate1_propose', **self.native_facts())
+        proposal.pop('note')
+        for tool, extra in (('kuwaken_gate1_propose', dict(proposal=proposal)), ('kuwaken_gate1_grant', {}),
+                            ('kuwaken_gate1_grant', dict(proposal='x')), ('kuwaken_gate1_grant', dict(proposal=[]))):
+            with self.subTest(tool, extra=bool(extra)):
+                result, failed = self.native(tool, **self.native_facts(**extra))
+                if tool == 'kuwaken_gate1_propose':
+                    self.assertFalse(failed)
+                else:
+                    self.assertEqual((failed, result['reasons']), (True, ['USAGE']))
+                self.assertEqual(sorted(p.name for p in self.directory.iterdir()), [])
+        with patch.dict(os.environ, {}, clear=False) as env:
+            env.pop(native_mcp.FIXTURE, None)
+            text, failed = native_mcp.call('kuwaken_gate1_grant', dict(self.native_facts(), proposal=proposal))
+        self.assertEqual((failed, json.loads(text)['reasons']), (True, ['NATIVE_FIXTURE_ONLY']))
+        self.assertEqual(sorted(p.name for p in self.directory.iterdir()), [])
+        for name in ('kuwaken_gate3', '', None):
+            self.assertEqual(self.native(name or 'x')[1], True)
+
+    def test_the_native_lifecycle_refuses_outside_an_isolated_fixture_even_when_called_directly(self):
+        proposal, _ = self.native('kuwaken_gate1_propose', **self.native_facts())
+        proposal.pop('note')
+        facts = self.native_facts()
+        arguments = (facts['repo'], facts['mission_dir'], facts['mission_text'], facts['allow'], facts['check'])
+        elsewhere = Path(self.tmp.name) / 'elsewhere'
+        elsewhere.mkdir()
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        for label, env in (('no marker', None), ('relative marker', '.'), ('root marker', '/'),
+                           ('tilde marker', '~'), ('marker elsewhere', str(elsewhere)),
+                           ('marker not containing the repository', str(Path(self.directory).parent)),
+                           ('marker containing only the repository', str(self.repo))):
+            with self.subTest(label), patch.dict(os.environ, {}):
+                os.chdir(self.tmp.name)  # a relative marker would resolve to a directory containing everything
+                os.environ.pop(native_mcp.FIXTURE, None)
+                if env is not None:
+                    os.environ[native_mcp.FIXTURE] = env
+                for call in (lambda: run.grant_native(*arguments, base='master', proposed=proposal),
+                             lambda: run.grant_native(*arguments, base='master'),
+                             lambda: run.accept_native(self.repo, self.directory, proposed=proposal),
+                             lambda: run.accept_native(self.repo, self.directory)):
+                    with self.assertRaisesRegex(d.Rejected, '^NATIVE_FIXTURE_ONLY$'):
+                        call()
+                self.assertEqual(sorted(p.name for p in self.directory.iterdir()), [])
+
+    def test_a_tilde_or_symlink_destination_is_refused_and_nothing_is_written_outside_the_fixture(self):
+        proposal, _ = self.native('kuwaken_gate1_propose', **self.native_facts())
+        proposal.pop('note')
+        facts = self.native_facts()
+        # Everything outside the fixture lives in a directory this test owns and removes itself; no external path is
+        # ever created at a fixed name or deleted.
+        owned = tempfile.TemporaryDirectory()
+        self.addCleanup(owned.cleanup)
+        home, outside = Path(owned.name) / 'home', Path(owned.name) / 'outside'
+        (home / 'escape').mkdir(parents=True, mode=0o700)
+        outside.mkdir(mode=0o700)
+        link = Path(self.tmp.name) / 'link'
+        link.symlink_to(outside)
+        fixture = Path(self.tmp.name)
+        here = os.getcwd()
+        os.chdir(fixture)  # so the raw text "~/escape" names a path inside the fixture, while the writer expands "~"
+        self.addCleanup(os.chdir, here)
+        arguments = (facts['repo'], '~/escape', facts['mission_text'], facts['allow'], facts['check'])
+        with patch.dict(os.environ, {native_mcp.FIXTURE: str(fixture), 'HOME': str(home)}):
+            for call in (lambda: run.grant_native(*arguments, base='master', proposed=proposal),
+                         lambda: run.grant_native(*arguments, base='master')):
+                with self.assertRaisesRegex(d.Rejected, '^NATIVE_FIXTURE_ONLY$'):
+                    call()
+            for destination in (link, link / 'inner'):  # a symlinked destination is refused too
+                with self.assertRaisesRegex(d.Rejected, '^NATIVE_FIXTURE_ONLY$'):
+                    run.grant_native(facts['repo'], str(destination), facts['mission_text'], facts['allow'],
+                                     facts['check'], base='master', proposed=proposal)
+        self.assertEqual((list((home / 'escape').iterdir()), list(outside.iterdir())), ([], []))
+
+    def test_gate_two_freshness_is_checked_at_the_last_boundary_before_any_mutation(self):
+        self.inside_fixture()
+        self.native_grant()
+        self.here('resume', '--message', 'Change a')
+        proposal = self.native_propose_close()
+        now = [proposal['captured_at']]
+        real_plan = run._plan
+        reads = []
+
+        def slow_plan(*args, **kwargs):  # the plan is read again under the lock; that takes "time"
+            result = real_plan(*args, **kwargs)
+            reads.append(1)
+            if len(reads) == 2:
+                now[0] = proposal['captured_at'] + m.NATIVE_WINDOW + 1
+            return result
+
+        with patch.object(run, '_plan', slow_plan), patch('kuwaken.delivery_native.NativeRemote', return_value=self.host), \
+                self.assertRaisesRegex(d.Rejected, '^NATIVE_PROPOSAL_STALE$'):
+            run.accept_native(self.repo, self.directory, proposed=proposal, clock=lambda: now[0])
+        self.assertEqual((len(reads), (self.directory / 'acceptance.json').exists(),
+                          (self.directory / 'closure.jsonl').exists()), (2, False, False))
+        # and with an interrupted earlier capture on disk, the clock advances while that journal is inspected:
+        # an expired proposal then renames and creates nothing
+        interrupted = self.native_propose_close()
+        with patch.object(run.os, 'open', _interrupted_record), \
+                patch('kuwaken.delivery_native.NativeRemote', return_value=self.host), self.assertRaises(KeyboardInterrupt):
+            run.accept_native(self.repo, self.directory, proposed=interrupted)
+        self.assertTrue((self.directory / 'closure.jsonl').exists())
+        kept = (self.directory / 'closure.jsonl').read_bytes()
+        fresh = self.native_propose_close()
+        now[0] = fresh['captured_at']
+        inspected = []
+
+        class SlowInspection(run.ClosureJournal):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                if kwargs.get('create') is False:  # the stale-capture inspection, and nothing else
+                    inspected.append(1)
+                    now[0] = fresh['captured_at'] + m.NATIVE_WINDOW + 1
+
+        with patch.object(run, 'ClosureJournal', SlowInspection), \
+                patch('kuwaken.delivery_native.NativeRemote', return_value=self.host), \
+                self.assertRaisesRegex(d.Rejected, '^NATIVE_PROPOSAL_STALE$'):
+            run.accept_native(self.repo, self.directory, proposed=fresh, clock=lambda: now[0])
+        self.assertEqual((len(inspected), (self.directory / 'closure.jsonl').read_bytes(),
+                          (self.directory / 'acceptance.json').exists(),
+                          list(self.directory.glob('closure.interrupted-*.jsonl'))), (1, kept, False, []))
+
+    def test_a_proposal_must_match_in_bytes_not_only_in_python_equality(self):
+        proposal, _ = self.native('kuwaken_gate1_propose', **self.native_facts())
+        proposal.pop('note')
+        self.assertEqual(proposal['attempt_limit'], 1)
+        result, failed = self.native('kuwaken_gate1_grant', proposal=dict(proposal, attempt_limit=True), **self.native_facts())
+        self.assertEqual((failed, result['reasons']), (True, ['NATIVE_PROPOSAL_STALE']))
+        self.assertEqual(sorted(p.name for p in self.directory.iterdir()), [])
+        self.native_grant()
+        self.here('resume', '--message', 'Change a')
+        accepted = self.native_propose_close()
+        result, failed = self.native('kuwaken_gate2_accept', repo=str(self.repo), mission_dir=str(self.directory),
+                                     proposal=dict(accepted, pr_number=float(accepted['pr_number'])))
+        self.assertEqual((failed, result['reasons']), (True, ['NATIVE_PROPOSAL_STALE']))
+        self.assertFalse((self.directory / 'acceptance.json').exists())
+
+    def test_a_proposal_that_ages_out_during_derivation_is_not_recorded(self):
+        self.inside_fixture()
+        proposal, _ = self.native('kuwaken_gate1_propose', **self.native_facts())
+        proposal.pop('note')
+        facts = self.native_facts()
+        arguments = (facts['repo'], facts['mission_dir'], facts['mission_text'], facts['allow'], facts['check'])
+        ages = iter([m.NATIVE_WINDOW - 1, m.NATIVE_WINDOW + 1])  # fresh when the call starts, stale when it would record
+        with self.assertRaisesRegex(d.Rejected, '^NATIVE_PROPOSAL_STALE$'):
+            run.grant_native(*arguments, base='master', proposed=proposal,
+                             clock=lambda: proposal['captured_at'] + next(ages))
+        self.assertEqual(sorted(p.name for p in self.directory.iterdir()), [])
+        self.native_grant()
+        self.here('resume', '--message', 'Change a')
+        accepted = self.native_propose_close()
+        ages = iter([m.NATIVE_WINDOW - 1, m.NATIVE_WINDOW + 1])
+        with self.assertRaisesRegex(d.Rejected, '^NATIVE_PROPOSAL_STALE$'), \
+                patch('kuwaken.delivery_native.NativeRemote', return_value=self.host):
+            run.accept_native(self.repo, self.directory, proposed=accepted,
+                              clock=lambda: accepted['captured_at'] + next(ages))
+        self.assertFalse((self.directory / 'acceptance.json').exists())
+
+    def test_replay_and_duplicate_confirmation_record_nothing_more(self):
+        proposal = self.native_grant()
+        before = (self.directory / 'grant.json').read_bytes()
+        result, failed = self.native('kuwaken_gate1_grant', proposal=proposal, **self.native_facts())
+        self.assertEqual((failed, result['reasons']), (True, ['GRANT_EXISTS']))
+        self.assertEqual((self.directory / 'grant.json').read_bytes(), before)
+        entries = [json.loads(line) for line in (self.directory / 'mission.jsonl').read_text().splitlines()]
+        self.assertEqual([e['event'] for e in entries], ['header', 'grant'])
+        self.here('resume', '--message', 'Change a')
+        accepted = self.native_propose_close()
+        arguments = dict(repo=str(self.repo), mission_dir=str(self.directory), proposal=accepted)
+        self.assertFalse(self.native('kuwaken_gate2_accept', **arguments)[1])
+        first = (self.directory / 'acceptance.json').read_bytes()
+        result, failed = self.native('kuwaken_gate2_accept', **arguments)
+        self.assertEqual((failed, result['reasons']), (True, ['GRANT_EXISTS']))
+        self.assertEqual((self.directory / 'acceptance.json').read_bytes(), first)
+
+    def test_a_stale_or_altered_gate_two_proposal_is_not_recorded(self):
+        self.inside_fixture()
+        self.native_delivered()
+        proposal = self.native_propose_close()
+        arguments = dict(repo=str(self.repo), mission_dir=str(self.directory))
+        for field, value in (('candidate_sha', 'f' * 40), ('digest', '0' * 64), ('operations', ['merge']),
+                             ('captured_at', proposal['captured_at'] - 1)):
+            with self.subTest(field):
+                result, failed = self.native('kuwaken_gate2_accept', proposal=dict(proposal, **{field: value}), **arguments)
+                self.assertEqual((failed, result['reasons']), (True, ['NATIVE_PROPOSAL_STALE']))
+                self.assertFalse((self.directory / 'acceptance.json').exists())
+        with self.assertRaisesRegex(d.Rejected, '^NATIVE_PROPOSAL_STALE$'):
+            run.accept_native(self.repo, self.directory, proposed=proposal,
+                              clock=lambda: proposal['captured_at'] + m.NATIVE_WINDOW + 1)
+        (self.repo / 'a.txt').write_text('later')
+        result, failed = self.native('kuwaken_gate2_accept', proposal=proposal, **arguments)
+        self.assertEqual((failed, result['reasons']), (True, ['WORKTREE_CHANGED']))
+        self.assertFalse((self.directory / 'acceptance.json').exists())
+
+    def test_neither_backend_can_stand_in_for_the_other_at_either_gate(self):
+        # a terminal grant cannot be accepted natively
+        self.grant()
+        self.here('resume', '--message', 'Change a')
+        result, failed = self.native('kuwaken_gate2_propose', repo=str(self.repo), mission_dir=str(self.directory))
+        self.assertEqual((failed, result['reasons']), (True, ['ASSURANCE_LABEL_UNPROVEN']))
+        accepted_by_terminal = self.accept()[1]
+        self.assertEqual(accepted_by_terminal['phase'], 'CLOSED')
+        self.fresh()
+        # a native grant cannot be accepted at the terminal
+        self.native_delivered()
+        before = list(self.host.mutations)
+        res = self.blocked('ASSURANCE_LABEL_UNPROVEN', 'accept')
+        self.assertFalse((self.directory / 'acceptance.json').exists())
+        self.assertEqual(self.host.mutations, before)
+        # nor can a record relabelled after the fact: acceptance and grant must name the same backend
+        proposal = self.native_propose_close()
+        self.native('kuwaken_gate2_accept', repo=str(self.repo), mission_dir=str(self.directory), proposal=proposal)
+        path = self.directory / 'acceptance.json'
+        original = path.read_bytes()
+        value = dict(json.loads(original), backend='trusted-terminal')
+        value['digest'] = d.digest({k: v for k, v in value.items() if k != 'digest'})
+        path.write_bytes(d.canonical(value) + b'\n')
+        self.blocked('ASSURANCE_LABEL_UNPROVEN')
+        path.write_bytes(original)
+        grant_path = self.directory / 'grant.json'
+        grant_original = grant_path.read_bytes()
+        value = dict(json.loads(grant_original), backend='trusted-terminal')
+        value['digest'] = d.digest({k: v for k, v in value.items() if k != 'digest'})
+        grant_path.write_bytes(d.canonical(value) + b'\n')
+        self.assertNotEqual(self.here('resume')[0], 0)
+        self.assertEqual(self.host.mutations, before)
+
+    def test_no_supported_command_line_route_reaches_the_native_backend(self):
+        from kuwaken import cli
+        complete = ('--repo', str(self.repo), '--mission-text', 'Change a', '--allow', 'a.txt', '--check', 'ci-gate',
+                    '--base', 'master')
+
+        def terminal(*argv):
+            stdin, out, err = fx.io.StringIO('YES\n'), fx.io.StringIO(), fx.io.StringIO()
+            with patch('sys.stdin', stdin), patch.object(stdin, 'isatty', return_value=True), \
+                    fx.redirect_stdout(out), fx.redirect_stderr(err):
+                return cli.main(['mission', *argv]), out.getvalue(), err.getvalue()
+
+        def usage(argv, *more):
+            # exactly the parser's rejection (the complete usage text, no result, exit 2), reached without any native call
+            with patch.object(run, 'grant_native') as granted, patch.object(run, 'accept_native') as accepted:
+                code, out, err = terminal(*argv, *more)
+            known = argv[0] in ('prepare', 'grant', 'resume', 'accept')  # an unknown action gets the router's text
+            self.assertEqual((code, out, err), (2, '', (run.USAGE if known else m.USAGE) + '\n'))
+            self.assertEqual((granted.called, accepted.called), (False, False))
+
+        for argv in (['grant', '--backend', 'claude-native'], ['grant', '--native'], ['native-grant']):
+            with self.subTest(argv):
+                usage(argv, *complete)
+                self.assertFalse((self.directory / 'grant.json').exists())
+        self.assertEqual(terminal('grant', *complete)[0], 0)  # the same complete invocation works without the flag
+        self.assertEqual(json.loads((self.directory / 'grant.json').read_text())['backend'], 'trusted-terminal')
+        self.assertEqual(self.here('resume', '--message', 'Change a')[1]['phase'], 'AWAITING_GATE_2')
+        before = list(self.host.mutations)
+        for argv in (['accept', '--backend', 'claude-native'], ['accept', '--native']):
+            with self.subTest(argv):
+                usage(argv, '--repo', str(self.repo))
+                self.assertFalse((self.directory / 'acceptance.json').exists())
+                self.assertEqual(self.host.mutations, before)
+        self.assertEqual(self.accept()[1]['phase'], 'CLOSED')  # and the complete invocation works without the flag
+
+    def test_a_native_correction_keeps_the_native_backend(self):
+        self.native_grant()
+        grant = json.loads((self.directory / 'grant.json').read_text())
+        with m.Mission(self.repo, self.directory) as held:
+            held.grant = dict(held.grant)
+            self.assertEqual(held.grant['backend'], 'claude-native')
+            held.journal.close()
+            seen = []
+            real = m.MissionJournal.append
+            with patch.object(m.MissionJournal, 'append', lambda s, e, **kw: (seen.append((e, kw.get('backend'))), real(s, e, **kw))[1]):
+                with patch.object(m.Mission, 'correctable', lambda s: None):
+                    held.start_correction()
+        self.assertEqual([b for e, b in seen if e == 'grant'], [grant['backend']])
+
+    def rpc(self, *messages, fixture=True):
+        root = str(Path(m.__file__).resolve().parents[1])
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONPATH=root)
+        env.pop(native_mcp.FIXTURE, None)
+        if fixture:
+            env[native_mcp.FIXTURE] = self.tmp.name
+        lines = ''.join(json.dumps(dict(jsonrpc='2.0', **message)) + '\n' for message in messages)
+        done = subprocess.run([sys.executable, '-B', '-m', 'kuwaken.native_mcp'], input=lines + 'not json\n',
+                              capture_output=True, text=True, env=env, cwd=root, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return [json.loads(line) for line in done.stdout.splitlines()]  # stdout carries protocol lines only
+
+    def test_the_server_marks_exactly_the_two_recording_tools_for_the_permission_prompt(self):
+        replies = self.rpc(dict(id=1, method='initialize', params={}), dict(method='notifications/initialized'),
+                           dict(id=2, method='tools/list'), dict(id=3, method='nope'))
+        self.assertEqual([r['id'] for r in replies], [1, 2, 3])
+        tools = {t['name']: t for t in replies[1]['result']['tools']}
+        self.assertEqual(sorted(tools), ['kuwaken_gate1_grant', 'kuwaken_gate1_propose', 'kuwaken_gate2_accept',
+                                         'kuwaken_gate2_propose'])
+        asking = {name for name, tool in tools.items() if tool.get('_meta') == {'anthropic/requiresUserInteraction': True}}
+        self.assertEqual(asking, {'kuwaken_gate1_grant', 'kuwaken_gate2_accept'})
+        self.assertTrue(all('_meta' not in tools[name] for name in tools if name not in asking))
+        self.assertTrue(all('proposal' in tools[name]['inputSchema']['required'] for name in asking))
+        self.assertTrue(all('not proof of human approval' in t['description'] for t in tools.values()))
+        self.assertEqual(replies[2]['error']['code'], -32601)
+
+    def test_the_server_refuses_without_the_fixture_marker_and_direct_invocation_is_not_prevented_with_it(self):
+        call = dict(id=1, method='tools/call', params=dict(name='kuwaken_gate1_propose', arguments=self.native_facts()))
+        refused = self.rpc(call, fixture=False)[0]['result']
+        self.assertEqual((refused['isError'], json.loads(refused['content'][0]['text'])['reasons']),
+                         (True, ['NATIVE_FIXTURE_ONLY']))
+        proposed = self.rpc(call)[0]['result']
+        self.assertFalse(proposed['isError'], proposed)
+        proposal = json.loads(proposed['content'][0]['text'])
+        proposal.pop('note')
+        # KNOWN LIMITATION, asserted so it is never mistaken for a guarantee: a client that speaks JSON-RPC directly
+        # gets no permission prompt, so the handler records the grant without any human decision.
+        direct = self.rpc(dict(id=2, method='tools/call', params=dict(
+            name='kuwaken_gate1_grant', arguments=dict(self.native_facts(), proposal=proposal))))[0]['result']
+        self.assertFalse(direct['isError'], direct)
+        self.assertEqual(json.loads((self.directory / 'grant.json').read_text())['backend'], 'claude-native')
 
     def test_no_entry_point_can_confirm_a_gate_without_a_terminal(self):
         grant_args = ('--mission-text', 'Change a', '--allow', 'a.txt', '--check', 'ci-gate', '--base', 'master')
