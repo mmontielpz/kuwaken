@@ -65,6 +65,82 @@ class MissionTests(unittest.TestCase):
                 fx.redirect_stderr(fx.io.StringIO()):
             return m.capture(self.repo, envelope or self.envelope(), directory or self.directory, 'Owner', **kwargs)
 
+    def test_gate_one_prompt_bytes_and_outcomes_are_unchanged(self):
+        class Spy(fx.io.StringIO):
+            flushes = 0
+
+            def flush(self):
+                Spy.flushes += 1
+                super().flush()
+        stdin, err = fx.io.StringIO('YES\n'), Spy()
+        with patch('sys.stdin', stdin), patch.object(stdin, 'isatty', return_value=True), fx.redirect_stderr(err):
+            grant = m.capture(self.repo, self.envelope(), self.directory, 'Owner')
+        self.assertGreaterEqual(Spy.flushes, 1)  # the prompt is flushed before the answer is read
+        shown = json.dumps(grant, sort_keys=True, indent=2) + '\n'
+        self.assertEqual(err.getvalue(), shown + 'Assurance is POLICY_ONLY. This is Gate 1 for delivery only, not acceptance.\n'
+                                         'Type YES to grant this mission envelope: ')
+        self.assertEqual((grant['backend'], grant['assurance']), ('trusted-terminal', 'POLICY_ONLY'))
+        for answer, tty, reason in (('no\n', True, 'APPROVAL_REQUIRED'), ('', True, 'APPROVAL_REQUIRED'),
+                                    ('YES\n', False, 'NON_INTERACTIVE_APPROVAL_REQUIRED')):
+            fresh = self.private / ('again-' + reason + str(len(answer)) + str(tty))
+            fresh.mkdir(mode=0o700)
+            with self.subTest(answer=answer, tty=tty):
+                stdin, err = fx.io.StringIO(answer), fx.io.StringIO()
+                with patch('sys.stdin', stdin), patch.object(stdin, 'isatty', return_value=tty), \
+                        fx.redirect_stderr(err), self.assertRaisesRegex(d.Rejected, reason):
+                    m.capture(self.repo, self.envelope(), fresh, 'Owner')
+                self.assertEqual(err.getvalue() == '', not tty)  # no terminal: the grant is never even shown
+                self.assertFalse((fresh / 'grant.json').exists())
+
+    def test_a_terminal_that_hangs_up_after_the_check_gets_the_prompt_and_the_same_refusal(self):
+        class Hangup(fx.io.StringIO):
+            checks = 0
+
+            def isatty(self):
+                Hangup.checks += 1
+                return Hangup.checks == 1  # a terminal when the gate starts, gone before the answer
+        stdin, err = Hangup(''), fx.io.StringIO()
+        with patch('sys.stdin', stdin), fx.redirect_stderr(err), self.assertRaisesRegex(d.Rejected, '^APPROVAL_REQUIRED$'):
+            m.capture(self.repo, self.envelope(), self.directory, 'Owner')
+        self.assertEqual((Hangup.checks, err.getvalue().endswith('Type YES to grant this mission envelope: ')), (1, True))
+        self.assertFalse((self.directory / 'grant.json').exists())
+
+    def test_the_envelope_form_of_grant_cannot_be_confirmed_without_a_terminal(self):
+        spec = self.private / 'envelope.json'
+        spec.write_text(json.dumps(self.envelope()), encoding='utf-8')
+        argv = ['grant', '--repo', str(self.repo), '--envelope', str(spec), '--mission', str(self.directory),
+                '--approver', 'Owner']
+        for answer, tty, reason in (('YES\n', False, 'NON_INTERACTIVE_APPROVAL_REQUIRED'), ('no\n', True, 'APPROVAL_REQUIRED')):
+            stdin, out = fx.io.StringIO(answer), fx.io.StringIO()
+            with self.subTest(answer=answer, tty=tty), patch('sys.stdin', stdin), \
+                    patch.object(stdin, 'isatty', return_value=tty), fx.redirect_stdout(out), \
+                    fx.redirect_stderr(fx.io.StringIO()):
+                code = m.main(argv)
+            self.assertEqual((code, json.loads(out.getvalue())['reasons']), (2, [reason]))
+            self.assertFalse((self.directory / 'grant.json').exists())
+
+    def test_the_shared_confirmation_needs_a_real_terminal_and_a_typed_yes(self):
+        try:
+            import pty
+        except ImportError:  # pragma: no cover - platforms without pty
+            self.skipTest('no pty')
+        code = 'import sys; sys.path.insert(0, %r); from kuwaken import mission; mission.require_terminal(); mission.confirm("Q: ")' % str(
+            Path(m.__file__).resolve().parents[1])
+        piped = subprocess.run([sys.executable, '-B', '-c', code], input='YES\n', capture_output=True, text=True)
+        self.assertEqual(piped.returncode, 1)
+        self.assertIn('NON_INTERACTIVE_APPROVAL_REQUIRED', piped.stderr)
+        for typed, expected in ((b'YES\n', 0), (b'yes\n', 1)):
+            master, slave = pty.openpty()
+            try:
+                done = subprocess.Popen([sys.executable, '-B', '-c', code], stdin=slave, stderr=subprocess.PIPE)
+                os.write(master, typed)
+                _, err = done.communicate(timeout=60)
+            finally:
+                os.close(master)
+                os.close(slave)
+            self.assertEqual(done.returncode, expected, (typed, err))
+            self.assertTrue(err.startswith(b'Q: '))
+
     def deliver(self, *more, **kwargs):
         return self.cli(*more, '--mission', str(kwargs.pop('directory', self.directory)), tty=False, **kwargs)
 
