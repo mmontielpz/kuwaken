@@ -282,6 +282,28 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual((code, result['phase'], result['merge_sha'], prompts), (0, 'CLOSED', MERGE, ''), result)
         self.assertEqual(self.host.mutations, CLOSURE_MUTATIONS)
 
+    def test_gate_one_refuses_what_delivery_would_refuse_later_and_records_nothing(self):
+        facts = self.native_facts()
+        provider = self.repo / '.claude' / 'settings.local.json'
+        provider.parent.mkdir()
+        provider.write_text('{}')
+        ignore = Path(os.environ['HOME']) / '.config' / 'git' / 'ignore'  # hides it from the user, not from delivery
+        ignore.parent.mkdir(parents=True)
+        ignore.write_text('**/.claude/settings.local.json\n')
+        for reason, extra in (('UNTRACKED_OUTSIDE_SCOPE', {}), ('UNSAFE_GIT_ENVIRONMENT', {'GIT_TERMINAL_PROMPT': '0'})):
+            with self.subTest(reason), patch.dict(os.environ, extra):
+                result, failed = self.native('kuwaken_gate1_propose', **facts)
+                self.assertEqual((failed, result['reasons']), (True, [reason]))
+        self.assertFalse((self.directory / 'grant.json').exists())
+        (self.repo / '.git' / 'info').mkdir(exist_ok=True)
+        (self.repo / '.git' / 'info' / 'exclude').write_text('/.claude/settings.local.json\n')
+        with patch.dict(os.environ, {'GIT_EDITOR': 'true'}):  # the one provider variable `resume` drops
+            result, failed = self.native('kuwaken_gate1_propose', **facts)
+        self.assertFalse(failed, result)
+        (provider.parent / 'settings.json').write_text('{}')  # only the exact file is excluded
+        result, failed = self.native('kuwaken_gate1_propose', **facts)
+        self.assertEqual((failed, result['reasons']), (True, ['UNTRACKED_OUTSIDE_SCOPE']))
+
     def test_a_proposal_is_exactly_what_is_recorded_or_nothing_is(self):
         proposal, _ = self.native('kuwaken_gate1_propose', **self.native_facts())
         proposal.pop('note')

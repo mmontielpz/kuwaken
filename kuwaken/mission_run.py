@@ -451,6 +451,18 @@ def _trunk_names(value):
 
 # ---- Gate 1 ----
 
+def _preflight(repo, allowed):
+    """Refuse before Gate 1 what delivery is already known to refuse later, after the grant or after the commit.
+
+    The environment is read as `resume` will see it, and untracked files as the delivery executor sees them: without
+    the user's global ignore file. Nothing is excluded or changed here."""
+    d.require(not any(k.startswith('GIT_') and k not in DROPPED_ENVIRONMENT for k in os.environ),
+              'UNSAFE_GIT_ENVIRONMENT')
+    untracked = _git(repo, '-c', 'core.excludesFile=' + os.devnull, 'ls-files', '--others', '--exclude-standard', '-z')
+    d.require(all(any(path == entry or entry.endswith('/') and path.startswith(entry) for entry in allowed)
+                  for path in untracked.split('\0') if path), 'UNTRACKED_OUTSIDE_SCOPE')
+
+
 def _envelope(repo, text, allowed, checks, base, hours, clock, attempts, guided_checks):
     """The Gate 1 envelope, from repository facts, for any backend: (repo, envelope, author name, author email)."""
     repo = d.safe_path(repo)
@@ -468,6 +480,7 @@ def _envelope(repo, text, allowed, checks, base, hours, clock, attempts, guided_
     email = _line(repo, 'config', '--get', 'user.email', global_config=True, ok=(0, 1))
     d.require(d.text(name) and d.text(email), 'AUTHOR_IDENTITY_UNKNOWN')
     d.require(checks, 'REQUIRED_CHECKS_MISSING')
+    _preflight(repo, allowed)
     if guided_checks is not None:
         d.require(d.text(text) and GUIDED_BINDING not in text, 'USAGE')
         text += GUIDED_BINDING + d.digest(guided_checks) + ' ' + json.dumps(guided_checks, sort_keys=True)
