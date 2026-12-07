@@ -108,13 +108,15 @@ def turn(root, name, prompt, label, session=None):
                 log.write(line)
                 value = json.loads(line)
                 session = value.get('session_id', session)
-                content = (value.get('message') or {}).get('content')
+                message = value.get('message')
+                content = message.get('content') if isinstance(message, dict) else None
                 for block in content if isinstance(content, list) else []:
                     events.append((round(time.monotonic() - start, 1), block))
                 if time.monotonic() - start > 280:
                     break
         finally:
-            process.kill() if process.poll() is None and time.monotonic() - start > 280 else None
+            if time.monotonic() - start > 280:
+                process.kill()
             process.wait(timeout=30)
     return session, events
 
