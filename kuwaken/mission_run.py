@@ -508,23 +508,25 @@ FIXTURE = 'KUWAKEN_NATIVE_TEST_FIXTURE'
 
 
 def _fixture_only(repo, directory):
-    """The native backend is for isolated test fixtures: the marker names a directory both paths must lie inside."""
+    """The native backend is for isolated test fixtures. Called with the paths exactly as the writer will use them
+    (normalized, `~` already expanded): the marker must be an absolute, non-root directory and, with symlinks resolved,
+    both paths must lie inside it."""
     root = os.environ.get(FIXTURE, '')
-    inside = [os.path.isabs(root) and os.path.commonpath([os.path.realpath(root), os.path.realpath(str(p))])
-              == os.path.realpath(root) for p in (repo, directory)]
-    d.require(all(inside), 'NATIVE_FIXTURE_ONLY')
+    real = os.path.realpath(root)
+    d.require(os.path.isabs(root) and real != os.sep and all(
+        os.path.commonpath([real, os.path.realpath(str(p))]) == real for p in (repo, directory)), 'NATIVE_FIXTURE_ONLY')
 
 
 def grant_native(repo, directory, text, allowed, checks, base=None, hours=72, attempts=1, proposed=None,
                  clock=time.time):
     """Gate 1 for the native adapter. Without a proposal it only derives one; with the proposal a human was shown,
     it records the grant if, and only if, the same facts derive exactly that proposal now."""
+    repo, directory = d.safe_path(repo), Path(os.path.abspath(os.path.expanduser(str(directory))))
     _fixture_only(repo, directory)
     if proposed is not None:
         m.require_fresh(proposed, clock)
     moment = int(clock()) if proposed is None else proposed['captured_at']
     repo, envelope, name, email = _envelope(repo, text, allowed, checks, base, hours, lambda: moment, attempts, None)
-    directory = Path(os.path.abspath(os.path.expanduser(str(directory))))
     repo, captured, grant_path, journal_path = m.derive_grant(repo, envelope, directory, name, lambda: moment,
                                                               m.NATIVE)
     if proposed is None:
@@ -803,17 +805,19 @@ def _accept(repo, directory, retire, approver, hours, clock, security_checks, tr
     # The human approval above stays outside the lock; what follows is checked again and published under it.
     with _mission_lock(directory):
         d.require(not d.present(acceptance), 'GRANT_EXISTS')  # a record that appeared meanwhile owns the journal
-        if adapter:
-            m.require_fresh(proposed, real)  # the observations above may have taken time
         # A correction started while the question was open makes what was shown stale.
         d.require(_plan(directory, gate1['digest'], repo)[1]['digest'] == plan['digest'], 'ACCEPTANCE_STALE')
         if imported:
             d.require(d.digest(_validate_imported_reconciliation(directory)) == value['reconciliation_digest'],
                       'ACCEPTANCE_STALE')
-        if d.present(journal):
+        interrupted = d.present(journal)
+        if interrupted:
             # An earlier capture was interrupted before its record existed. Keep it, only if nothing was attempted.
             with ClosureJournal(journal, gate1['repository'], repo, create=False) as stale:
                 d.require(all(e['event'] == 'accept' for e in stale.entries[1:]), 'GRANT_EXISTS')
+        if adapter:
+            m.require_fresh(proposed, real)  # the last check before anything is renamed, created or written
+        if interrupted:
             os.replace(str(journal), str(directory / ('closure.interrupted-%d.jsonl' % now)))
         with ClosureJournal(journal, gate1['repository'], repo) as local:
             local.append('accept', grant_sha256=value['digest'], candidate=candidate)

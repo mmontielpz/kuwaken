@@ -361,7 +361,8 @@ class LifecycleTests(unittest.TestCase):
         elsewhere.mkdir()
         here = os.getcwd()
         self.addCleanup(os.chdir, here)
-        for label, env in (('no marker', None), ('relative marker', '.'), ('marker elsewhere', str(elsewhere)),
+        for label, env in (('no marker', None), ('relative marker', '.'), ('root marker', '/'),
+                           ('tilde marker', '~'), ('marker elsewhere', str(elsewhere)),
                            ('marker not containing the repository', str(Path(self.directory).parent)),
                            ('marker containing only the repository', str(self.repo))):
             with self.subTest(label), patch.dict(os.environ, {}):
@@ -376,6 +377,86 @@ class LifecycleTests(unittest.TestCase):
                     with self.assertRaisesRegex(d.Rejected, '^NATIVE_FIXTURE_ONLY$'):
                         call()
                 self.assertEqual(sorted(p.name for p in self.directory.iterdir()), [])
+
+    def test_a_tilde_or_symlink_destination_is_refused_and_nothing_is_written_outside_the_fixture(self):
+        proposal, _ = self.native('kuwaken_gate1_propose', **self.native_facts())
+        proposal.pop('note')
+        facts = self.native_facts()
+        arguments = (facts['repo'], '~/kuwaken-n3-escape', facts['mission_text'], facts['allow'], facts['check'])
+        home = Path(self.tmp.name) / 'home'
+        outside = Path(self.tmp.name).parent / ('n3-outside-%d' % os.getpid())
+        outside.mkdir(mode=0o700)
+        self.addCleanup(shutil.rmtree, str(outside), True)
+        (home / 'kuwaken-n3-escape').mkdir(parents=True, mode=0o700)
+        link = Path(self.tmp.name) / 'link'
+        link.symlink_to(outside)
+        # the fixture is a subdirectory; HOME is outside it, so a destination that expands "~" escapes
+        fixture = Path(self.tmp.name)
+        here = os.getcwd()
+        os.chdir(fixture)  # so the raw text "~/..." names a path inside the fixture, while the writer expands "~"
+        self.addCleanup(os.chdir, here)
+        with patch.dict(os.environ, {native_mcp.FIXTURE: str(fixture), 'HOME': str(Path(self.tmp.name).parent)}):
+            (Path(self.tmp.name).parent / 'kuwaken-n3-escape').mkdir(mode=0o700, exist_ok=True)
+            self.addCleanup(shutil.rmtree, str(Path(self.tmp.name).parent / 'kuwaken-n3-escape'), True)
+            before = sorted(p.name for p in (Path(self.tmp.name).parent / 'kuwaken-n3-escape').iterdir())
+            for call in (lambda: run.grant_native(*arguments, base='master', proposed=proposal),
+                         lambda: run.grant_native(*arguments, base='master')):
+                with self.assertRaisesRegex(d.Rejected, '^NATIVE_FIXTURE_ONLY$'):
+                    call()
+            self.assertEqual(sorted(p.name for p in (Path(self.tmp.name).parent / 'kuwaken-n3-escape').iterdir()), before)
+        with patch.dict(os.environ, {native_mcp.FIXTURE: self.tmp.name}):  # a symlinked destination is refused too
+            for destination in (link, link / 'inner'):
+                with self.assertRaisesRegex(d.Rejected, '^NATIVE_FIXTURE_ONLY$'):
+                    run.grant_native(facts['repo'], str(destination), facts['mission_text'], facts['allow'],
+                                     facts['check'], base='master', proposed=proposal)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_gate_two_freshness_is_checked_at_the_last_boundary_before_any_mutation(self):
+        self.inside_fixture()
+        self.native_grant()
+        self.here('resume', '--message', 'Change a')
+        proposal = self.native_propose_close()
+        now = [proposal['captured_at']]
+        real_plan = run._plan
+        reads = []
+
+        def slow_plan(*args, **kwargs):  # the plan is read again under the lock; that takes "time"
+            result = real_plan(*args, **kwargs)
+            reads.append(1)
+            if len(reads) == 2:
+                now[0] = proposal['captured_at'] + m.NATIVE_WINDOW + 1
+            return result
+
+        with patch.object(run, '_plan', slow_plan), patch('kuwaken.delivery_native.NativeRemote', return_value=self.host), \
+                self.assertRaisesRegex(d.Rejected, '^NATIVE_PROPOSAL_STALE$'):
+            run.accept_native(self.repo, self.directory, proposed=proposal, clock=lambda: now[0])
+        self.assertEqual((len(reads), (self.directory / 'acceptance.json').exists(),
+                          (self.directory / 'closure.jsonl').exists()), (2, False, False))
+        # and with an interrupted earlier capture on disk, an expired proposal renames and creates nothing
+        interrupted = self.native_propose_close()
+        with patch.object(run.os, 'open', _interrupted_record), \
+                patch('kuwaken.delivery_native.NativeRemote', return_value=self.host), self.assertRaises(KeyboardInterrupt):
+            run.accept_native(self.repo, self.directory, proposed=interrupted)
+        self.assertTrue((self.directory / 'closure.jsonl').exists())
+        kept = (self.directory / 'closure.jsonl').read_bytes()
+        reads.clear()
+        now[0] = proposal['captured_at']
+        fresh = self.native_propose_close()
+        now[0] = fresh['captured_at']
+        reads.clear()
+
+        def slow_again(*args, **kwargs):
+            result = real_plan(*args, **kwargs)
+            reads.append(1)
+            if len(reads) == 2:
+                now[0] = fresh['captured_at'] + m.NATIVE_WINDOW + 1
+            return result
+
+        with patch.object(run, '_plan', slow_again), patch('kuwaken.delivery_native.NativeRemote', return_value=self.host), \
+                self.assertRaisesRegex(d.Rejected, '^NATIVE_PROPOSAL_STALE$'):
+            run.accept_native(self.repo, self.directory, proposed=fresh, clock=lambda: now[0])
+        self.assertEqual(((self.directory / 'closure.jsonl').read_bytes(), (self.directory / 'acceptance.json').exists(),
+                          list(self.directory.glob('closure.interrupted-*.jsonl'))), (kept, False, []))
 
     def test_a_proposal_must_match_in_bytes_not_only_in_python_equality(self):
         proposal, _ = self.native('kuwaken_gate1_propose', **self.native_facts())
@@ -491,12 +572,16 @@ class LifecycleTests(unittest.TestCase):
             stdin, out, err = fx.io.StringIO('YES\n'), fx.io.StringIO(), fx.io.StringIO()
             with patch('sys.stdin', stdin), patch.object(stdin, 'isatty', return_value=True), \
                     fx.redirect_stdout(out), fx.redirect_stderr(err):
-                return cli.main(['mission', *argv]), err.getvalue()
+                return cli.main(['mission', *argv]), out.getvalue(), err.getvalue()
+
+        def usage(argv, *more):
+            code, out, err = terminal(*argv, *more)  # exactly the parser's rejection: usage text, no result, exit 2
+            self.assertEqual((code, out), (2, ''), err)
+            self.assertTrue(err.startswith('usage: kuwaken mission prepare'), err)
 
         for argv in (['grant', '--backend', 'claude-native'], ['grant', '--native'], ['native-grant']):
             with self.subTest(argv):
-                code, err = terminal(*argv, *complete)
-                self.assertEqual(code, 2)
+                usage(argv, *complete)
                 self.assertFalse((self.directory / 'grant.json').exists())
         self.assertEqual(terminal('grant', *complete)[0], 0)  # the same complete invocation works without the flag
         self.assertEqual(json.loads((self.directory / 'grant.json').read_text())['backend'], 'trusted-terminal')
@@ -504,7 +589,7 @@ class LifecycleTests(unittest.TestCase):
         before = list(self.host.mutations)
         for argv in (['accept', '--backend', 'claude-native'], ['accept', '--native']):
             with self.subTest(argv):
-                self.assertEqual(terminal(*argv, '--repo', str(self.repo))[0], 2)
+                usage(argv, '--repo', str(self.repo))
                 self.assertFalse((self.directory / 'acceptance.json').exists())
                 self.assertEqual(self.host.mutations, before)
         self.assertEqual(self.accept()[1]['phase'], 'CLOSED')  # and the complete invocation works without the flag
