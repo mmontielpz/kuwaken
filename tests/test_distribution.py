@@ -202,7 +202,12 @@ def verify_release_artifacts(output, reference_source, expected_wheel_digest):
 
         # Same version, same Skill payload: artifacts replace each other under one installation. A changed
         # payload must be refused without touching the installation, and moves only by uninstall and apply.
-        changed = bundled(ROOT) != bundled(reference_source)
+        current, previous = bundled(ROOT), bundled(reference_source)
+        changed = current != previous
+        # A different file set is refused on inventory first; the same files with different bytes on the version.
+        conflict, other = (('installation_inventory_conflict', 'installation_version_conflict')
+                           if current.keys() != previous.keys()
+                           else ('installation_version_conflict', 'installation_inventory_conflict'))
         install(wheel, ROOT)
         init('--apply')
         for artifact, source in ((reference, reference_source), (wheel, ROOT)):
@@ -212,11 +217,28 @@ def verify_release_artifacts(output, reference_source, expected_wheel_digest):
                 refused = subprocess.run([str(cli), 'init', *target, '--check'], env=env, cwd=project,
                                          capture_output=True, text=True)
                 check.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
-                check.assertIn('reason=installation_version_conflict', refused.stdout + refused.stderr)
+                check.assertIn('reason=' + conflict, refused.stdout + refused.stderr)
+                check.assertNotIn('reason=' + other, refused.stdout + refused.stderr)
                 check.assertEqual(skill_files(), before, 'a refused check changed the installation')
                 init('--uninstall')
                 init('--apply')
             init('--check')
+
+        # Version-conflict coverage must not depend on the reference payload: same files, one recorded digest changed.
+        manifest = skill / '.install-manifest.json'
+        original = manifest.read_bytes()
+        record = json.loads(original)
+        record['files'][sorted(record['files'])[0]] = 'f' * 64
+        manifest.write_text(json.dumps(record), encoding='utf-8')
+        before = skill_files()
+        refused = subprocess.run([str(cli), 'init', *target, '--check'], env=env, cwd=project,
+                                 capture_output=True, text=True)
+        check.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+        check.assertIn('reason=installation_version_conflict', refused.stdout + refused.stderr)
+        check.assertNotIn('reason=installation_inventory_conflict', refused.stdout + refused.stderr)
+        check.assertEqual(skill_files(), before, 'a refused check changed the installation')
+        manifest.write_bytes(original)
+        init('--check')
 
         installed_product_checks(python, cli, tempfile.mkdtemp(dir=tmp))
         subprocess.run([str(cli), 'init', *target, '--uninstall'], env=env, cwd=project, check=True)
