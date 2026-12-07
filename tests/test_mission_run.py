@@ -8,6 +8,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest.mock import patch
@@ -382,34 +383,30 @@ class LifecycleTests(unittest.TestCase):
         proposal, _ = self.native('kuwaken_gate1_propose', **self.native_facts())
         proposal.pop('note')
         facts = self.native_facts()
-        arguments = (facts['repo'], '~/kuwaken-n3-escape', facts['mission_text'], facts['allow'], facts['check'])
-        home = Path(self.tmp.name) / 'home'
-        outside = Path(self.tmp.name).parent / ('n3-outside-%d' % os.getpid())
+        # Everything outside the fixture lives in a directory this test owns and removes itself; no external path is
+        # ever created at a fixed name or deleted.
+        owned = tempfile.TemporaryDirectory()
+        self.addCleanup(owned.cleanup)
+        home, outside = Path(owned.name) / 'home', Path(owned.name) / 'outside'
+        (home / 'escape').mkdir(parents=True, mode=0o700)
         outside.mkdir(mode=0o700)
-        self.addCleanup(shutil.rmtree, str(outside), True)
-        (home / 'kuwaken-n3-escape').mkdir(parents=True, mode=0o700)
         link = Path(self.tmp.name) / 'link'
         link.symlink_to(outside)
-        # the fixture is a subdirectory; HOME is outside it, so a destination that expands "~" escapes
         fixture = Path(self.tmp.name)
         here = os.getcwd()
-        os.chdir(fixture)  # so the raw text "~/..." names a path inside the fixture, while the writer expands "~"
+        os.chdir(fixture)  # so the raw text "~/escape" names a path inside the fixture, while the writer expands "~"
         self.addCleanup(os.chdir, here)
-        with patch.dict(os.environ, {native_mcp.FIXTURE: str(fixture), 'HOME': str(Path(self.tmp.name).parent)}):
-            (Path(self.tmp.name).parent / 'kuwaken-n3-escape').mkdir(mode=0o700, exist_ok=True)
-            self.addCleanup(shutil.rmtree, str(Path(self.tmp.name).parent / 'kuwaken-n3-escape'), True)
-            before = sorted(p.name for p in (Path(self.tmp.name).parent / 'kuwaken-n3-escape').iterdir())
+        arguments = (facts['repo'], '~/escape', facts['mission_text'], facts['allow'], facts['check'])
+        with patch.dict(os.environ, {native_mcp.FIXTURE: str(fixture), 'HOME': str(home)}):
             for call in (lambda: run.grant_native(*arguments, base='master', proposed=proposal),
                          lambda: run.grant_native(*arguments, base='master')):
                 with self.assertRaisesRegex(d.Rejected, '^NATIVE_FIXTURE_ONLY$'):
                     call()
-            self.assertEqual(sorted(p.name for p in (Path(self.tmp.name).parent / 'kuwaken-n3-escape').iterdir()), before)
-        with patch.dict(os.environ, {native_mcp.FIXTURE: self.tmp.name}):  # a symlinked destination is refused too
-            for destination in (link, link / 'inner'):
+            for destination in (link, link / 'inner'):  # a symlinked destination is refused too
                 with self.assertRaisesRegex(d.Rejected, '^NATIVE_FIXTURE_ONLY$'):
                     run.grant_native(facts['repo'], str(destination), facts['mission_text'], facts['allow'],
                                      facts['check'], base='master', proposed=proposal)
-        self.assertEqual(list(outside.iterdir()), [])
+        self.assertEqual((list((home / 'escape').iterdir()), list(outside.iterdir())), ([], []))
 
     def test_gate_two_freshness_is_checked_at_the_last_boundary_before_any_mutation(self):
         self.inside_fixture()
@@ -432,31 +429,32 @@ class LifecycleTests(unittest.TestCase):
             run.accept_native(self.repo, self.directory, proposed=proposal, clock=lambda: now[0])
         self.assertEqual((len(reads), (self.directory / 'acceptance.json').exists(),
                           (self.directory / 'closure.jsonl').exists()), (2, False, False))
-        # and with an interrupted earlier capture on disk, an expired proposal renames and creates nothing
+        # and with an interrupted earlier capture on disk, the clock advances while that journal is inspected:
+        # an expired proposal then renames and creates nothing
         interrupted = self.native_propose_close()
         with patch.object(run.os, 'open', _interrupted_record), \
                 patch('kuwaken.delivery_native.NativeRemote', return_value=self.host), self.assertRaises(KeyboardInterrupt):
             run.accept_native(self.repo, self.directory, proposed=interrupted)
         self.assertTrue((self.directory / 'closure.jsonl').exists())
         kept = (self.directory / 'closure.jsonl').read_bytes()
-        reads.clear()
-        now[0] = proposal['captured_at']
         fresh = self.native_propose_close()
         now[0] = fresh['captured_at']
-        reads.clear()
+        inspected = []
 
-        def slow_again(*args, **kwargs):
-            result = real_plan(*args, **kwargs)
-            reads.append(1)
-            if len(reads) == 2:
-                now[0] = fresh['captured_at'] + m.NATIVE_WINDOW + 1
-            return result
+        class SlowInspection(run.ClosureJournal):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                if kwargs.get('create') is False:  # the stale-capture inspection, and nothing else
+                    inspected.append(1)
+                    now[0] = fresh['captured_at'] + m.NATIVE_WINDOW + 1
 
-        with patch.object(run, '_plan', slow_again), patch('kuwaken.delivery_native.NativeRemote', return_value=self.host), \
+        with patch.object(run, 'ClosureJournal', SlowInspection), \
+                patch('kuwaken.delivery_native.NativeRemote', return_value=self.host), \
                 self.assertRaisesRegex(d.Rejected, '^NATIVE_PROPOSAL_STALE$'):
             run.accept_native(self.repo, self.directory, proposed=fresh, clock=lambda: now[0])
-        self.assertEqual(((self.directory / 'closure.jsonl').read_bytes(), (self.directory / 'acceptance.json').exists(),
-                          list(self.directory.glob('closure.interrupted-*.jsonl'))), (kept, False, []))
+        self.assertEqual((len(inspected), (self.directory / 'closure.jsonl').read_bytes(),
+                          (self.directory / 'acceptance.json').exists(),
+                          list(self.directory.glob('closure.interrupted-*.jsonl'))), (1, kept, False, []))
 
     def test_a_proposal_must_match_in_bytes_not_only_in_python_equality(self):
         proposal, _ = self.native('kuwaken_gate1_propose', **self.native_facts())
@@ -575,9 +573,12 @@ class LifecycleTests(unittest.TestCase):
                 return cli.main(['mission', *argv]), out.getvalue(), err.getvalue()
 
         def usage(argv, *more):
-            code, out, err = terminal(*argv, *more)  # exactly the parser's rejection: usage text, no result, exit 2
-            self.assertEqual((code, out), (2, ''), err)
-            self.assertTrue(err.startswith('usage: kuwaken mission prepare'), err)
+            # exactly the parser's rejection (the complete usage text, no result, exit 2), reached without any native call
+            with patch.object(run, 'grant_native') as granted, patch.object(run, 'accept_native') as accepted:
+                code, out, err = terminal(*argv, *more)
+            known = argv[0] in ('prepare', 'grant', 'resume', 'accept')  # an unknown action gets the router's text
+            self.assertEqual((code, out, err), (2, '', (run.USAGE if known else m.USAGE) + '\n'))
+            self.assertEqual((granted.called, accepted.called), (False, False))
 
         for argv in (['grant', '--backend', 'claude-native'], ['grant', '--native'], ['native-grant']):
             with self.subTest(argv):
