@@ -513,7 +513,7 @@ Every successful reply also carries a `note` beside the proposal, and a caller e
 
 Before Gate 1 (both backends) the grant derivation refuses an inherited `GIT_*` variable other than the two that `mission` commands drop (`UNSAFE_GIT_ENVIRONMENT`), and an untracked file outside the allowed paths as delivery sees it, without the global ignore file (`UNTRACKED_OUTSIDE_SCOPE`). A provider file such as `.claude/settings.local.json` needs a repository ignore rule, for example the exact line `/.claude/settings.local.json` in `.git/info/exclude`; a file excluded that way is not covered by delivery's worktree checks.
 
-What it does not enforce: that a person decided. A client that speaks JSON-RPC to the server directly is not stopped, client identity is forgeable, and permission-mode behavior and how much of a large proposal the prompt displays are not verified. Native approval is a Claude Code-mediated policy decision, never proof of human approval.
+What it does not enforce: that a person decided, or that nothing is edited without a grant. A missing grant makes KUWAKEN delivery refuse; it does not block file edits or shell commands, Git included, and declining Gate 2 leaves the Gate 1 grant in force. A client that speaks JSON-RPC to the server directly is not stopped, client identity is forgeable, and permission-mode behavior and how much of a large proposal the prompt displays are not verified. Native approval is a Claude Code-mediated policy decision, never proof of human approval.
 
 ## Delivery-to-closure evidence
 
