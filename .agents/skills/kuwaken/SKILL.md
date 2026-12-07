@@ -19,9 +19,6 @@ Execute the authorized E2E lifecycle (`Intent -> Plan -> Implement -> Test -> An
 ### Mission commands
 In a `kuwaken mission` run, run no delivery/closure Git/GitHub commands, nested launches, or `~`/root probes. Use `KUWAKEN_*` context and `mission status`; run `kuwaken mission resume --message 'ONE LINE'` only after edits and verification. Host prompt counts are `UNKNOWN`. Only the owner runs `mission grant`/`accept`. On stop, relay `next`; never bypass restrictions.
 
-### Native gate tools
-Before the first `kuwaken_gate*` tool call, read `references/native-interaction.md`. At each gate, between the propose result and the grant or accept call, reply with a summary of at most 100 words under these labels: Gate 1 `Outcome:`, `Scope:` (paths, operations, branch and base), `Success:` (required checks), `Risk:`; Gate 2 `Outcome:` (candidate SHA, pull request), `Verified:` (only what was observed), `Scope:`, `Risk:`. Write it as a reply message the owner reads, not as private reasoning, then call the tool without asking in text. If that call is declined or refused, edit nothing, run nothing further, report it and stop.
-
 Escalate by exception, with work preserved, for a scope or material approach change, authority not granted, a safety invariant, branch protection or required check that cannot hold, material uncertainty, conflicting instructions, unexpected edits, the same failure after two retries (three failed attempts), or an exhausted time, token or explicitly hard budget. Size limits only warn unless marked hard. Never weaken a check. Self-review is not independent review.
 
 Gate 1 and standing policies never grant force push, branch deletion, release, deployment, visibility change, unapproved dependencies, paid or live use, destructive actions or other repositories; ask before any of them unless the owner authorizes it separately.
