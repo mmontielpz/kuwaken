@@ -16,6 +16,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from kuwaken import experience_events as ev
 from kuwaken import experience_journal as jr
 from kuwaken import initializer as init
 
@@ -70,6 +71,7 @@ class McpConfigTests(unittest.TestCase):
         code, out, _ = self.invoke('--dry-run')
         self.assertEqual(code, 0)
         self.assertIn('MCP Would create .mcp.json', out)
+        self.assertTrue(out.endswith('RESULT: PREVIEW\n'))
         self.assertEqual(tree(self.repo), before)
 
     def test_check_verifies_skill_only_and_ignores_the_mcp_file(self):
@@ -79,6 +81,26 @@ class McpConfigTests(unittest.TestCase):
         self.assertEqual((code, err), (0, ''))
         self.assertIn('RESULT: CHECK_OK', out)
         self.assertNotIn('MCP ', out)
+
+    def test_preview_result_matches_apply_for_every_config_state(self):
+        self.invoke('--apply')
+        for name, data, preview, apply in (
+                ('absent', None, 'PREVIEW', 'INITIALIZED'), ('owned', self.expected, 'UNCHANGED', 'UNCHANGED'),
+                ('foreign', OTHER, 'UNCHANGED', 'UNCHANGED')):
+            with self.subTest(name):
+                self.mcp.unlink(missing_ok=True)
+                if data:
+                    self.mcp.write_bytes(data)
+                before = tree(self.repo)
+                for flag in ((), ('--dry-run',)):
+                    code, out, _ = self.invoke(*flag)
+                    self.assertEqual(code, 0)
+                    self.assertTrue(out.endswith('RESULT: %s\n' % preview), (flag, out[-60:]))
+                    self.assertEqual(tree(self.repo), before)
+                code, out, _ = self.invoke('--apply')
+                self.assertTrue(out.endswith('RESULT: %s\n' % apply), out[-60:])
+        code, out, _ = self.run_main(['--repo', str(self.repo), '--dry-run'])
+        self.assertTrue(out.endswith('RESULT: PREVIEW\n') or out.endswith('RESULT: UNCHANGED\n'))
 
     def test_existing_skill_without_config_gets_config_on_apply(self):
         self.invoke('--apply')
@@ -157,10 +179,10 @@ class McpConfigTests(unittest.TestCase):
     def test_refusals_are_recorded_as_valid_install_failed_events(self):
         journal = Path(self.temp.name) / 'j' / 'j.jsonl'
         journal.parent.mkdir()
-        cases = (('conflict', b'{"mcpServers": {"kuwaken": {}}}', 'mcp_config_conflict'),
-                 ('invalid', b'{not json', 'mcp_config_invalid'),
-                 ('interpreter', None, 'mcp_interpreter_unknown'))
-        for name, data, reason in cases:
+        cases = (('conflict', b'{"mcpServers": {"kuwaken": {}}}', 'mcp_config_conflict', 'installation_content_conflict'),
+                 ('invalid', b'{not json', 'mcp_config_invalid', 'validation_or_io_failure'),
+                 ('interpreter', None, 'mcp_interpreter_unknown', 'validation_or_io_failure'))
+        for name, data, reason, journaled in cases:
             with self.subTest(name):
                 self.mcp.unlink(missing_ok=True)
                 if data:
@@ -171,7 +193,8 @@ class McpConfigTests(unittest.TestCase):
                 self.assertIn('reason=' + reason, err)
                 self.assertNotIn('JOURNAL:', err)
                 last = jr.parse_journal(journal.read_bytes())[0][-1]
-                self.assertEqual((last['type'], last['data']['reason_code']), ('install.failed', reason))
+                self.assertEqual((last['type'], last['data']['reason_code']), ('install.failed', journaled))
+                self.assertIn(journaled, ev.INIT_REASONS)  # the frozen /1 set, unchanged
 
     def test_upgrade_never_installs_or_inspects_the_mcp_file(self):
         self.invoke('--apply')

@@ -373,6 +373,10 @@ def _discover_targets():
 
 
 MCP = Path('.mcp.json')
+# The journal's closed /1 reason set is frozen; MCP refusals map onto it while stderr keeps the specific code.
+JOURNAL_REASON = {'mcp_config_conflict': 'installation_content_conflict',
+                  'mcp_config_invalid': 'validation_or_io_failure',
+                  'mcp_interpreter_unknown': 'validation_or_io_failure'}
 
 
 def _mcp_text(command):
@@ -729,7 +733,7 @@ def _execute(repo, mode, target):
                 if mode == 'check':
                     print('RESULT: CHECK_OK')
                     result = 'CHECK_OK'
-                elif exists and not (mcp == 'create' and mode in ('apply', 'upgrade')):
+                elif exists and mcp != 'create':
                     print('RESULT: UNCHANGED')
                     result = 'UNCHANGED'
                 elif mode in ('apply', 'upgrade'):
@@ -754,7 +758,7 @@ def _execute(repo, mode, target):
         # Never echo OS/JSON/installer messages: they may contain untrusted bytes.
         reason = str(error) if isinstance(error, Refused) else 'validation_or_io_failure'
         sys.stderr.write('RESULT: %s reason=%s\n' % ('PARTIAL' if started else 'BLOCKED', reason))
-        return (1 if started else 2), {'ok': False, 'reason': reason, 'partial': started}
+        return (1 if started else 2), {'ok': False, 'reason': JOURNAL_REASON.get(reason, reason), 'partial': started}
 
 
 def main(argv):
