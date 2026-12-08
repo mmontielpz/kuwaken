@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from kuwaken import delivery as d
+from kuwaken.delivery_executor import NotDispatched
 from kuwaken import native_git as ng
 from kuwaken import delivery_native as native
 from kuwaken.delivery_executor import Executor
@@ -158,7 +159,9 @@ class IntegrationTests(unittest.TestCase):
         (self.repo / '.git' / 'HEAD').write_bytes(b'ref: refs/heads/caf\xe9\n')
         fresh = self.reopen()
         approvals, intents = len(self.approvals), len(self.native)
-        self.rejected(self.executor(fresh).commit, 'RECOVERY_AMBIGUOUS')
+        recorded = self.journals[-1].path.read_bytes()
+        self.rejected(self.executor(fresh).commit, 'GIT_OUTPUT_INVALID')  # unobservable: nothing is recorded
+        self.assertEqual(self.journals[-1].path.read_bytes(), recorded)
         self.assertEqual((len(self.approvals), len(self.native)), (approvals, intents))
         self.assertEqual(self.git('rev-parse', 'refs/heads/feature/test').strip(), self.base)
         self.assertEqual(self.git('diff', '--cached', '--name-only').strip(), 'a.txt')
@@ -194,7 +197,9 @@ class IntegrationTests(unittest.TestCase):
         ref.write_bytes(b'bad\xe9\n')
         fresh = self.reopen()
         approvals, intents = len(self.approvals), len(self.native)
-        self.rejected(self.executor(fresh).commit, 'RECOVERY_AMBIGUOUS')
+        recorded = self.journals[-1].path.read_bytes()
+        self.rejected(self.executor(fresh).commit, 'GIT_FAILED')  # unobservable: nothing is recorded
+        self.assertEqual(self.journals[-1].path.read_bytes(), recorded)
         self.assertEqual((len(self.approvals), len(self.native)), (approvals, intents))
         self.assertEqual(ref.read_bytes(), b'bad\xe9\n')
         self.assertEqual((self.repo / '.git' / 'index').read_bytes(), index_before)
@@ -437,7 +442,9 @@ class IntegrationTests(unittest.TestCase):
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
         fresh = self.reopen()
         approvals, intents = len(self.approvals), len(self.native)
-        self.rejected(self.executor(fresh).commit, 'RECOVERY_AMBIGUOUS')
+        recorded = self.journals[-1].path.read_bytes()
+        self.rejected(self.executor(fresh).commit, 'BRANCH_CHANGED')  # unobservable: nothing is recorded
+        self.assertEqual(self.journals[-1].path.read_bytes(), recorded)
         self.assertEqual((len(self.approvals), len(self.native)), (approvals, intents))
         self.assertEqual(self.git('rev-list', '--count', 'HEAD').strip(), '1')
         self.assertEqual(self.journals[-1].unresolved(), [commit_id])
@@ -1187,6 +1194,57 @@ class RealAdapterLaunchTests(unittest.TestCase):
         with patch('kuwaken.delivery_native.subprocess.run', self.fake_run):
             self.remote.run('/bin/gh', ['pr', 'view', '7'])  # an observation is not a mutating launch
         self.assertEqual(self.asked, [])
+
+
+class DispatchMarkingTests(unittest.TestCase):
+    """Only a failure that precedes process creation may be marked as not dispatched."""
+
+    def setUp(self):
+        request = dict(repository='https://github.com/o/r', expected_branch='feature/test', operations=['push'],
+                       required_ci=[], remote={'destination': 'https://github.com/o/r', 'expected_sha': None,
+                                               'expected_ref': 'refs/heads/feature/test'},
+                       pull_request={'base': 'master', 'draft': True})
+        with patch('kuwaken.delivery_native.shutil.which', side_effect=['/bin/git', '/bin/gh']):
+            self.remote = native.NativeRemote(Path('.'), request)
+
+    def raised(self, call):
+        with self.assertRaises(d.Rejected) as caught:
+            call()
+        return str(caught.exception), isinstance(caught.exception, NotDispatched)
+
+    def test_authority_refusal_is_before_launch_and_command_failures_are_not(self):
+        def expired():
+            raise d.Rejected('GRANT_EXPIRED')
+
+        launched = []
+        with patch('kuwaken.delivery_native.subprocess.run', side_effect=lambda *a, **k: launched.append(a)):
+            self.remote.authority = expired
+            self.assertEqual(self.raised(lambda: self.remote.run('/bin/git', ['push'], mutates=True)),
+                             ('GRANT_EXPIRED', True))
+        self.assertEqual(launched, [])
+        self.remote.authority = None
+        for failure, code in ((OSError(), 'NATIVE_COMMAND_OUTCOME_UNKNOWN'),
+                              (subprocess.TimeoutExpired('git', 60), 'NATIVE_COMMAND_OUTCOME_UNKNOWN'),
+                              (None, 'NATIVE_COMMAND_FAILED')):
+            done = subprocess.CompletedProcess([], 1, b'', b'')
+            with patch('kuwaken.delivery_native.subprocess.run', side_effect=failure, return_value=done):
+                self.assertEqual(self.raised(lambda: self.remote.run('/bin/git', ['push'], mutates=True)),
+                                 (code, False))
+
+    def test_the_push_guard_preflight_is_before_launch_and_the_push_itself_is_not(self):
+        sha = 'a' * 40
+
+        def fail(*args, **kwargs):
+            raise d.Rejected('NATIVE_COMMAND_FAILED')
+
+        arguments = (self.remote.destination, self.remote.ref_name, sha, None)
+        with patch.object(self.remote, 'run', fail), patch.object(self.remote, 'git_transport') as transport:
+            self.assertEqual(self.raised(lambda: self.remote._guarded_push(*arguments)),
+                             ('NATIVE_COMMAND_FAILED', True))
+        transport.assert_not_called()
+        with patch.object(self.remote, 'run'), patch.object(self.remote, 'git_transport', fail):
+            self.assertEqual(self.raised(lambda: self.remote._guarded_push(*arguments)),
+                             ('NATIVE_COMMAND_FAILED', False))
 
 
 class RemoteIdentityTests(unittest.TestCase):
