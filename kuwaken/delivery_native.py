@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 from . import delivery as d
-from .delivery_executor import Executor
+from .delivery_executor import Executor, before_launch
 from .native_git import GitAdapter, Journal
 
 # Git's pre-push hook receives the old OID from receive-pack's push advertisement.
@@ -72,6 +72,11 @@ class RemoteJournal:
     def read(self, key):
         return self.state['steps'].get(key)
 
+    def withdraw_unlaunched(self, key):
+        """Withdraw a pending step whose mutation was never launched. The file format is unchanged."""
+        d.require(self.read(key) == 'pending', 'REMOTE_JOURNAL_INVALID')
+        self.save(dict(self.state, steps={k: v for k, v in self.state['steps'].items() if k != key}))
+
     def write(self, key, value):
         d.require(key in self.keys and value in ('pending', 'complete'), 'REMOTE_JOURNAL_INVALID')
         self.save(dict(self.state, steps=dict(self.state['steps'], **{key: value})))
@@ -129,7 +134,8 @@ class NativeRemote:
         argv, env = [tool, *args], self.env if env is None else env
         input_data = input_data if input_data is not None else b''
         if mutates:
-            self._authorize()  # after everything is prepared, directly before the process is created
+            with before_launch(preparation=False):
+                self._authorize()  # after everything is prepared, directly before the process is created
         try:
             result = subprocess.run(argv, cwd=self.repo, env=env, input=input_data, capture_output=True,
                                     timeout=60, check=False)
@@ -197,28 +203,33 @@ class NativeRemote:
     def _guarded_push(self, destination, ref, sha, expected):
         guard = dict(KUWAKEN_REMOTE=destination, KUWAKEN_REF=ref, KUWAKEN_CANDIDATE=sha,
                      KUWAKEN_OLD=expected or '0' * len(sha))
-        with tempfile.TemporaryDirectory(prefix='kuwaken-push-', dir=self.scratch_dir) as folder:
-            hook = Path(folder) / 'pre-push'
-            hook.write_text(PUSH_GUARD, encoding='ascii')
-            hook.chmod(0o700)
-            # An unusable hook filesystem must fail before contacting receive-pack.
-            line = f"{sha} {sha} {ref} {guard['KUWAKEN_OLD']}\n".encode('ascii')
-            self.run(str(hook), [destination, destination], env=dict(self.env, **guard), input_data=line)
+        delivery = set(sha) != {'0'}  # an all-zero object is a branch deletion, which closure owns
+        with before_launch(preparation=delivery):
+            scratch = tempfile.TemporaryDirectory(prefix='kuwaken-push-', dir=self.scratch_dir)
+        with scratch as folder:
+            with before_launch(preparation=delivery):
+                hook = Path(folder) / 'pre-push'
+                hook.write_text(PUSH_GUARD, encoding='ascii')
+                hook.chmod(0o700)
+                # An unusable hook filesystem must fail before contacting receive-pack.
+                line = f"{sha} {sha} {ref} {guard['KUWAKEN_OLD']}\n".encode('ascii')
+                self.run(str(hook), [destination, destination], env=dict(self.env, **guard), input_data=line)
             source = '' if set(sha) == {'0'} else sha  # an all-zero object is a deletion
             self.git_transport('push', '--porcelain', '--', destination, source + ':' + ref,
                                hooks=folder, guard=guard, mutates=True)
 
     def push(self, destination, ref, sha, expected):
-        d.require(destination == self.destination and ref == self.ref_name and d.oid(sha)
-                  and expected == self.request['remote']['expected_sha'], 'REMOTE_REF_MISMATCH')
-        self.check_hooks()
-        self.check_base(sha)
-        if expected is not None:
-            d.require(d.oid(expected) and len(expected) == len(sha), 'REMOTE_REF_MISMATCH')
-            self.git_transport('merge-base', '--is-ancestor', expected, sha)
-        if 'pull_request' in self.request['operations']:
-            allowed = (expected,) if expected is not None else ()
-            self.lookup_pr(self.identity(sha), allowed)
+        with before_launch():
+            d.require(destination == self.destination and ref == self.ref_name and d.oid(sha)
+                      and expected == self.request['remote']['expected_sha'], 'REMOTE_REF_MISMATCH')
+            self.check_hooks()
+            self.check_base(sha)
+            if expected is not None:
+                d.require(d.oid(expected) and len(expected) == len(sha), 'REMOTE_REF_MISMATCH')
+                self.git_transport('merge-base', '--is-ancestor', expected, sha)
+            if 'pull_request' in self.request['operations']:
+                allowed = (expected,) if expected is not None else ()
+                self.lookup_pr(self.identity(sha), allowed)
         self._guarded_push(destination, ref, sha, expected)
 
     # ---- closure of one accepted candidate (see mission_run) ----
@@ -381,10 +392,12 @@ class NativeRemote:
         return identity if number is not None else None
 
     def create_pr(self, identity):
-        self.check_base(identity['head_sha'])
-        d.require(self.ref(self.destination, self.ref_name) == identity['head_sha'], 'REMOTE_HEAD_CHANGED')
+        with before_launch():
+            self.check_base(identity['head_sha'])
+            d.require(self.ref(self.destination, self.ref_name) == identity['head_sha'], 'REMOTE_HEAD_CHANGED')
+            absent = self.find_pr(identity) is None
         # Explicit --head disables gh's own push and fork flow. The executor also reads back.
-        if self.find_pr(identity) is None:
+        if absent:
             self.run(self.gh, ['pr', 'create', '-R', 'github.com/' + self.name, '--draft',
                                '--head=' + self.head, '--base=' + identity['base'],
                                '--title=' + identity['title'], '--body=' + identity['body']], mutates=True)

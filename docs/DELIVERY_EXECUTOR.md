@@ -73,6 +73,11 @@ automatic retries, regardless of the plan retry allowance. On restart, verified
 remote HEAD or exact PR identity can reconcile success; otherwise a pending entry
 blocks further mutation. Never delete pending evidence merely to retry.
 
+One exception: when the native adapter refuses before it creates the mutating
+process (a failed check, preparation step or authorization), the executor
+withdraws the intent it had just written and reports that reason. An
+interruption, or any failure from the launch onward, stays pending.
+
 ## Native Git adapter integration (V2-04G-02)
 
 `Executor(..., git_adapter=adapter, attempt=1)` routes local staging and committing
@@ -93,6 +98,7 @@ mutating Git command itself and adds no second Git implementation.
   chain before every commit attempt.
 - **Interruptions.** Pending operations are reconciled by observation (applied, not
   applied, ambiguous) before any further step; ambiguity stops with `RECOVERY_AMBIGUOUS`.
+  A repository that cannot be observed records nothing and reports why.
   A staged-and-applied stage resumes at commit without a second stage approval.
 - **No automatic retry.** A failed, not-applied or ambiguous operation ID is retired and
   refused before any approval is requested. Only an explicit owner decision to raise

@@ -532,6 +532,36 @@ class NativeGitTests(unittest.TestCase):
             unchanged('GIT_FAILED')
         self.assertEqual(fresh.recover(), {'s1': 'RECONCILED_APPLIED'})
 
+    def test_recovery_records_nothing_when_the_repository_cannot_be_observed(self):
+        adapter = self.adapter()
+        files = self.write('a.txt', b'one\n')
+        adapter.stage('s0', files)
+        with patch.object(self.journals[0], 'append', side_effect=self.lose_end(self.journals[0])):
+            with self.assertRaises(RuntimeError):
+                adapter.commit('c1', 'msg', files)
+        fresh = self.reopen(self.journals[0])
+        before = self.jpath.read_bytes()
+
+        def unchanged(reason):
+            self.assertEqual(self.code(fresh.recover), reason)
+            self.assertEqual((self.jpath.read_bytes(), self.journals[-1].operation('c1')[0]), (before, 'pending'))
+
+        for name, text in (('index.lock', ''), ('MERGE_HEAD', self.head() + '\n')):
+            (self.repo / '.git' / name).write_text(text)
+            unchanged('UNSAFE_GIT_STATE')
+            (self.repo / '.git' / name).unlink()
+        real = fresh._run
+        for command, code in [(c, e) for c in ('rev-parse', 'rev-list')  # the observation, then the result check
+                              for e in ('GIT_FAILED', 'GIT_OUTCOME_UNKNOWN', 'GIT_OUTPUT_LIMIT')]:
+            def broken(*argv, **kw):
+                if argv[0] == command:
+                    raise ng.d.Rejected(code)
+                return real(*argv, **kw)
+
+            with patch.object(fresh, '_run', broken):
+                unchanged(code)
+        self.assertEqual(fresh.recover(), {'c1': 'RECONCILED_APPLIED'})
+
     def lose_end(self, journal):
         real = journal.append
 

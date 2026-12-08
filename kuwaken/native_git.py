@@ -35,17 +35,10 @@ PROVENANCE_TRAILER = 'AI-SDLC-Provenance'
 HEX32 = re.compile(r'[0-9a-f]{32}')
 
 
-class ReplacementRefs(d.Rejected):
-    """Replacement refs are present or could not be ruled out. Recovery records nothing for this."""
-
-
 def refuse_replacements(git_dir, query):
     """`query` runs Git: a packed replacement ref has no path under refs/replace. A failed query refuses."""
-    try:
-        d.require(not d.present(git_dir / 'refs' / 'replace'), 'UNSAFE_GIT_STATE')
-        d.require(not query('for-each-ref', '--count=1', '--format=%(refname)', 'refs/replace/'), 'UNSAFE_GIT_STATE')
-    except d.Rejected as error:
-        raise ReplacementRefs(str(error)) from None
+    d.require(not d.present(git_dir / 'refs' / 'replace'), 'UNSAFE_GIT_STATE')
+    d.require(not query('for-each-ref', '--count=1', '--format=%(refname)', 'refs/replace/'), 'UNSAFE_GIT_STATE')
 
 
 def provenance_token(value):
@@ -685,18 +678,18 @@ class GitAdapter:
         outcome = {}
         for operation_id in self.journal.pending():
             status, begin = self.journal.operation(operation_id)
-            observed = None
+            # A repository that cannot be observed records nothing: the operation stays pending and can be recovered.
+            observed = self._observe(branch=False)
             try:
-                observed = self._observe(branch=False)
                 if self._post_holds(begin['operation'], begin['expected_post'], observed):
                     result = 'RECONCILED_APPLIED'
                 elif observed == begin['expected']:
                     result = 'RECONCILED_NOT_APPLIED'
                 else:
                     result = 'AMBIGUOUS'
-            except ReplacementRefs:
-                raise  # the operation stays pending, so it can be recovered once the refs are gone
-            except d.Rejected:
+            except d.Rejected as error:
+                if str(error) in ('GIT_FAILED', 'GIT_OUTCOME_UNKNOWN', 'GIT_OUTPUT_LIMIT'):
+                    raise  # a query that did not run is not an observation
                 # Unverifiable: stay unresolved, and keep whatever state could be observed as evidence.
                 result = 'AMBIGUOUS'
             self.journal.append('recovery', operation_id=operation_id, status=result, observed=observed)

@@ -266,6 +266,87 @@ class LifecycleTests(unittest.TestCase):
         code, result, _ = self.here('resume')
         self.assertEqual((code, result['phase']), (0, 'AWAITING_GATE_2'), result)
 
+    def steps(self):
+        path = self.directory / 'delivery.jsonl.remote.json'
+        steps = json.loads(path.read_text())['steps'] if path.exists() else {}
+        return {key.split(':')[1]: value for key, value in steps.items()}
+
+    def consumed(self):
+        rows = [json.loads(line) for line in (self.directory / 'mission.jsonl').read_text().splitlines()]
+        return sorted(row['operation'] for row in rows if row.get('event') == 'consume')
+
+    def test_a_failure_before_launch_leaves_nothing_pending_and_resume_sends_each_effect_once(self):
+        for step, name, sent in (('push', 'check_hooks', []), ('push', 'check_base', []), ('push', 'lookup_pr', []),
+                                 ('pull_request', 'check_base', ['push']), ('pull_request', 'find_pr', ['push'])):
+            with self.subTest(step=step, check=name):
+                self.grant()
+                real, fired = getattr(self.host, name), []
+
+                def once(*args):
+                    # `find_pr` is also the observation before the pending write: fail only once it is pending
+                    if self.steps().get(step) == 'pending' and not fired:
+                        fired.append(True)
+                        raise native.d.Rejected('NATIVE_COMMAND_FAILED')
+                    return real(*args)
+
+                with patch.object(self.host, name, once):
+                    result = self.here('resume', '--message', 'Change a')[1]
+                self.assertEqual((bool(fired), result['reasons'], self.host.mutations),
+                                 (True, ['NATIVE_COMMAND_FAILED'], sent), result)
+                self.assertNotIn(step, self.steps())
+                code, result, _ = self.here('resume')
+                self.assertEqual((code, result['phase'], self.host.mutations),
+                                 (0, 'AWAITING_GATE_2', ['push', 'create']), result)
+                self.assertEqual(self.consumed(), ['commit', 'pull_request', 'push', 'stage'])
+            self.fresh()
+
+    def test_a_failure_at_or_after_launch_stays_pending_and_is_never_redispatched(self):
+        self.grant()
+        self.host.deny = 'push'
+        self.here('resume', '--message', 'Change a')
+        self.host.deny = None
+        for _ in range(2):
+            self.blocked('REMOTE_OUTCOME_AMBIGUOUS')
+        self.assertEqual((self.steps(), self.host.mutations), ({'push': 'pending'}, []))
+        self.fresh()
+        self.grant()
+        real, sent = self.host.run, []
+
+        def fail(tool, args, **kwargs):
+            if args[:2] == ['pr', 'create']:  # launched, reply is a failure, no pull request appears
+                sent.append(args)
+                raise native.d.Rejected('NATIVE_COMMAND_FAILED')
+            return real(tool, args, **kwargs)
+
+        with patch.object(self.host, 'run', fail):
+            self.here('resume', '--message', 'Change a')
+            for _ in range(2):
+                self.blocked('REMOTE_OUTCOME_AMBIGUOUS')
+        self.assertEqual((self.steps()['pull_request'], len(sent), self.host.mutations), ('pending', 1, ['push']))
+
+    def test_a_lock_at_commit_recovery_records_nothing_and_resume_continues_after_it_is_removed(self):
+        from kuwaken.native_git import Journal
+
+        self.grant()
+        real = Journal.append
+
+        def lose(journal, event, **kw):
+            if event == 'end' and '-commit-' in kw.get('operation_id', ''):
+                raise KeyboardInterrupt
+            return real(journal, event, **kw)
+
+        with patch.object(Journal, 'append', lose):
+            self.here('resume', '--message', 'Change a')
+        lock, journal = self.repo / '.git' / 'index.lock', self.directory / 'delivery.jsonl'
+        before = journal.read_bytes()
+        lock.write_text('')
+        self.blocked('UNSAFE_GIT_STATE')
+        self.assertEqual(journal.read_bytes(), before)
+        lock.unlink()
+        code, result, _ = self.here('resume')
+        self.assertEqual((code, result['phase'], self.host.mutations),
+                         (0, 'AWAITING_GATE_2', ['push', 'create']), result)
+
     # ---- the native adapter: fixtures only, the same lifecycle, never the trusted terminal ----
 
     def native(self, tool, **arguments):

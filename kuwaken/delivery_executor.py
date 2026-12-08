@@ -3,6 +3,7 @@
 Approval, durable journal and remote transport are trusted host capabilities.
 There is deliberately no CLI that treats JSON authorization claims as authority.
 """
+import contextlib
 import copy
 import os
 from pathlib import Path
@@ -11,6 +12,23 @@ import subprocess
 
 from . import delivery as d
 from .native_git import GitAdapter, Journal, PROVENANCE_TRAILER, decoded, provenance_token, refuse_replacements
+
+
+class NotDispatched(d.Rejected):
+    """A refusal raised where no mutating process can have been created. Never raised once a launch is possible."""
+
+
+@contextlib.contextmanager
+def before_launch(preparation=True):
+    """Mark a refusal from a block that only prepares or checks: it must never contain the launch itself."""
+    try:
+        yield
+    except d.Rejected as error:
+        raise NotDispatched(str(error)) from None
+    except OSError:
+        if not preparation:  # outside delivery the error propagates as it always has
+            raise
+        raise NotDispatched('NATIVE_PREPARATION_FAILED') from None
 
 
 class Executor:
@@ -257,6 +275,20 @@ class Executor:
         self.journal.write(key, 'pending')
         try:
             mutate(actual)
+        except NotDispatched:
+            # Nothing was launched, so the intent just written is withdrawn and the refusal keeps its own reason.
+            # A journal that cannot withdraw, or a failed withdrawal, leaves it pending as before.
+            withdraw = getattr(self.journal, 'withdraw_unlaunched', None)  # an explicit opt-in
+            if withdraw is None:
+                raise d.Rejected('REMOTE_OUTCOME_AMBIGUOUS') from None
+            try:
+                withdraw(key)
+            except OSError:
+                raise d.Rejected('REMOTE_OUTCOME_AMBIGUOUS') from None
+            raise
+        except Exception:
+            raise d.Rejected('REMOTE_OUTCOME_AMBIGUOUS') from None
+        try:
             actual = observe()
             d.require(desired(actual), 'REMOTE_IDENTITY_MISMATCH')
         except Exception:
@@ -274,7 +306,8 @@ class Executor:
         remote = self.request['remote']
         d.require(remote['expected_ref'] == 'refs/heads/' + self.request['expected_branch'], 'REMOTE_REF_MISMATCH')
         def mutate(actual):
-            d.require(actual == remote['expected_sha'], 'REMOTE_CHANGED')
+            with before_launch():
+                d.require(actual == remote['expected_sha'], 'REMOTE_CHANGED')
             # Backend must compare expected atomically and never force updates.
             self.remote.push(remote['destination'], remote['expected_ref'], sha, actual)
         return self._remote_step('push', {'head_sha': sha},
