@@ -107,6 +107,8 @@ class Executor:
         git = self.repo / '.git'
         for name in ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'shallow', 'info/grafts', 'info/attributes', 'refs/replace'):
             d.require(not d.present(git / name), 'UNSAFE_GIT_STATE')
+        # A packed replacement ref has no path under refs/replace, so Git is asked too. A failed query refuses.
+        d.require(not self._git('for-each-ref', '--count=1', '--format=%(refname)', 'refs/replace/'), 'UNSAFE_GIT_STATE')
         return observed['head_sha']
 
     def _head_from_disk(self):

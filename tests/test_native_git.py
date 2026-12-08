@@ -1067,6 +1067,27 @@ class NativeGitTests(unittest.TestCase):
         self.assertFalse((Path(self.tmp.name) / 'hook-ran').exists())
         self.assertEqual(adapter.observe()['head_sha'], self.head())
 
+    def test_loose_and_packed_replacement_refs_are_refused_and_failed_inspection_fails_closed(self):
+        adapter, head = self.adapter(), self.head()
+        self.assertEqual(adapter.observe()['head_sha'], head)  # control: none present
+        directory, packed = self.repo / '.git' / 'refs' / 'replace', self.repo / '.git' / 'packed-refs'
+        substitute = self.git('commit-tree', head + '^{tree}', '-m', 'substitute')
+        self.git('update-ref', 'refs/replace/' + head, substitute)
+        self.assertEqual(self.code(adapter.observe), 'UNSAFE_GIT_STATE')
+        self.git('pack-refs', '--all')
+        if directory.is_dir():
+            directory.rmdir()  # only packed-refs names it now
+        self.assertEqual((directory.exists(), 'refs/replace/' in packed.read_text()), (False, True))
+        self.assertEqual(self.code(adapter.observe), 'UNSAFE_GIT_STATE')
+        self.git('update-ref', '-d', 'refs/replace/' + head)
+        if directory.is_dir():
+            directory.rmdir()  # an empty directory is refused too, as before
+        self.assertEqual(adapter.observe()['head_sha'], head)
+        original = packed.read_bytes()
+        packed.write_bytes(original + b'not a ref line\n')
+        self.assertEqual(self.code(adapter.observe), 'GIT_FAILED')
+        packed.write_bytes(original)
+
     # ---- Execution hygiene ----
     def test_git_is_invoked_without_shell_arbitrary_arguments_or_ambient_environment(self):
         real = subprocess.run

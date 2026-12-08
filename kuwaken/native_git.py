@@ -343,7 +343,7 @@ class GitAdapter:
     """
 
     COMMANDS = frozenset(('rev-parse', 'symbolic-ref', 'diff', 'diff-tree', 'cat-file', 'rev-list', 'show',
-                          'config', 'add', 'commit', 'switch'))
+                          'config', 'add', 'commit', 'switch', 'for-each-ref'))
     CONFIG = re.compile(r'core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode)'
                         r'|user\.(name|email)|remote\.[A-Za-z0-9_-]+\.(url|fetch)|branch\.\S+\.(remote|merge)')
 
@@ -419,6 +419,8 @@ class GitAdapter:
                 key = item.split(b'\n', 1)[0].decode('utf-8', 'replace')
                 d.require(self.CONFIG.fullmatch(key), 'UNSAFE_GIT_CONFIG')
         d.require(self._out('config', '--local', '--bool', '--get', 'core.bare').strip() == b'false', 'UNSAFE_GIT_CONFIG')
+        # A packed replacement ref has no path under refs/replace, so Git is asked too. A failed query refuses.
+        d.require(not self._out('for-each-ref', '--count=1', '--format=%(refname)', 'refs/replace/'), 'UNSAFE_GIT_STATE')
         top = decoded(self._out('rev-parse', '--show-toplevel')).strip()
         d.require(os.path.realpath(top) == str(repo), 'REPOSITORY_MISMATCH')
         # Attributes can select executable filters and alter staged bytes.
