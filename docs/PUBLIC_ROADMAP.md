@@ -24,9 +24,9 @@ The [release gates](product/RELEASE_GATES_RECONCILED.md) apply unchanged, includ
 
 ## Current milestone sequence
 
-Closed within their recorded scope: `M00` DX Excellence, `M01` Foundation Audit, `M02` Distribution Provenance, `M03-01` Capability Preflight, `M03-03` Autonomous Delivery & Recovery and Adaptive CI, `M04` Installation & Developer Experience and `M04-C` Resumable Engineering Lifecycle. `M03-04` Governance, Harness & Branching is closed partially. `M03-02` Automatic Evidence & Measurement is merged; this page records no closure for it.
+Closed within their recorded scope: `M00` DX Excellence, `M01` Foundation Audit, `M02` Distribution Provenance, `M03-01` Capability Preflight, `M03-03` Autonomous Delivery & Recovery and Adaptive CI, `M04` Installation & Developer Experience, `M04-C` Resumable Engineering Lifecycle and `M04-D` Token & Resource Efficiency (its CI-time target, repeatability and token cost remain unestablished). `M03-04` Governance, Harness & Branching is closed partially. `M03-02` Automatic Evidence & Measurement is merged; this page records no closure for it.
 
-Open: `M04-B` Technical Debt & Repository Consolidation and `M04-D` Token & Resource Efficiency.
+Open: `M04-B` Technical Debt & Repository Consolidation.
 
 Not started or not authorized: `M05` Multi-Provider Hardening and Qualification, `M06` Security, Release Readiness and Qualified Alpha (not authorized), `M07` KARASU Integration (on hold), `M08` Multi-Domain Validation and Benchmarking (proposed), `M09` Community Launch (proposed) and `M10` Scientific Publication (proposed).
 
