@@ -35,6 +35,19 @@ PROVENANCE_TRAILER = 'AI-SDLC-Provenance'
 HEX32 = re.compile(r'[0-9a-f]{32}')
 
 
+class ReplacementRefs(d.Rejected):
+    """Replacement refs are present or could not be ruled out. Recovery records nothing for this."""
+
+
+def refuse_replacements(git_dir, query):
+    """`query` runs Git: a packed replacement ref has no path under refs/replace. A failed query refuses."""
+    try:
+        d.require(not d.present(git_dir / 'refs' / 'replace'), 'UNSAFE_GIT_STATE')
+        d.require(not query('for-each-ref', '--count=1', '--format=%(refname)', 'refs/replace/'), 'UNSAFE_GIT_STATE')
+    except d.Rejected as error:
+        raise ReplacementRefs(str(error)) from None
+
+
 def provenance_token(value):
     return isinstance(value, str) and HEX32.fullmatch(value) is not None
 
@@ -343,7 +356,7 @@ class GitAdapter:
     """
 
     COMMANDS = frozenset(('rev-parse', 'symbolic-ref', 'diff', 'diff-tree', 'cat-file', 'rev-list', 'show',
-                          'config', 'add', 'commit', 'switch'))
+                          'config', 'add', 'commit', 'switch', 'for-each-ref'))
     CONFIG = re.compile(r'core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode)'
                         r'|user\.(name|email)|remote\.[A-Za-z0-9_-]+\.(url|fetch)|branch\.\S+\.(remote|merge)')
 
@@ -411,7 +424,7 @@ class GitAdapter:
             d.require(all(p.name.endswith('.sample') and stat.S_ISREG(p.lstat().st_mode) for p in hooks.iterdir()),
                       'UNSAFE_GIT_HOOKS')
         for name in ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'shallow',
-                     'info/grafts', 'info/attributes', 'refs/replace', 'index.lock', 'HEAD.lock'):
+                     'info/grafts', 'info/attributes', 'index.lock', 'HEAD.lock'):
             d.require(not d.present(git / name), 'UNSAFE_GIT_STATE')
         config = self._out('config', '--local', '--list', '-z')
         for item in config.split(b'\0'):
@@ -419,6 +432,7 @@ class GitAdapter:
                 key = item.split(b'\n', 1)[0].decode('utf-8', 'replace')
                 d.require(self.CONFIG.fullmatch(key), 'UNSAFE_GIT_CONFIG')
         d.require(self._out('config', '--local', '--bool', '--get', 'core.bare').strip() == b'false', 'UNSAFE_GIT_CONFIG')
+        refuse_replacements(git, self._out)
         top = decoded(self._out('rev-parse', '--show-toplevel')).strip()
         d.require(os.path.realpath(top) == str(repo), 'REPOSITORY_MISMATCH')
         # Attributes can select executable filters and alter staged bytes.
@@ -680,6 +694,8 @@ class GitAdapter:
                     result = 'RECONCILED_NOT_APPLIED'
                 else:
                     result = 'AMBIGUOUS'
+            except ReplacementRefs:
+                raise  # the operation stays pending, so it can be recovered once the refs are gone
             except d.Rejected:
                 # Unverifiable: stay unresolved, and keep whatever state could be observed as evidence.
                 result = 'AMBIGUOUS'

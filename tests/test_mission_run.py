@@ -217,6 +217,55 @@ class LifecycleTests(unittest.TestCase):
         self.tmp.cleanup()
         self.setUp()
 
+    def replacement(self, packed):
+        head = subprocess.check_output(['git', '-C', str(self.repo), 'rev-parse', 'HEAD']).decode().strip()
+        tree = subprocess.check_output(['git', '-C', str(self.repo), 'rev-parse', head + '^{tree}']).decode().strip()
+        substitute = subprocess.check_output(['git', '-C', str(self.repo), 'commit-tree', tree, '-m', 'substitute'])
+        self.git('update-ref', 'refs/replace/' + head, substitute.decode().strip())
+        if packed:
+            self.git('pack-refs', '--all')
+            directory = self.repo / '.git' / 'refs' / 'replace'
+            if directory.is_dir():
+                directory.rmdir()
+            self.assertFalse(directory.exists())
+        return head
+
+    def remove_replacement(self, head):
+        self.git('update-ref', '-d', 'refs/replace/' + head)
+        directory = self.repo / '.git' / 'refs' / 'replace'
+        if directory.is_dir():
+            directory.rmdir()  # an empty directory is refused too, as before
+
+    def test_a_loose_or_packed_replacement_ref_is_refused_before_any_mutation(self):
+        for packed in (False, True):
+            with self.subTest(packed=packed):
+                self.grant()
+                head = self.replacement(packed)
+                staged = self.git('diff', '--cached', '--name-only')
+                self.blocked('UNSAFE_GIT_STATE', 'resume', '--message', 'Change a')
+                with m.Mission(self.repo, self.directory) as held:
+                    self.assertEqual(held._events('sealed'), [])
+                self.assertEqual((self.git('diff', '--cached', '--name-only'), self.host.mutations), (staged, []))
+                self.remove_replacement(head)
+                code, result, _ = self.here('resume', '--message', 'Change a')  # control: healthy
+                self.assertEqual((code, result['phase']), (0, 'AWAITING_GATE_2'), result)
+            self.fresh()
+
+    def test_a_replacement_ref_packed_after_the_commit_stops_the_push(self):
+        self.grant()
+        from kuwaken.delivery_executor import Executor
+        base = self.git('rev-parse', 'HEAD')
+        with patch.object(Executor, '_push_candidate', side_effect=KeyboardInterrupt):  # committed; the push never began
+            self.here('resume', '--message', 'Change a')
+        self.assertNotEqual(self.git('rev-parse', 'HEAD'), base)
+        self.assertEqual(self.host.mutations, [])
+        head = self.replacement(packed=True)
+        self.blocked('UNSAFE_GIT_STATE')
+        self.assertEqual(self.host.mutations, [])
+        self.remove_replacement(head)
+        code, result, _ = self.here('resume')
+        self.assertEqual((code, result['phase']), (0, 'AWAITING_GATE_2'), result)
+
     # ---- the native adapter: fixtures only, the same lifecycle, never the trusted terminal ----
 
     def native(self, tool, **arguments):
@@ -1447,6 +1496,26 @@ class LifecycleTests(unittest.TestCase):
                 self.blocked(reason, 'resume', '--message', 'Correct a')
                 self.assertFalse((self.directory / 'mission-2.jsonl').exists())
                 self.fresh()
+
+    def test_a_correction_refused_for_a_replacement_ref_spends_no_attempt(self):
+        for packed in (False, True):
+            with self.subTest(packed=packed):
+                self.failed_candidate()
+                (self.repo / 'a.txt').write_text('corrected')
+                head = self.replacement(packed)
+
+                def state():
+                    return {p.name: p.read_bytes() for p in self.directory.iterdir()
+                            if p.is_file() and not p.name.startswith('.')}
+
+                before = state()
+                self.blocked('UNSAFE_GIT_STATE', 'resume', '--message', 'Correct a')
+                self.assertEqual(state(), before)
+                self.remove_replacement(head)
+                code, result, _ = self.here('resume', '--message', 'Correct a')
+                self.assertEqual((code, result['phase']), (0, 'AWAITING_GATE_2'), result)
+                self.assertTrue((self.directory / 'mission-2.jsonl').exists())
+            self.fresh()
 
     def test_expired_grant_allows_no_correction(self):
         self.failed_candidate()
