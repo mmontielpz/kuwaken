@@ -16,7 +16,7 @@ Planning record only: it authorizes no implementation, merge, release, publicati
 | M04 | Installation & Developer Experience | `CLOSED — ACCEPT_SCOPED` (PR #84, merge `edbd0b06`; `pipx` `UNKNOWN`; isolation `NOT VERIFIED`) |
 | M04-B | Technical Debt & Repository Consolidation | `OPEN` (A1 PR #85 and Final Consolidation Mission A PR #92 `CLOSED_SCOPED`; E1, E4–E8 remainder and K-016 open) |
 | M04-C | Resumable Engineering Lifecycle | `CLOSED_SCOPED` (merge `56d13796`; `POLICY_ONLY` gates; seamless authorization and isolation remain open) |
-| M04-D | Token & Resource Efficiency Optimization | `OPEN` (lean verification/autonomy measurements recorded; tokens/cost `UNKNOWN`) |
+| M04-D | Token & Resource Efficiency Optimization | `CLOSED_SCOPED` (lean verification/autonomy measurements recorded; non-omission PR CI above 180 s, repeatability on a single observation and tokens/cost `UNKNOWN` remain) |
 | M05 | Multi-Provider Hardening, E2E Testing, and Qualification | Qualification pending (candidate-specific per provider/version/platform; Copilot `PENDING_M05`) |
 | M06 | Security, Release Readiness, Repository Excellence, Qualified Alpha, and Public Distribution | `NOT_AUTHORIZED` (`M06-A` readiness, `M06-B` repository/website, `M06-C` qualified Alpha, `M06-D` Skills Marketplace, `M06-E` proposed pre-integration benchmark) |
 | M07 | KARASU Development and KUWAKEN Integration | `HOLD` |
