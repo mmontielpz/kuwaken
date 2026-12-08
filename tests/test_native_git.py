@@ -551,14 +551,15 @@ class NativeGitTests(unittest.TestCase):
             unchanged('UNSAFE_GIT_STATE')
             (self.repo / '.git' / name).unlink()
         real = fresh._run
-        for command in ('rev-parse', 'rev-list'):  # the observation, then the check of the expected result
+        for command, code in [(c, e) for c in ('rev-parse', 'rev-list')  # the observation, then the result check
+                              for e in ('GIT_FAILED', 'GIT_OUTCOME_UNKNOWN', 'GIT_OUTPUT_LIMIT')]:
             def broken(*argv, **kw):
                 if argv[0] == command:
-                    raise ng.d.Rejected('GIT_FAILED')
+                    raise ng.d.Rejected(code)
                 return real(*argv, **kw)
 
             with patch.object(fresh, '_run', broken):
-                unchanged('GIT_FAILED')
+                unchanged(code)
         self.assertEqual(fresh.recover(), {'c1': 'RECONCILED_APPLIED'})
 
     def lose_end(self, journal):

@@ -72,7 +72,7 @@ class RemoteJournal:
     def read(self, key):
         return self.state['steps'].get(key)
 
-    def clear(self, key):
+    def withdraw_unlaunched(self, key):
         """Withdraw a pending step whose mutation was never launched. The file format is unchanged."""
         d.require(self.read(key) == 'pending', 'REMOTE_JOURNAL_INVALID')
         self.save(dict(self.state, steps={k: v for k, v in self.state['steps'].items() if k != key}))
@@ -134,7 +134,7 @@ class NativeRemote:
         argv, env = [tool, *args], self.env if env is None else env
         input_data = input_data if input_data is not None else b''
         if mutates:
-            with before_launch():
+            with before_launch(preparation=False):
                 self._authorize()  # after everything is prepared, directly before the process is created
         try:
             result = subprocess.run(argv, cwd=self.repo, env=env, input=input_data, capture_output=True,
@@ -203,10 +203,11 @@ class NativeRemote:
     def _guarded_push(self, destination, ref, sha, expected):
         guard = dict(KUWAKEN_REMOTE=destination, KUWAKEN_REF=ref, KUWAKEN_CANDIDATE=sha,
                      KUWAKEN_OLD=expected or '0' * len(sha))
-        with before_launch():
+        delivery = set(sha) != {'0'}  # an all-zero object is a branch deletion, which closure owns
+        with before_launch(preparation=delivery):
             scratch = tempfile.TemporaryDirectory(prefix='kuwaken-push-', dir=self.scratch_dir)
         with scratch as folder:
-            with before_launch():
+            with before_launch(preparation=delivery):
                 hook = Path(folder) / 'pre-push'
                 hook.write_text(PUSH_GUARD, encoding='ascii')
                 hook.chmod(0o700)

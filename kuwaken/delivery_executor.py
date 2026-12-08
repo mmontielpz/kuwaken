@@ -19,13 +19,15 @@ class NotDispatched(d.Rejected):
 
 
 @contextlib.contextmanager
-def before_launch():
+def before_launch(preparation=True):
     """Mark a refusal from a block that only prepares or checks: it must never contain the launch itself."""
     try:
         yield
     except d.Rejected as error:
         raise NotDispatched(str(error)) from None
     except OSError:
+        if not preparation:  # outside delivery the error propagates as it always has
+            raise
         raise NotDispatched('NATIVE_PREPARATION_FAILED') from None
 
 
@@ -276,11 +278,11 @@ class Executor:
         except NotDispatched:
             # Nothing was launched, so the intent just written is withdrawn and the refusal keeps its own reason.
             # A journal that cannot withdraw, or a failed withdrawal, leaves it pending as before.
-            clear = getattr(self.journal, 'clear', None)
-            if clear is None:
+            withdraw = getattr(self.journal, 'withdraw_unlaunched', None)  # an explicit opt-in
+            if withdraw is None:
                 raise d.Rejected('REMOTE_OUTCOME_AMBIGUOUS') from None
             try:
-                clear(key)
+                withdraw(key)
             except OSError:
                 raise d.Rejected('REMOTE_OUTCOME_AMBIGUOUS') from None
             raise

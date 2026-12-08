@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from kuwaken import delivery as d
-from kuwaken.delivery_executor import NotDispatched
+from kuwaken.delivery_executor import NotDispatched, before_launch
 from kuwaken import native_git as ng
 from kuwaken import delivery_native as native
 from kuwaken.delivery_executor import Executor
@@ -1231,6 +1231,12 @@ class DispatchMarkingTests(unittest.TestCase):
                 self.assertEqual(self.raised(lambda: self.remote.run('/bin/git', ['push'], mutates=True)),
                                  (code, False))
 
+    def test_a_preparation_error_is_converted_for_delivery_only_never_for_branch_deletion(self):
+        for sha, expected, kind in (('a' * 40, None, NotDispatched), ('0' * 40, 'a' * 40, PermissionError)):
+            with patch('kuwaken.delivery_native.tempfile.TemporaryDirectory', side_effect=PermissionError), \
+                    self.assertRaises(kind):
+                self.remote._guarded_push(self.remote.destination, self.remote.ref_name, sha, expected)
+
     def test_the_push_guard_preflight_is_before_launch_and_the_push_itself_is_not(self):
         sha = 'a' * 40
 
@@ -1245,6 +1251,33 @@ class DispatchMarkingTests(unittest.TestCase):
         with patch.object(self.remote, 'run'), patch.object(self.remote, 'git_transport', fail):
             self.assertEqual(self.raised(lambda: self.remote._guarded_push(*arguments)),
                              ('NATIVE_COMMAND_FAILED', False))
+
+
+class HostJournalContractTests(unittest.TestCase):
+    def test_a_host_journal_with_its_own_clear_keeps_the_pending_intent_and_the_old_reason(self):
+        class Host:
+            steps, cleared = {}, 0
+            read = lambda self, key: self.steps.get(key)
+
+            def write(self, key, value):
+                self.steps[key] = value
+
+            def clear(self):  # unrelated to a pending step
+                self.cleared += 1
+
+        executor = Executor.__new__(Executor)
+        executor.journal, executor.git_adapter, executor.remote = Host(), None, object()
+        executor.plan, executor.request = {'digest': 'p'}, {'operations': ['push']}
+        executor._intent = lambda *args: None
+        executor._state = lambda: 'a'
+
+        def refuse(actual):
+            with before_launch():
+                raise d.Rejected('REMOTE_CHANGED')
+
+        with self.assertRaisesRegex(d.Rejected, '^REMOTE_OUTCOME_AMBIGUOUS$'):
+            executor._remote_step('push', {'head_sha': 'a'}, lambda: None, refuse, lambda actual: False)
+        self.assertEqual((executor.journal.steps, executor.journal.cleared), ({'p:push': 'pending'}, 0))
 
 
 class RemoteIdentityTests(unittest.TestCase):

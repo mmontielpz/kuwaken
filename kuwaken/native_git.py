@@ -688,7 +688,7 @@ class GitAdapter:
                 else:
                     result = 'AMBIGUOUS'
             except d.Rejected as error:
-                if str(error) in ('GIT_FAILED', 'GIT_OUTCOME_UNKNOWN'):
+                if str(error) in ('GIT_FAILED', 'GIT_OUTCOME_UNKNOWN', 'GIT_OUTPUT_LIMIT'):
                     raise  # a query that did not run is not an observation
                 # Unverifiable: stay unresolved, and keep whatever state could be observed as evidence.
                 result = 'AMBIGUOUS'
