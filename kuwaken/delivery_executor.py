@@ -10,7 +10,7 @@ import shutil
 import subprocess
 
 from . import delivery as d
-from .native_git import GitAdapter, Journal, PROVENANCE_TRAILER, decoded, provenance_token
+from .native_git import GitAdapter, Journal, PROVENANCE_TRAILER, decoded, provenance_token, refuse_replacements
 
 
 class Executor:
@@ -105,10 +105,9 @@ class Executor:
         # Attributes can select executable filters and affect staged bytes.
         d.require(not any(Path(p).name == '.gitattributes' for p in observed['files']), 'ATTRIBUTES_UNSUPPORTED')
         git = self.repo / '.git'
-        for name in ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'shallow', 'info/grafts', 'info/attributes', 'refs/replace'):
+        for name in ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'shallow', 'info/grafts', 'info/attributes'):
             d.require(not d.present(git / name), 'UNSAFE_GIT_STATE')
-        # A packed replacement ref has no path under refs/replace, so Git is asked too. A failed query refuses.
-        d.require(not self._git('for-each-ref', '--count=1', '--format=%(refname)', 'refs/replace/'), 'UNSAFE_GIT_STATE')
+        refuse_replacements(git, self._git)
         return observed['head_sha']
 
     def _head_from_disk(self):

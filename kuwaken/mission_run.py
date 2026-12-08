@@ -24,7 +24,7 @@ import unicodedata
 from . import delivery as d
 from . import delivery_native as native
 from . import mission as m
-from .native_git import REASON, Journal, clean
+from .native_git import REASON, Journal, clean, refuse_replacements
 
 CONTEXT_CONTRACT = 'kuwaken-mission-context/1'
 RECONCILIATION_CONTRACT = 'kuwaken-external-reconciliation/1'
@@ -598,6 +598,7 @@ def _derive_plan(repo, gate1, message, body, previous=None, parent=None):
 
 def _correct(repo, directory, held, message, body):
     """Start the one correction: fresh remote facts first, then a new journal and plan for a new identity."""
+    refuse_replacements(repo / '.git', lambda *args: _git(repo, *args))  # before the attempt advances
     candidate, number = (held.correctable()[k] for k in ('candidate', 'pr_number'))
     previous = d.load(directory / _names(held.attempt)[0])['request']
     d.require(type(number) is int, 'CORRECTION_REMOTE_STATE')

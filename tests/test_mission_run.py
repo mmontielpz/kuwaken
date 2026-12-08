@@ -1497,6 +1497,26 @@ class LifecycleTests(unittest.TestCase):
                 self.assertFalse((self.directory / 'mission-2.jsonl').exists())
                 self.fresh()
 
+    def test_a_correction_refused_for_a_replacement_ref_spends_no_attempt(self):
+        for packed in (False, True):
+            with self.subTest(packed=packed):
+                self.failed_candidate()
+                (self.repo / 'a.txt').write_text('corrected')
+                head = self.replacement(packed)
+
+                def state():
+                    return {p.name: p.read_bytes() for p in self.directory.iterdir()
+                            if p.is_file() and not p.name.startswith('.')}
+
+                before = state()
+                self.blocked('UNSAFE_GIT_STATE', 'resume', '--message', 'Correct a')
+                self.assertEqual(state(), before)
+                self.remove_replacement(head)
+                code, result, _ = self.here('resume', '--message', 'Correct a')
+                self.assertEqual((code, result['phase']), (0, 'AWAITING_GATE_2'), result)
+                self.assertTrue((self.directory / 'mission-2.jsonl').exists())
+            self.fresh()
+
     def test_expired_grant_allows_no_correction(self):
         self.failed_candidate()
         later = time.time() + 80 * 3600

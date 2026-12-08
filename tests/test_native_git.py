@@ -497,6 +497,50 @@ class NativeGitTests(unittest.TestCase):
         self.assertEqual(fresh.authorizer.intents, [])
         self.assertEqual(self.git('diff', '--cached', '--name-only'), 'a.txt')
 
+    def test_recovery_records_nothing_while_a_replacement_ref_is_present_or_the_query_fails(self):
+        adapter = self.adapter()
+        files = self.write('a.txt', b'one\n')
+        with patch.object(self.journals[0], 'append', side_effect=self.lose_end(self.journals[0])):
+            with self.assertRaises(RuntimeError):
+                adapter.stage('s1', files)
+        fresh = self.reopen(self.journals[0])
+        head, directory = self.head(), self.repo / '.git' / 'refs' / 'replace'
+        substitute = self.git('commit-tree', head + '^{tree}', '-m', 'substitute')
+        before = self.jpath.read_bytes()
+
+        def unchanged(reason):
+            self.assertEqual(self.code(fresh.recover), reason)
+            self.assertEqual((self.jpath.read_bytes(), self.journals[-1].operation('s1')[0]), (before, 'pending'))
+
+        self.git('update-ref', 'refs/replace/' + head, substitute)
+        unchanged('UNSAFE_GIT_STATE')  # loose
+        self.git('pack-refs', '--all')
+        if directory.is_dir():
+            directory.rmdir()
+        unchanged('UNSAFE_GIT_STATE')  # packed
+        self.git('update-ref', '-d', 'refs/replace/' + head)
+        if directory.is_dir():
+            directory.rmdir()
+        real = fresh._run
+
+        def broken(*argv, **kw):
+            if argv[0] == 'for-each-ref':
+                raise ng.d.Rejected('GIT_FAILED')
+            return real(*argv, **kw)
+
+        with patch.object(fresh, '_run', broken):
+            unchanged('GIT_FAILED')
+        self.assertEqual(fresh.recover(), {'s1': 'RECONCILED_APPLIED'})
+
+    def lose_end(self, journal):
+        real = journal.append
+
+        def append(event, **kw):
+            if event == 'end':
+                raise RuntimeError('simulated crash')
+            return real(event, **kw)
+        return append
+
     def test_crash_before_git_recovers_as_not_applied_and_id_is_retired(self):
         adapter = self.adapter()
         files = self.write('a.txt', b'one\n')
