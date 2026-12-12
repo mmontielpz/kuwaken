@@ -4,6 +4,8 @@ This file records notable project changes. Entries under Unreleased are not rele
 
 ## Unreleased
 
+- Fix (AUD-01; narrow `/1` local-execute refusal reporting correction, no schema, exit-code, journal, verifier, or recovery change): local `kuwaken delivery execute` now arms an invocation-local indicator immediately after explicit `YES` approval (before lazy imports and journal opening) and emits `mutations: UNKNOWN` instead of `NONE` from `delivery.main`'s existing outer exception handlers on any handled post-approval refusal or I/O error (including post-commit verification refusal, journal append failure, and success-output write failure). Pre-approval refusals remain `NONE`, `COMMITTED` output bytes and refusal-output write propagation are unchanged, and `docs/DELIVERY_CONTRACT.md` scopes `"always NONE"` to `plan|verify|report` and documents the full local `execute` decision table.
+
 - Recoverable delivery: when the native push or draft pull request fails before its mutating process is created, the pending step is withdrawn and the original reason is reported, so a later run can send it. Recovery of a local operation now records nothing when the repository cannot be observed, instead of retiring it as ambiguous; such refusals report their own reason rather than `RECOVERY_AMBIGUOUS`. Effects that may have been launched are still never resent. Journals already stranded are not repaired.
 
 - Fix: native staging, commit and delivery now refuse packed replacement refs as well as loose ones, and refuse when the reference query fails. Previously only a `refs/replace` path was checked.

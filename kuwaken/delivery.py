@@ -15,6 +15,8 @@ from pathlib import Path
 CONTRACT = 'ai-sdlc-delivery/1'
 LIMIT = 16 * 1024 * 1024
 MAX_FILES = 10000
+EXECUTE_MUTATIONS = ('NONE', 'UNKNOWN', 'LOCAL_COMMIT_ONLY')
+_HANDLED_ERRORS = (OSError, ValueError, TypeError, KeyError, UnicodeError, configparser.Error, RecursionError)
 USAGE = (
     'usage: python3 -B -m kuwaken delivery plan|verify|report --repo PATH --input FILE\n'
     '       python3 -B -m kuwaken delivery execute --repo PATH --input FILE --journal FILE '
@@ -311,6 +313,10 @@ def _parse_execute_args(argv):
 
 
 def execute_cli(argv):
+    return _execute_cli(argv, [False])
+
+
+def _execute_cli(argv, armed):
     if argv[:1] == ['--native']:
         from .delivery_native import execute
         return execute(argv[1:])
@@ -351,6 +357,7 @@ def execute_cli(argv):
     sys.stderr.flush()
     reply = sys.stdin.readline().rstrip('\r\n')
     require(reply == 'YES', 'APPROVAL_DENIED')
+    armed[0] = True
 
     from .delivery_executor import Executor
     from .native_git import GitAdapter, Journal
@@ -463,10 +470,11 @@ def recover_cli(argv):
 
 
 def main(argv):
+    armed = [False]
     try:
         require(len(argv) >= 1 and argv[0] in ('plan', 'verify', 'report', 'execute', 'recover'), 'USAGE')
         if argv[0] == 'execute':
-            return execute_cli(argv[1:])
+            return _execute_cli(argv[1:], armed)
         if argv[0] == 'recover':
             return recover_cli(argv[1:])
         require(len(argv) == 5 and argv[1] == '--repo' and argv[3] == '--input', 'USAGE')
@@ -485,8 +493,10 @@ def main(argv):
         return {'READY': 0, 'PARTIAL': 1, 'BLOCKED': 2, 'UNKNOWN': 3}[result['status']]
     except Rejected as error:
         code = str(error)
-        print(json.dumps({'contract': CONTRACT, 'status': 'BLOCKED', 'reasons': [code], 'mutations': 'NONE'}))
+        print(json.dumps({'contract': CONTRACT, 'status': 'BLOCKED', 'reasons': [code],
+                          'mutations': 'UNKNOWN' if armed[0] else 'NONE'}))
         return 2
-    except (OSError, ValueError, TypeError, KeyError, UnicodeError, configparser.Error, RecursionError):
-        print(json.dumps({'contract': CONTRACT, 'status': 'UNKNOWN', 'reasons': ['UNREADABLE_OR_INVALID_INPUT'], 'mutations': 'NONE'}))
+    except _HANDLED_ERRORS:
+        print(json.dumps({'contract': CONTRACT, 'status': 'UNKNOWN', 'reasons': ['UNREADABLE_OR_INVALID_INPUT'],
+                          'mutations': 'UNKNOWN' if armed[0] else 'NONE'}))
         return 3
