@@ -18,6 +18,17 @@ class NotDispatched(d.Rejected):
     """A refusal raised where no mutating process can have been created. Never raised once a launch is possible."""
 
 
+# Valid non-unmerged Git porcelain v1 XY status pairs (git-status(1)).
+# Unmerged conflict pairs (DD/AU/UD/UA/DU/AA/UU), ignored (!!), unsupported
+# worktree rename/copy codes (' R'/' C'), and impossible pairs (e.g. 'MU')
+# are intentionally excluded and fail closed as WORKTREE_CHANGED.
+_PORCELAIN_V1_VALID_XY = frozenset(
+    {b'??', b'D '}
+    | {bytes((ord(' '), ord(y))) for y in 'MTDA'}
+    | {bytes((ord(x), ord(y))) for x in 'MTARC' for y in ' MTD'}
+)
+
+
 @contextlib.contextmanager
 def before_launch(preparation=True):
     """Mark a refusal from a block that only prepares or checks: it must never contain the launch itself."""
@@ -152,6 +163,30 @@ class Executor:
     def _staged(self):
         return self._names('diff', '--cached', '--name-only', '--no-renames', '-z')
 
+    def _dirty_worktree_paths(self):
+        raw = self._git('status', '--porcelain=v1', '-z', '--untracked-files=all')
+        if not raw:
+            return set()
+        d.require(raw.endswith(b'\0'), 'WORKTREE_CHANGED')
+        records = raw[:-1].split(b'\0')
+        paths = set()
+        i = 0
+        while i < len(records):
+            entry = records[i]
+            d.require(len(entry) >= 4 and entry[2:3] == b' ', 'WORKTREE_CHANGED')
+            xy = entry[:2]
+            d.require(xy in _PORCELAIN_V1_VALID_XY, 'WORKTREE_CHANGED')
+            paths.add(decoded(entry[3:]))
+            i += 1
+            if xy[:1] in (b'R', b'C'):
+                d.require(i < len(records) and bool(records[i]), 'WORKTREE_CHANGED')
+                paths.add(decoded(records[i]))
+                i += 1
+        return paths
+
+    def _require_clean_outside_authorized(self):
+        d.require(self._dirty_worktree_paths() <= set(self.request['authorized_files']), 'WORKTREE_CHANGED')
+
     def _verify_tree(self, tree):
         for path, state in self.plan['authorized_state'].items():
             entry = (self._git('--literal-pathspecs', 'ls-files', '--stage', '-z', '--', path) if tree is None
@@ -190,14 +225,19 @@ class Executor:
         else:
             d.require(not staged, 'INDEX_NOT_EMPTY')
             d.verify(self.repo, self.plan)
+            self._require_clean_outside_authorized()
             self._intent('stage', head)
             d.require(self._state() == base, 'HEAD_CHANGED')
+            d.require(not self._staged(), 'INDEX_NOT_EMPTY')
+            self._require_clean_outside_authorized()
             adapter.stage(stage_id, files)
         d.require(self._staged() == self.request['authorized_files'], 'STAGED_FILES_MISMATCH')
         self._verify_tree(None)
         self._refuse_retired(adapter.journal.operation(commit_id)[0])
+        self._require_clean_outside_authorized()
         self._intent('commit', head)
         d.require(self._state() == base, 'HEAD_CHANGED')
+        self._require_clean_outside_authorized()
         adapter.commit(commit_id, self.request['commit']['message'], files)
         d.require(self._state() != base, 'COMMIT_NOT_OBSERVED')
         return self.commit()
@@ -221,17 +261,21 @@ class Executor:
             d.require(self.journal.read(key) == 'pending' and staged == self.request['authorized_files'], 'INDEX_NOT_EMPTY')
         else:
             d.verify(self.repo, self.plan)
+            self._require_clean_outside_authorized()
             self._intent('stage', head)
             d.require(self._state() == base, 'HEAD_CHANGED')
             d.require(not self._staged(), 'INDEX_NOT_EMPTY')
+            self._require_clean_outside_authorized()
             self.journal.write(key, 'pending')
             self._git('--literal-pathspecs', 'add', '-A', '--', *self.request['authorized_files'])
         d.require(self._staged() == self.request['authorized_files'], 'STAGED_FILES_MISMATCH')
         self._verify_tree(None)
+        self._require_clean_outside_authorized()
         self._intent('commit', head)
         d.require(self._state() == base, 'HEAD_CHANGED')
         d.require(self._staged() == self.request['authorized_files'], 'STAGED_FILES_MISMATCH')
         self._verify_tree(None)
+        self._require_clean_outside_authorized()
         self._git('commit', '--no-gpg-sign', '-m', self.request['commit']['message'])
         return self.commit()
 
