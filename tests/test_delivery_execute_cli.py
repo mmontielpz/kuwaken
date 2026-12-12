@@ -652,9 +652,17 @@ class DeliveryExecuteMutationReportingTests(unittest.TestCase):
             self.assertEqual(j.pending(), [f"{self.plan['digest']}-commit-a1"])
 
     def test_f10_applied_commit_followed_by_postcondition_refusal_reports_unknown(self):
-        # (a) QUAL-M1 P1: untracked file sealed in plan -> verify READY -> commit applied -> WORKTREE_CHANGED
-        p1_plan, p1_plan_path = self._make_untracked_plan()
-        rc, raw, _ = self._run_raw(self._exec_argv(plan=p1_plan_path))
+        # (a) Applied commit followed by post-commit WORKTREE_CHANGED inside prove_commit:259
+        orig_verify_tree = de.Executor._verify_tree
+
+        def verify_tree_then_drift(exec_self, tree):
+            res = orig_verify_tree(exec_self, tree)
+            if tree is not None:
+                (self.repo / 'untracked.txt').write_text('post-commit drift\n', encoding='utf-8')
+            return res
+
+        with mock.patch.object(de.Executor, '_verify_tree', verify_tree_then_drift):
+            rc, raw, _ = self._run_raw(self._exec_argv())
         payload = json.loads(raw)
         head = self.git('rev-parse', 'HEAD').strip()
         self.assertNotEqual(head, self.base_sha)
@@ -666,8 +674,8 @@ class DeliveryExecuteMutationReportingTests(unittest.TestCase):
                          (2, 'BLOCKED', ['WORKTREE_CHANGED'], 'UNKNOWN'))
         self.assertEqual(list(payload.keys()), ['contract', 'status', 'reasons', 'mutations'])
         statuses, _, pending = self._journal_summary()
-        self.assertEqual(statuses, {f"{p1_plan['digest']}-stage-a1": 'applied',
-                                    f"{p1_plan['digest']}-commit-a1": 'applied'})
+        self.assertEqual(statuses, {f"{self.plan['digest']}-stage-a1": 'applied',
+                                    f"{self.plan['digest']}-commit-a1": 'applied'})
         self.assertEqual(pending, [])
 
     def test_f10b_applied_commit_plus_midrun_drift_and_uninspectable_git_report_unknown(self):
@@ -788,10 +796,18 @@ class DeliveryExecuteMutationReportingTests(unittest.TestCase):
         self.assertEqual(buf.getvalue(), '')
 
         # (c) Post-B Rejected after commit (P0-A-D RC1 regression test!)
-        _, p1_plan_path = self._make_untracked_plan()
+        orig_verify_tree = de.Executor._verify_tree
+
+        def verify_tree_then_drift(exec_self, tree):
+            res = orig_verify_tree(exec_self, tree)
+            if tree is not None:
+                (self.repo / 'untracked.txt').write_text('post-commit drift\n', encoding='utf-8')
+            return res
+
         buf = _FailFirstWrite()
-        with self.assertRaises(BlockingIOError):
-            self._run_raw(self._exec_argv(plan=p1_plan_path), stdout_obj=buf)
+        with mock.patch.object(de.Executor, '_verify_tree', verify_tree_then_drift):
+            with self.assertRaises(BlockingIOError):
+                self._run_raw(self._exec_argv(), stdout_obj=buf)
         self.assertEqual(buf.write_attempts, 1)
         self.assertEqual(buf.getvalue(), '')
         self.assertNotEqual(self.git('rev-parse', 'HEAD').strip(), self.base_sha)
@@ -893,6 +909,105 @@ class DeliveryExecuteMutationReportingTests(unittest.TestCase):
         rc3, raw3, _ = self._run_raw(self._exec_argv(plan=self.meta / 'absent.json'))
         p3 = json.loads(raw3)
         self.assertEqual((rc3, p3['status'], p3['mutations']), (3, 'UNKNOWN', 'NONE'))
+
+    def test_aud02_cli_pre_stage_cleanliness_refusals_and_controls(self):
+        # S1-S4: pre-existing unauthorized dirtiness sealed in plan is refused before staging/committing
+        # while preserving AUD-01 post-B1 mutations=UNKNOWN reporting and Option 1 verify=READY parity note.
+        def _setup_with_b():
+            self.setUp()
+            self.git('checkout', '--', 'a.txt')
+            (self.repo / 'b.txt').write_text('tracked\n', encoding='utf-8')
+            self.git('add', 'b.txt')
+            self.git('commit', '-m', 'add b')
+            self.base_sha = self.git('rev-parse', 'HEAD').strip()
+            self.request['base_sha'] = self.base_sha
+            self.request['head_sha'] = self.base_sha
+            (self.repo / 'a.txt').write_text('after\n', encoding='utf-8')
+
+        dirty_cases = (
+            ('S1_untracked', lambda r: (r / 'untracked.txt').write_text('junk\n', encoding='utf-8')),
+            ('S2_nested_untracked', lambda r: (
+                (r / 'sub').mkdir(exist_ok=True),
+                (r / 'sub' / 'extra.txt').write_text('nested\n', encoding='utf-8'),
+            )),
+            ('S3_modified_tracked', lambda r: (r / 'b.txt').write_text('modified\n', encoding='utf-8')),
+            ('S4_deleted_tracked', lambda r: (r / 'b.txt').unlink()),
+        )
+        for name, mutate in dirty_cases:
+            with self.subTest(scenario=name):
+                _setup_with_b()
+                mutate(self.repo)
+                plan, _ = d.plan(self.repo, self.request)
+                self.assertEqual(d.verify(self.repo, plan)['status'], 'READY')
+                plan_path = self.meta / f'{name}_plan.json'
+                plan_path.write_text(json.dumps(plan), encoding='utf-8')
+                index_before = (self.repo / '.git' / 'index').read_bytes()
+
+                rc, raw, _ = self._run_raw(self._exec_argv(plan=plan_path))
+                payload = json.loads(raw)
+                self.assertEqual((rc, payload['status'], payload['reasons'], payload['mutations']),
+                                 (2, 'BLOCKED', ['WORKTREE_CHANGED'], 'UNKNOWN'))
+                self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base_sha)
+                self.assertEqual(self.git('diff', '--cached', '--name-only'), '')
+                self.assertEqual((self.repo / '.git' / 'index').read_bytes(), index_before)
+                statuses, _, pending = self._journal_summary()
+                self.assertEqual(statuses, {})
+                self.assertEqual(pending, [])
+
+        # S5: .gitignore'd file outside authorized_files -> COMMITTED
+        with self.subTest(scenario='S5_ignored_file'):
+            _setup_with_b()
+            self.git('checkout', '--', 'a.txt')
+            (self.repo / '.gitignore').write_text('cache.ignored\n', encoding='utf-8')
+            self.git('add', '.gitignore')
+            self.git('commit', '-m', 'ignore rule')
+            self.base_sha = self.git('rev-parse', 'HEAD').strip()
+            self.request['base_sha'] = self.base_sha
+            self.request['head_sha'] = self.base_sha
+            (self.repo / 'a.txt').write_text('after\n', encoding='utf-8')
+            (self.repo / 'cache.ignored').write_text('cache\n', encoding='utf-8')
+            plan, _ = d.plan(self.repo, self.request)
+            plan_path = self.meta / 's5_plan.json'
+            plan_path.write_text(json.dumps(plan), encoding='utf-8')
+            rc, raw, _ = self._run_raw(self._exec_argv(plan=plan_path))
+            payload = json.loads(raw)
+            self.assertEqual((rc, payload['status'], payload['mutations']), (0, 'COMMITTED', 'LOCAL_COMMIT_ONLY'))
+            self.assertNotEqual(self.git('rev-parse', 'HEAD').strip(), self.base_sha)
+
+        # S7: authorized untracked new file -> COMMITTED
+        with self.subTest(scenario='S7_authorized_untracked'):
+            _setup_with_b()
+            (self.repo / 'new.txt').write_text('authorized new\n', encoding='utf-8')
+            req = dict(self.request, authorized_files=['a.txt', 'new.txt'])
+            plan, _ = d.plan(self.repo, req)
+            plan_path = self.meta / 's7_plan.json'
+            plan_path.write_text(json.dumps(plan), encoding='utf-8')
+            rc, raw, _ = self._run_raw(self._exec_argv(plan=plan_path))
+            payload = json.loads(raw)
+            self.assertEqual((rc, payload['status'], payload['mutations']), (0, 'COMMITTED', 'LOCAL_COMMIT_ONLY'))
+            head = self.git('rev-parse', 'HEAD').strip()
+            self.assertNotEqual(head, self.base_sha)
+            self.assertEqual(
+                self.git('diff-tree', '--no-commit-id', '--name-only', '--no-renames', '-r', head).splitlines(),
+                ['a.txt', 'new.txt'],
+            )
+
+        # S6: pre-staged unrelated file preserves INDEX_NOT_EMPTY precedence over WORKTREE_CHANGED
+        with self.subTest(scenario='S6_index_not_empty_precedence'):
+            _setup_with_b()
+            (self.repo / 'b.txt').write_text('staged unrelated\n', encoding='utf-8')
+            self.git('add', 'b.txt')
+            plan, _ = d.plan(self.repo, self.request)
+            plan_path = self.meta / 's6_plan.json'
+            plan_path.write_text(json.dumps(plan), encoding='utf-8')
+            rc, raw, _ = self._run_raw(self._exec_argv(plan=plan_path))
+            payload = json.loads(raw)
+            self.assertEqual((rc, payload['status'], payload['reasons'], payload['mutations']),
+                             (2, 'BLOCKED', ['INDEX_NOT_EMPTY'], 'UNKNOWN'))
+            self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base_sha)
+            statuses, _, pending = self._journal_summary()
+            self.assertEqual(statuses, {})
+            self.assertEqual(pending, [])
 
 
 if __name__ == '__main__':

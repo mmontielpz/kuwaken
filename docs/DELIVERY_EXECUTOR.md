@@ -56,6 +56,47 @@ checks. It rejects active Git operations, shallow repositories, replacement refs
 attributes and hooks. Child Git receives a minimal environment, disabled system
 and global config, disabled hooks and prompts, and no inherited credentials.
 Only literal authorized paths are staged; the index must initially be empty.
+Before requesting stage approval and again before staging and committing (in
+both direct and native-adapter commit paths), the executor validates
+Git-status-observable working-tree cleanliness via
+`git --no-optional-locks status --porcelain=v1 -z --untracked-files=all`.
+Valid non-unmerged porcelain v1 status records (tracked modifications,
+additions, deletions, typechanges `T`, dual-path index renames/copies `R`/`C`,
+intent-to-add, and untracked `??`) must be a subset of `authorized_files`.
+Any Git-status-observable path outside `authorized_files`, any intentionally
+refused record (unmerged conflict pairs `DD`/`AU`/`UD`/`UA`/`DU`/`AA`/`UU`,
+unexpected `!!` ignored markers, or unsupported worktree ` R`/` C` codes), or
+any malformed, impossible (such as `MU`), or unterminated porcelain output
+fails closed with `WORKTREE_CHANGED` (Git execution or UTF-8 decode errors fail
+closed with `GIT_FAILED`, `GIT_OUTCOME_UNKNOWN`, or `GIT_OUTPUT_INVALID`).
+`INDEX_NOT_EMPTY` retains precedence when unrelated entries are already staged,
+ignored files outside `authorized_files` remain unflagged by `git status`, and
+authorized untracked files remain permitted.
+
+This check establishes execution-time, Git-status-observable cleanliness
+admission before staging and committing; it does **not** establish complete
+filesystem integrity or complete `plan`/`verify`/`execute` parity. Because
+observation depends on `git status`, tracked modifications masked by Git index
+flags (such as `assume-unchanged` or `skip-worktree`), paths hidden by active
+ignore rules (`.gitignore`, `.git/info/exclude`), and uninitialized gitlinks
+or submodules for which `git status` reports no change are not detected by this
+admission check. Likewise, because `delivery plan`, `delivery verify`, and
+`delivery report` remain strictly subprocess-free snapshot checks
+([DELIVERY_CONTRACT.md](DELIVERY_CONTRACT.md)), a `READY` verification result
+does not guarantee all execution-time preconditions (such as the absence of
+pre-existing untracked or dirty tracked files outside `authorized_files`).
+Admission refusals before stage approval occur prior to any stage intent,
+staging mutation, or commit mutation. Admission refusals detected by the
+executor after staging (such as drift between staging and committing or a dirty
+worktree on a resumed stage) stop before commit dispatch without automatic
+rollback, reset, or cleanup, and do not assert the absence of prior staging
+mutations. Pre-stage, pre-commit, and post-commit checks narrow the detection
+window within the single-writer model but do not eliminate
+time-of-check-to-time-of-use (TOCTOU) races; in native-adapter mode, the
+injected `GitAdapter`'s separate authorizer and staged-state observation run
+after the executor's last cleanliness observation and before `git commit`
+dispatch, extending that residual window until post-commit verification.
+
 The staged path inventory must equal the authorized list, including deletions,
 and staged blob SHA-256 and modes must match. Base must equal planned HEAD.
 No unrelated staged changes can enter the commit. Every listed path must actually
