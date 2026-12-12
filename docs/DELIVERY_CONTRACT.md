@@ -61,7 +61,7 @@ Canonical JSON uses sorted object keys, separators `,` and `:`, ASCII escaping, 
 
 ## Evidence and exit codes
 
-Evidence contains only fixed codes and validated structural identifiers, never exception messages or raw configuration. Successful inspection includes plan digest; rejected inputs need not. Evidence fields include `authorization`, `remote_ref`, `ci`, `signing`, `base_ancestry`, `future_write_success` and `mutations`. Unavailable facts are UNKNOWN. `mutations` is always NONE.
+Evidence contains only fixed codes and validated structural identifiers, never exception messages or raw configuration. Successful inspection includes plan digest; rejected inputs need not. Evidence fields include `authorization`, `remote_ref`, `ci`, `signing`, `base_ancestry`, `future_write_success` and `mutations`. Unavailable facts are UNKNOWN. For `plan`, `verify`, and `report`, `mutations` is always `NONE`.
 
 | Status | Exit | Meaning |
 | --- | --- | --- |
@@ -77,3 +77,30 @@ Write observations combine mode write bits and `os.access(W_OK)` on Git director
 Configuration validation uses a conservative allowlist: ordinary core format/filemode/bare=false/logging/case/Unicode options, user name/email, remote URL/fetch and branch remote/merge. Unknown sections/options, includes, credential helpers, filters, executable configuration and worktree config are refused; active hook files are refused (regular `.sample` files may remain). Any `GIT_*` environment variable blocks preflight. User/global configuration and authentication state remain unexamined and must be independently checked before any future executor. This component does not qualify an execution environment.
 
 Reads are limited to 16 MiB per file and 10,000 regular working files. Larger inputs fail closed. Inventory covers content and executable flags, not ACLs, ownership or every Git object. Concurrent hostile filesystem mutation is outside this snapshot preflight's guarantees; stop concurrent writers and reverify immediately before any separately authorized delivery action. No generic runner or execution handoff is implemented.
+
+## Local execute mutation reporting
+
+For local `delivery execute` (without `--native`), the `mutations` field uses the fixed value set `NONE`, `UNKNOWN`, and `LOCAL_COMMIT_ONLY`. It is an invocation-local self-report, never a claim about concurrent writers or a substitute for inspecting Git state and the external journal (`delivery recover`).
+
+- `NONE`: the invocation ended before the post-approval boundary (immediately after explicit `YES` confirmation and before lazy imports of the executor/journal modules). All pre-boundary validation and preflight checks are read-only and perform no repository or journal writes.
+- `UNKNOWN`: the invocation crossed the post-approval boundary and a handled refusal (`BLOCKED`, exit `2`) or handled input/I/O error (`UNKNOWN`, exit `3`) was caught by `delivery.main`. `UNKNOWN` is conservative: it asserts neither that a mutation occurred nor that no mutation occurred. Operators and callers must inspect the local Git repository and external journal directly.
+- `LOCAL_COMMIT_ONLY`: the invocation completed local staging, commit, and post-commit verification (`COMMITTED`, exit `0`).
+
+### Output-stream and termination limits
+
+Output delivery is not guaranteed when serialization, writing, buffering, flushing, or process termination fails. Depending on the stream, buffering, and underlying sink, a consumer may observe no output, partial output, complete records, or multiple records or fragments. Successful acceptance of data by a stream does not establish delivery to its underlying sink. A function return does not guarantee successful subsequent flushing. When a handled error occurs while serializing or emitting the `COMMITTED` stdout line, `delivery.main` catches it and attempts to emit a fallback `UNKNOWN` JSON line (returning `3` if that fallback write completes without raising); if a refusal or fallback write in `delivery.main`'s outer handlers raises, the exception propagates with no returned exit code. Output alone is not proof of the absence or presence of repository mutations.
+
+| Execution outcome | Status / exit | `mutations` |
+| --- | --- | --- |
+| Argument, identity, or journal-path validation refusal before approval | `BLOCKED` / `2` (if stdout write completes without raising) | `NONE` |
+| Plan load, verify, preflight, or unreadable-input failure before approval | `BLOCKED` / `2` or `UNKNOWN` / `3` (if stdout write completes without raising) | `NONE` |
+| Non-interactive stdin or approval denied / EOF at terminal prompt | `BLOCKED` / `2` (if stdout write completes without raising) | `NONE` |
+| Handled input/I/O error (e.g., `OSError`/`PermissionError`) during post-approval module import (`delivery_executor`, `native_git`) | `UNKNOWN` / `3` (if stdout write completes without raising) | `UNKNOWN` |
+| `Journal` constructor refusal or handled input/I/O error | `BLOCKED` / `2` or `UNKNOWN` / `3` (if stdout write completes without raising) | `UNKNOWN` |
+| Any handled refusal or input/I/O error during reconciliation, staging, commit, post-commit verification, or journal append/close | `BLOCKED` / `2` or `UNKNOWN` / `3` (if stdout write completes without raising) | `UNKNOWN` |
+| Handled write error while writing the `COMMITTED` stdout line after commit (transient vs. persistent) | Fallback `UNKNOWN` write attempted -> `UNKNOWN` / `3` if fallback write completes without raising; if fallback write also raises, exception propagates with no returned exit code (sink output is stream-dependent and not guaranteed) | `UNKNOWN` (if fallback write completes without raising); not guaranteed otherwise |
+| Handled write error while writing a refusal/error stdout line in `delivery.main` | Exception propagates with no returned exit code; sink output is stream-dependent and not guaranteed | Not guaranteed |
+| Unhandled exception (such as `KeyboardInterrupt`, `ImportError`, `RuntimeError`) or terminated process | Exception propagates or process exits; output delivery and exit code are not guaranteed (stream-dependent) | Not guaranteed |
+| Successful local commit (stdout write completes without raising) | `COMMITTED` / `0` (subsequent flush and sink delivery not guaranteed) | `LOCAL_COMMIT_ONLY` |
+
+`delivery plan`, `verify`, `report`, and `recover` continue to report `mutations: NONE` when their stdout write completes without raising. `delivery execute --native` reports `mutations: UNKNOWN` on failure paths handled inside `delivery_native.execute`; a handled failure while importing `delivery_native` itself occurs before `delivery_native.execute` is active and reaches `delivery.main` with the local boundary unarmed (`mutations: NONE`).
