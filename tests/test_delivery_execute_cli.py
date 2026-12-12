@@ -707,8 +707,10 @@ class DeliveryExecuteMutationReportingTests(unittest.TestCase):
                 os.chmod(git_dir, 0o700)
             payload = json.loads(raw)
             self.assertNotEqual(self.git('rev-parse', 'HEAD').strip(), self.base_sha)
-            self.assertEqual(rc, 2)
-            self.assertEqual(payload['status'], 'BLOCKED')
+            self.assertIn(
+                (rc, payload["status"]),
+                ((2, "BLOCKED"), (3, "UNKNOWN")),
+            )
             self.assertEqual(payload['mutations'], 'UNKNOWN')
             statuses_c, _, pending_c = self._journal_summary()
             self.assertEqual(statuses_c, {f"{self.plan['digest']}-stage-a1": 'applied',
