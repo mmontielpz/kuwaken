@@ -274,6 +274,64 @@ class CliDoctorAndStatus(base_tests.Fixture):
     def test_doctor_preflight_rejects_unbounded_arguments(self):
         self.assertEqual(run_cli('doctor', 'preflight', '--json')[0], 2)
 
+    def test_doctor_repo_reads_target_skills_without_writing(self):
+        self.write('.agents/skills/kuwaken/SKILL.md', 'fixture skill\n')
+        cwd = self.meta / 'empty'
+        cwd.mkdir()
+        link = self.meta / 'target'
+        link.symlink_to(self.repo, target_is_directory=True)
+        before = tree_digest(cwd), tree_digest(self.repo)
+
+        code, out, err = run_cli('doctor', '--repo', '../target', cwd=cwd)
+        self.assertEqual((code, err), (0, b''))
+        self.assertIn(b'skill project-agents kuwaken: PRESENT', out)
+        self.assertRegex(out, rb'provider codex: [^\n]+ project_skill=PRESENT\b')
+
+        code, out, err = run_cli('doctor', '--repo', str(cwd), cwd=self.repo)
+        self.assertEqual((code, err), (0, b''))
+        self.assertIn(b'skill inventory: NONE in the specified repository\n', out)
+        self.assertRegex(out, rb'provider codex: [^\n]+ project_skill=NOT_SEEN\b')
+
+        code, out, err = run_cli('doctor', cwd=cwd)
+        self.assertEqual((code, err), (0, b''))
+        self.assertIn(b'skill inventory: NONE in the current directory\n', out)
+        self.assertRegex(out, rb'provider codex: [^\n]+ project_skill=NOT_SEEN\b')
+        code, out, err = run_cli('doctor', cwd=self.repo)
+        self.assertEqual((code, err), (0, b''))
+        self.assertIn(b'skill project-agents kuwaken: PRESENT', out)
+        self.assertEqual((tree_digest(cwd), tree_digest(self.repo)), before)
+
+    def test_doctor_repo_rejects_invalid_paths(self):
+        missing = self.meta / 'missing\x1b\npath'
+        broken = self.meta / 'broken'
+        broken.symlink_to(missing)
+        loop = self.meta / 'loop'
+        loop.symlink_to(loop.name)
+        for path in (str(missing), str(self.meta / 'out.txt'), str(broken), str(loop), ''):
+            with self.subTest(path=path):
+                code, out, err = run_cli('doctor', '--repo', path)
+                self.assertEqual(code, 2)
+                self.assertNotIn(b'RESULT: READY', out)
+                self.assertIn(b'directory', err)
+                self.assertNotRegex(err.rstrip(b'\n'), rb'[^\x20-\x7e]')
+
+        # Subprocess argv cannot carry NUL, so exercise the Python entry point directly.
+        from kuwaken import cli
+        with mock.patch('sys.stdout', new_callable=io.StringIO) as out, \
+             mock.patch('sys.stderr', new_callable=io.StringIO) as err:
+            self.assertEqual(cli.main(['doctor', '--repo', 'bad\x00path']), 2)
+        self.assertNotIn('RESULT: READY', out.getvalue())
+        self.assertIn('directory', err.getvalue())
+        self.assertNotIn('\x00', err.getvalue())
+
+    def test_doctor_rejects_malformed_arguments_with_usage(self):
+        for args in (('--repo',), ('--repo', 'a', 'b'), ('extra',), ('--bogus',)):
+            with self.subTest(args=args):
+                code, out, err = run_cli('doctor', *args)
+                self.assertEqual(code, 2)
+                self.assertNotIn(b'RESULT: READY', out)
+                self.assertIn(b'usage:', err)
+
     def test_doctor_without_git_is_blocked(self):
         with tempfile.TemporaryDirectory() as empty:
             code, out, _ = run_cli('doctor', env=cli_env(PATH=empty))
@@ -285,7 +343,7 @@ class CliDoctorAndStatus(base_tests.Fixture):
         before = tree_digest(ROOT)
         with tempfile.TemporaryDirectory() as tmp:
             empty_before = tree_digest(tmp)
-            for args in (('doctor',), ('status',), ('status', '--repo', str(self.repo))):
+            for args in (('doctor',), ('doctor', 'preflight'), ('status',), ('status', '--repo', str(self.repo))):
                 run_cli(*args, cwd=tmp)
             self.assertEqual(tree_digest(tmp), empty_before)
         before_repo = tree_digest(self.repo)
@@ -1044,6 +1102,29 @@ class PreflightRemediation(unittest.TestCase):
 
 
 class DeliveryCliRouting(unittest.TestCase):
+    def test_delivery_help_is_read_only_and_bypasses_delivery(self):
+        from kuwaken import cli
+
+        with tempfile.TemporaryDirectory() as cwd:
+            before = tree_digest(cwd), tree_digest(ROOT)
+            for flag in ('--help', '-h'):
+                with self.subTest(flag=flag):
+                    code, out, err = run_cli('delivery', flag, cwd=cwd)
+                    self.assertEqual((code, err), (0, b''))
+                    self.assertTrue(out.startswith(b'usage:'))
+                    for term in (b'plan', b'verify', b'report', b'execute', b'recover',
+                                 b'--repo', b'--input', b'--journal', b'--attempt', b'--native',
+                                 b'--author-name', b'--author-email', b'--repository', b'--branch',
+                                 b'--mission', b'--candidate', b'docs/DELIVERY_CONTRACT.md'):
+                        self.assertIn(term, out)
+                    with mock.patch.dict(sys.modules, {'kuwaken.delivery': None}), \
+                         mock.patch('sys.stdout', new_callable=io.StringIO) as help_out, \
+                         mock.patch('sys.stderr', new_callable=io.StringIO) as help_err, \
+                         mock.patch.object(cli.subprocess, 'run', side_effect=AssertionError('subprocess')):
+                        self.assertEqual(cli.main(['delivery', flag]), 0)
+                    self.assertEqual((help_out.getvalue().encode(), help_err.getvalue()), (out, ''))
+            self.assertEqual((tree_digest(cwd), tree_digest(ROOT)), before)
+
     def test_delivery_routes_without_verifier_or_git(self):
         from kuwaken import cli, delivery
         from unittest.mock import patch

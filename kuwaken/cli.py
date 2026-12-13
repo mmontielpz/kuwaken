@@ -2,7 +2,7 @@
 
 Commands:
   verify | baseline | seal | codes   pass straight through to scripts/verify_scope.py (same stdout, stderr, exit codes)
-  doctor [preflight [--declared L=V] [--path P]] read-only environment check; optional bounded capability preflight
+  doctor [--repo PATH | preflight [--declared L=V] [--path P]] read-only environment check or bounded capability preflight
   status [--repo PATH]                read-only description of a repository's HEAD and active task pointer
   adapter list|validate|matrix        read-only provider adapter declarations (declarative; nothing is executed)
   init                               set up offline Skills in the current Git repository
@@ -68,6 +68,20 @@ USAGE = (
     '  experience validate --journal F  EXPERIMENTAL offline Experience journal check (read-only)\n'
     '  measure new|import|validate|aggregate|export  EXPERIMENTAL offline measurement records\n'
     '  --version                    print the installed CLI version\n'
+)
+DELIVERY_USAGE = (
+    'usage: kuwaken delivery <command> [args]\n'
+    '  plan --repo PATH --input REQUEST     create a delivery plan\n'
+    '  verify --repo PATH --input PLAN      verify a delivery plan\n'
+    '  report --repo PATH --input PLAN      report delivery readiness\n'
+    '  execute [--native] --repo PATH --input PLAN --journal FILE\n'
+    '      --author-name NAME --author-email EMAIL [--attempt 1-9]\n'
+    '      [--mission DIR] [--candidate SHA]  (native only, after the other flags)\n'
+    '  recover --repo PATH --journal FILE --repository ID --branch BRANCH\n'
+    '\n'
+    'Execute requires approval. Keep the journal outside the repository.\n'
+    'Recover reconciles the journal against observed Git state.\n'
+    'See docs/DELIVERY_CONTRACT.md for input formats and delivery rules.\n'
 )
 HEX = frozenset('0123456789abcdef')
 BAD_REF_CHARS = frozenset(' \\:?[^~*\x7f')
@@ -147,8 +161,6 @@ def _skill_inventory(cwd):
                 actions.append(
                     f'action: back up legacy skill {directory} before owner-run retirement (POSIX shell): '
                     f'backup=$(mktemp -d) && cp -RP {directory} "$backup/" && printf "%s\\n" "$backup"')
-    if not rows:
-        rows.append('skill inventory: NONE in the current directory')
     return rows + actions, markers
 
 
@@ -172,7 +184,20 @@ def _provider_discovery(markers):
     return rows
 
 
-def _doctor():
+def _doctor(repo_path=None):
+    target = None
+    if repo_path is not None:
+        if repo_path and '\x00' not in repo_path:
+            try:
+                resolved = Path(repo_path).resolve(strict=True)
+                if resolved.is_dir():
+                    target = resolved
+            except (OSError, RuntimeError, ValueError):
+                pass
+        if target is None:
+            _err('kuwaken doctor: --repo must name an existing directory that can be resolved.')
+            return 2
+
     failed = False
     lines = []
 
@@ -209,7 +234,10 @@ def _doctor():
     for label in ('native agent sandbox and permissions', 'agent skill discovery', 'network policy',
                   'platform qualification (macOS, Windows)', 'live agent qualification'):
         row(label, 'UNKNOWN', 'not inspected; this tool does not establish it')
-    inventory, markers = _skill_inventory(Path.cwd())
+    inventory, markers = _skill_inventory(target if target is not None else Path.cwd())
+    if not inventory:
+        location = 'the current directory' if target is None else 'the specified repository'
+        inventory.append(f'skill inventory: NONE in {location}')
     lines.extend(inventory)
     lines.extend(_provider_discovery(markers))
     lines.append('note: doctor reads files and runs `git --version` only. It enforces nothing and grants no authority.')
@@ -819,8 +847,10 @@ def main(argv=None):
             for line in preflight.run(*parsed):
                 _emit(line + '\n')
             return 0
+        if len(rest) == 2 and rest[0] == '--repo':
+            return _doctor(rest[1])
         if rest:
-            _err('usage: python3 -m kuwaken doctor [preflight]')
+            _err('usage: python3 -m kuwaken doctor [--repo PATH | preflight]')
             return 2
         return _doctor()
     if command == 'status':
@@ -833,6 +863,9 @@ def main(argv=None):
     if command in ('copilot', 'codex'):
         return _cmd_native(command, rest)
     if command == 'delivery':
+        if rest in (['-h'], ['--help']):
+            sys.stdout.write(DELIVERY_USAGE)
+            return 0
         from kuwaken import delivery
         return delivery.main(rest)
     if command == 'mission':
