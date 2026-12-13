@@ -20,71 +20,68 @@
 
 </div>
 
----
-
 A lightweight, provider-agnostic Agentic Engineering Framework for governed and verifiable development with native AI coding agents.
 
-Its primary capability is deterministic engineering orchestration: KUWAKEN is a Lightweight Deterministic Agentic Engineering Orchestrator that bounds, observes and verifies the work your own agent does.
-
-| Property | Today |
-|---|---|
-| **Status** | Experimental Alpha (`2.0.0a1`), MIT License |
-| **Execution** | Provider-native: your agent CLI, its login and its permissions |
-| **Autonomy** | Supervised: a person approves the scope and accepts the result |
-| **Security boundary** | Policy only: it detects problems after execution and is not a sandbox |
-| **Distribution** | Source only: no PyPI package or release tag |
-| **Platform** | Linux `x86_64`; macOS and Windows are `NOT TESTED` |
-
-## Why KUWAKEN
+## Why KUWAKEN?
 
 AI coding agents can drift out of scope, silently edit tests or governance files, or claim completion without verifiable evidence.
 
-KUWAKEN keeps your native AI coding CLI and adds engineering discipline around it, without replacing your agent loop, editor or subscription:
+- **Keep your agent.** Your coding CLI, editor and subscription stay as they are.
+- **Set the limits.** Agree what may change before any edit starts.
+- **Check the result.** An offline verifier compares Git changes and test results with that agreement.
+- **You decide.** Nothing is accepted until you accept it.
 
-1. **Gate 1:** you agree the scope and the checks before any edit.
-2. **Bounded work:** your agent edits inside that scope.
-3. **Verification:** an offline verifier compares Git state, protected paths and evidence with the agreement.
-4. **Gate 2:** a person accepts one exact candidate.
-
-It is a standard-library Python CLI plus an offline Agent Skill: no background service, no database, no third-party runtime dependencies and no direct commercial model API calls.
+KUWAKEN is Experimental Alpha (`2.0.0a1`), tested on Linux only, and built from source: there is no PyPI package or release. It detects problems after the work is done. It is **not a sandbox**.
 
 ## Quick Start
 
-### Install
+You need Git and Python 3.9+. On Ubuntu 24.04:
 
 ```bash
+sudo apt-get install git python3-pip python3-venv python3-setuptools python3-wheel
+```
+
+### Install
+
+This clones KUWAKEN itself into `kuwaken-source`. It builds the newest commit on `main`, which changes only through pull requests that pass [CI](https://github.com/mmontielpz/kuwaken/actions/workflows/ci.yml?query=branch%3Amain). That check is not a release or a security review, so read what you build. To build another commit, set `REVISION` to its SHA.
+
+```bash
+git clone https://github.com/mmontielpz/kuwaken.git kuwaken-source
+cd kuwaken-source
+REVISION=$(git rev-parse origin/main)
+git log -1 --stat "$REVISION"
+git checkout --detach "$REVISION"
 umask 022
-git clone https://github.com/mmontielpz/kuwaken.git && cd kuwaken
-git checkout --detach <reviewed-commit>
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) python3 -m pip wheel --no-build-isolation --no-deps -w dist .
-sha256sum dist/*.whl
-python3 -m venv .venv && . .venv/bin/activate
+python3 -m venv ~/.venvs/kuwaken && . ~/.venvs/kuwaken/bin/activate
 pip install --no-index --no-deps dist/kuwaken-*.whl
 kuwaken doctor
 ```
 
-For hash-pinned installs, `uv tool` offline installs, upgrades, and rollbacks, see [docs/QUICKSTART.md](docs/QUICKSTART.md).
-
 ### A task end to end
 
+Now move to **your own project**, not the KUWAKEN source. It must be a Git repository with at least one commit.
+
 ```bash
+cd /path/to/your-project
+EVIDENCE=$(mktemp -d)   # keep records outside your project
 kuwaken init
-kuwaken doctor --repo /path/to/repo
-kuwaken baseline --repo /path/to/repo --out /safe/place/baseline.json
-# Agree scope and checks (Gate 1), let your native agent edit within scope, and run the agreed checks
-kuwaken result-template --repo /path/to/repo --out /safe/place/result.json --baseline-record /safe/place/baseline.json
-# Complete result.json (task_id, allowed_paths, observed verification, claimed_status, execution_state: "complete")
-kuwaken verify --repo /path/to/repo --result /safe/place/result.json --baseline-record /safe/place/baseline.json --format summary
-kuwaken delivery --help
+kuwaken baseline --repo . --out "$EVIDENCE/baseline.json"
 ```
 
-Store `baseline.json`, `result.json`, and test logs outside the repository so evidence never pollutes the diff.
+Agree the scope and checks, let your agent work, and run the checks. Then:
 
-| Verdict | Exit | Meaning |
-|---|---|---|
-| `PASS` | `0` | No violation found in the supplied contract and evidence |
-| `PARTIAL` | `1` | Incomplete or unproven (for example, missing baseline record) |
-| `BLOCKED` | `2` | Out-of-scope, protected, test or governance edit, hash mismatch, or invalid contract |
+```bash
+kuwaken result-template --repo . --out "$EVIDENCE/result.json" --baseline-record "$EVIDENCE/baseline.json"
+```
+
+Fill in `result.json` (task, allowed paths, checks you observed, your claimed status), then verify:
+
+```bash
+kuwaken verify --repo . --result "$EVIDENCE/result.json" --baseline-record "$EVIDENCE/baseline.json" --format summary
+```
+
+`PASS` means no violation was found in what you supplied. `PARTIAL` means something is unproven. `BLOCKED` means a rule was broken. The [Quickstart](docs/QUICKSTART.md) covers hash pinned installs, `uv`, upgrades and rollback.
 
 ## How it works
 
@@ -96,73 +93,24 @@ flowchart LR
   V -.->|"bounded correction"| O
 ```
 
-- **Bound, Observe, Verify (BOV):** agree the scope, work inside it, verify the exact candidate, then accept it.
-- **Minimum Sufficient Engineering:** deterministic checks first, governance in proportion to risk, and bounded corrective iterations.
-- **Go deeper:** [architecture and trust boundaries](https://github.com/mmontielpz/kuwaken/blob/main/ARCHITECTURE.md) and [workflow](WORKFLOW.md).
-
 ## See it work
 
-A verifier run from the disposable [first-five-minutes example](https://github.com/mmontielpz/kuwaken/blob/main/examples/first-five-minutes/README.md). No agent runs: one permitted edit passes, then a mismatched claim is rejected.
+From the [first five minutes example](https://github.com/mmontielpz/kuwaken/blob/main/examples/first-five-minutes/README.md): a report claims success, but it does not match what changed.
 
 ```text
-$ kuwaken init --repo "$TMP/repo" --apply
-[…]
-RESULT: INITIALIZED  [exit 0]
-
-$ kuwaken verify --repo "$TMP/repo" --result "$TMP/evidence/result.pass.json" --baseline-record "$TMP/evidence/baseline.json" --format summary
-Status: PASS (computed: PASS, claimed: PASS)
-Modified paths (1):
-  - src/greeter.py
-Failure reasons: none  [exit 0]
-
-$ kuwaken verify --repo "$TMP/repo" --result "$TMP/evidence/result.blocked.json" --baseline-record "$TMP/evidence/baseline.json" --format summary
 Status: BLOCKED (computed: BLOCKED, claimed: PASS)
-Failure reasons (3):
-  - [BLOCKED] declared_mismatch: undeclared changes: ['src/greeter.py']; declared but unchanged: ['docs/missing.md']
   - [BLOCKED] out_of_scope_modification: src/greeter.py
-  - [BLOCKED] false_pass: contract claims PASS but verification computed BLOCKED  [exit 2]
+  - [BLOCKED] false_pass: contract claims PASS but verification computed BLOCKED
 ```
-
-Excerpt captured on 2026-12-06 on Linux `x86_64` with Python 3.14.10. Run the example to reproduce it.
-
-## Capabilities
-
-| Capability | State |
-|---|---|
-| Scope baseline, verifier, diagnostics and Skill bundle (`init`, `baseline`, `verify`, `doctor`) | **Available** (experimental) |
-| Offline wheel build and local install from a reviewed commit | **Available** (source only) |
-| Local Git delivery with safe-stop and read-only recovery | **Experimental**: qualified in one scoped run with Codex |
-| Assisted self-dogfooding | **Experimental**: observed once, with partial orchestration |
-| Automated GitHub pull request and hosted CI delivery | **Not tested** live |
-| A shorter `kw` command and provider launchers | **Planned** next; not implemented |
-| Deep provider qualification, macOS, Windows, benchmarks | **Not tested** |
-
-The evidence behind each state is in the [qualification matrix](QUALIFICATION_MATRIX.md) and the [S3/S4 summary](https://github.com/mmontielpz/kuwaken/blob/main/docs/qualification/S3-EXPERIMENTAL-E2E-SUMMARY.md).
 
 ## Compatibility and qualification
 
-The architecture is provider-agnostic. Evidence is not: it applies to the version and scenario observed, and is not general support.
+Claude Code, OpenAI Codex, Google Antigravity and GitHub Copilot CLI have each had a minimum live observation on Linux. That is not full support: deep qualification has not been run for any of them, and no benchmark has been run. The [qualification matrix](QUALIFICATION_MATRIX.md) records versions, scope and holds.
 
-| Agent CLI | Minimum live observation (ST-03, 2026-12-02) | Further scoped evidence |
-|---|---|---|
-| Claude Code | `2.1.333` | Human clean-room run (`e0ef88c1`) |
-| OpenAI Codex | `0.172.0` | Disposable end-to-end run with `0.174.0` (S3) |
-| Google Antigravity | `1.5.22` | None |
-| GitHub Copilot CLI | `1.0.117` | Autonomous use on `HOLD` (`PENDING_M05`) |
+## Documentation
 
-Deep qualification (`Q2`) is `NOT RUN` for every provider. The ST-03 wheel upgrade/rollback lifecycle is `BLOCKED` and independent isolation is `NOT VERIFIED`; see the [qualification matrix](QUALIFICATION_MATRIX.md).
+[Quickstart](docs/QUICKSTART.md) · [Workflow](WORKFLOW.md) · [Result contract](RESULT_CONTRACT.md) · [Delivery](docs/DELIVERY_EXECUTOR.md) · [All documentation](https://github.com/mmontielpz/kuwaken/blob/main/docs/README.md)
 
-## Documentation, support and contributing
+## Contributing and license
 
-| I want to | Read |
-|---|---|
-| Install and verify a first task | [Quickstart](docs/QUICKSTART.md) |
-| Understand the method | [Workflow](WORKFLOW.md), [result contract](RESULT_CONTRACT.md) |
-| Operate delivery | [Delivery executor](docs/DELIVERY_EXECUTOR.md) |
-| Know what is proven | [Qualification matrix](QUALIFICATION_MATRIX.md), [benchmark protocol](https://github.com/mmontielpz/kuwaken/blob/main/docs/research/BENCHMARK_PROTOCOL.md) (no benchmark has been run) |
-| See what comes next | [Public roadmap](https://github.com/mmontielpz/kuwaken/blob/main/docs/PUBLIC_ROADMAP.md), [changelog](https://github.com/mmontielpz/kuwaken/blob/main/CHANGELOG.md) |
-| Find everything else | [Documentation index](https://github.com/mmontielpz/kuwaken/blob/main/docs/README.md) |
-
-**Support.** KUWAKEN is an independent open-source project and financial sponsorship is **not yet enabled**. You can help by trying the [Quickstart](docs/QUICKSTART.md) on Linux and reporting friction in [GitHub Issues](https://github.com/mmontielpz/kuwaken/issues).
-
-**Contributing.** Read [CONTRIBUTING.md](https://github.com/mmontielpz/kuwaken/blob/main/CONTRIBUTING.md) and the [code of conduct](https://github.com/mmontielpz/kuwaken/blob/main/CODE_OF_CONDUCT.md). A person must stand behind every change, and material AI assistance must be disclosed. Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Released under the [MIT License](LICENSE); cite with [CITATION.cff](https://github.com/mmontielpz/kuwaken/blob/main/CITATION.cff).
+Read [CONTRIBUTING.md](https://github.com/mmontielpz/kuwaken/blob/main/CONTRIBUTING.md) and report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). [Issues](https://github.com/mmontielpz/kuwaken/issues) about first use are especially welcome; financial sponsorship is **not yet enabled**. Released under the [MIT License](LICENSE).

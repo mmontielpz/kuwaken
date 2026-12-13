@@ -104,7 +104,7 @@ test('version and status come from the repository', () => {
   const version = readFileSync(join(repo, 'pyproject.toml'), 'utf8').match(/^version = "([^"]+)"/m)[1];
   assert.ok(text.includes(version));
   assert.match(text, /Experimental/);
-  assert.match(text, /no release published/);
+  assert.match(text, /no release published/i);
 });
 
 test('compatibility statements match the repository records', () => {
@@ -113,16 +113,20 @@ test('compatibility statements match the repository records', () => {
   for (const id of ['claude-code', 'codex', 'agy', 'copilot']) {
     const record = JSON.parse(readFileSync(join(repo, `adapters/agents/${id}/provider-adapter.json`), 'utf8'));
     assert.ok(shown.includes(record.provider_version.observed), `${id} observed version`);
-    assert.ok(textOf(home).includes(record.provider_version.observed), `${id} observed version on home`);
+  }
+  // Versions and revisions are evidence: each is required in the record that owns it, and the README links to the matrix.
+  for (const [path, values] of [
+    ['docs/qualification/ST03-MULTI-PROVIDER-QUALIFICATION.md', ['2.1.333', '0.172.0', '1.5.22', '1.0.117']],
+    ['QUALIFICATION_MATRIX.md', ['2.1.333', '0.172.0', 'e0ef88c1', '0.174.0', 'S3-EXPERIMENTAL-E2E-SUMMARY.md']],
+  ]) {
+    const record = readFileSync(join(repo, path), 'utf8');
+    for (const value of values) assert.ok(record.includes(value), `${path} evidence ${value}`);
   }
   const readme = readFileSync(join(repo, 'README.md'), 'utf8');
-  for (const evidence of ['2.1.333', '0.172.0', '1.5.22', '1.0.117', 'e0ef88c1', '0.174.0', 'S3-EXPERIMENTAL-E2E-SUMMARY.md']) {
-    assert.ok(readme.includes(evidence), `README ST-03/G3/S3 evidence ${evidence}`);
+  for (const statement of ['](QUALIFICATION_MATRIX.md)', 'not a sandbox', 'deep qualification has not been run', 'no benchmark has been run', 'not yet enabled']) {
+    assert.ok(readme.includes(statement), `README states or links: ${statement}`);
   }
   assert.ok(!readme.includes('blob/main/BENCHMARK_PROTOCOL.md'), 'broken root BENCHMARK_PROTOCOL link removed');
-  assert.ok(readme.includes('docs/research/BENCHMARK_PROTOCOL.md'), 'valid BENCHMARK_PROTOCOL link');
-  assert.ok(text.includes('Financial sponsorship is not yet enabled'), 'honest sponsorship boundary on home');
-  assert.ok(text.includes('S3 disposable local-delivery E2E PASS'), 'S3 qualification summary on home');
   assert.ok(!shown.includes('Neither is tested'), 'Google provider row reconciled with Antigravity ST-03 observation');
   assert.ok(shown.includes('S3 disposable local-delivery E2E PASS'), 'S3 summary on compatibility page');
   assert.ok(shown.includes('Automated GitHub PR/CI mission delivery: NOT TESTED'), 'S3 GitHub mission boundary stated');
@@ -137,18 +141,15 @@ test('compatibility statements match the repository records', () => {
 });
 
 test('required limitations are stated', () => {
-  for (const statement of [
-    'No benchmark has been run',
-    'does not sandbox or confine an agent',
-    'Today, work is human-supervised',
-    'Not verified.',
-    'There is no plugin or editor extension',
-    'nothing is published to a package index',
-    'Documented workflow · not qualified',
-    'no partnership or endorsement is implied',
-    'No tested integration',
-    'is not a plugin and does not run it',
-  ]) assert.ok(text.includes(statement), `missing: ${statement}`);
+  const shownOn = (slug) => textOf(pages.find((p) => p.file === join(dist, ...(slug ? ['docs', slug] : []), 'index.html')).html);
+  // Each limitation is required on the page that owns it; the homepage keeps the ones a first reader needs.
+  for (const [slug, statements] of [
+    ['', ['No benchmark has been run', 'it is not a sandbox', 'is not a plugin and does not run it', 'nothing is published to a package index', 'Tested on Linux only']],
+    ['framework', ['does not sandbox or confine an agent']],
+    ['methodology', ['Today, work is human-supervised']],
+    ['installation', ['Not verified.', 'There is no plugin or editor extension', 'No tested integration']],
+    ['examples', ['Documented workflow']],
+  ]) for (const statement of statements) assert.ok(shownOn(slug).includes(statement), `${slug || 'home'} missing: ${statement}`);
   // The detail behind these summaries lives in the canonical documents the page links to.
   for (const path of ['QUALIFICATION_MATRIX.md']) assert.ok(home.includes(`${repoUrl}/blob/main/${path}`), path);
 });
@@ -178,7 +179,7 @@ test('third-party logos are the recorded official files, used locally, with thei
   }
   // The GitHub mark only appears inside links to this repository.
   const links = [...home.matchAll(/<a [^>]*href="([^"]*)"[^>]*>(?:(?!<\/a>)[\s\S])*?<\/a>/g)].filter((m) => m[0].includes('/ecosystem/github-'));
-  assert.ok(links.length >= 2);
+  assert.ok(links.length >= 1);
   for (const [, href] of links) assert.equal(href, repoUrl);
   assert.equal((home.match(/\/ecosystem\/github-/g) ?? []).length, links.length * 2);
 });
@@ -189,11 +190,9 @@ test('logos are credited, and names without a logo carry their blocker', () => {
   for (const credit of ['Git Logo by Jason Long', 'Creative Commons Attribution 3.0', 'Larry Ewing (lewing@isc.tamu.edu) and The GIMP', 'registered trademark of Linus Torvalds', 'Python Software Foundation']) {
     assert.ok(compatibility.includes(credit), `missing credit: ${credit}`);
   }
-  assert.match(text, /Git logo by Jason Long, CC BY 3\.0\. Tux by Larry Ewing and The GIMP\./);
-  assert.match(text, /Wider landscape: Anthropic, Google, NVIDIA, OpenAI\. Not integrations ?: the command-line tool calls no model\./);
   for (const item of [...assets.shownAsText, ...assets.providers.shownAsText]) {
     for (const key of ['terms', 'quote', 'blocker', 'permissionRoute', 'disposition']) assert.ok(item[key], `${item.name}: ${key}`);
-    assert.ok(text.includes(item.name) && compatibility.includes(item.name), `${item.name} is named`);
+    assert.ok(compatibility.includes(item.name), `${item.name} is named`);
   }
 });
 
@@ -221,12 +220,20 @@ test('operational records are not published', () => {
   for (const page of pages) assert.doesNotMatch(page.html, /docs\/(engineering|product)\/|EVIDENCE_INDEX|OWNER_DECISION|\bOD-\d+\b|TAKO|Private Project/, page.file);
 });
 
+const unsupportedClaims = [
+  /production[- ]ready/i, /\bguarantee/i, /\bproven\b/i, /fully autonomous/i, /\bindustry[- ]leading\b/i,
+  /\btrusted by\b/i, /\btestimonial/i, /\bcertified\b/i, /\b(is|the) (open )?industry standard\b/i,
+  /\d+(\.\d+)?\s?(x|×)\s(faster|cheaper|more)/i, /\d+\s?%\s(faster|fewer|less|more|reduction)/i,
+  /\b(sandboxes|confines|isolates) (your|the|any) (coding )?agent\b/i, /\bworks with (any|every|all) (AI )?(coding )?agents?\b/i,
+  /\bautonomous acceptance\b/i, /\baccepts (changes|work) (for you|automatically)\b/i,
+];
+const readmeText = () => readFileSync(join(repo, 'README.md'), 'utf8');
+
 test('unsupported claims are absent', () => {
-  for (const claim of [
-    /production[- ]ready/i, /\bguarantee/i, /\bproven\b/i, /fully autonomous/i, /\bindustry[- ]leading\b/i,
-    /\btrusted by\b/i, /\btestimonial/i, /\bcertified\b/i, /\b(is|the) (open )?industry standard\b/i,
-    /\d+(\.\d+)?\s?(x|×)\s(faster|cheaper|more)/i, /\d+\s?%\s(faster|fewer|less|more|reduction)/i,
-  ]) for (const page of pages) assert.doesNotMatch(textOf(page.html), claim, page.file);
+  for (const claim of unsupportedClaims) {
+    for (const page of pages) assert.doesNotMatch(textOf(page.html), claim, page.file);
+    assert.doesNotMatch(readmeText(), claim, 'README.md');
+  }
 });
 
 test('CI runs the website checks for every repository file the site links to', () => {
@@ -323,30 +330,48 @@ test('publication is manual, from main only, with pinned actions and minimal per
   assert.deepEqual([...workflow.matchAll(/^ +([a-z-]+): (read|write)$/gm)].map((m) => `${m[1]}:${m[2]}`), ['contents:read', 'pages:write', 'id-token:write']);
 });
 
+const forbidden = [
+  ['legacy primary CLI command', /\b(?:ai-sdlc|forgi)\s+(?:verify|init|baseline|doctor|result-template|status|adapter|delivery|measure|experience|--version)\b/],
+  ['legacy wheel filename', /\b(?:ai_sdlc_lite|forgi_sdlc)\b/],
+  ['obsolete public product name', /\b(?:AI-SDLC\s+Lite|FORGI)\b/],
+  ['legacy repository or Pages URL', /(?:github\.com\/mmontielpz\/ai-sdlc-lite|mmontielpz\.github\.io\/ai-sdlc-lite)\b/],
+  ['outdated qualification banner', /No agent is qualified|Not independently qualified|No support is scheduled|Smoke observed/],
+  ['qualification overclaim before deep verification', /4 Linux CLI providers qualified|4 native Linux CLIs qualified|Linux x86_64 qualified|Linux qualified \(ST-03\)|Linux qualified \(G3\/G10\)/],
+  ['unsupported PyPI install command', /\bpip install kuwaken\b/],
+  ['unqualified short command', /\bkw (init|verify|baseline|doctor)\b/],
+];
+
 test('rendered HTML enforces canonical KUWAKEN identity, CLI commands, URLs, and README consistency', () => {
-  const forbidden = [
-    ['legacy primary CLI command', /\b(?:ai-sdlc|forgi)\s+(?:verify|init|baseline|doctor|result-template|status|adapter|delivery|measure|experience|--version)\b/],
-    ['legacy wheel filename', /\b(?:ai_sdlc_lite|forgi_sdlc)\b/],
-    ['obsolete public product name', /\b(?:AI-SDLC\s+Lite|FORGI)\b/],
-    ['legacy repository or Pages URL', /(?:github\.com\/mmontielpz\/ai-sdlc-lite|mmontielpz\.github\.io\/ai-sdlc-lite)\b/],
-    ['outdated qualification banner', /No agent is qualified|Not independently qualified|No support is scheduled|Smoke observed/],
-    ['qualification overclaim before deep verification', /4 Linux CLI providers qualified|4 native Linux CLIs qualified|Linux x86_64 qualified|Linux qualified \(ST-03\)|Linux qualified \(G3\/G10\)/],
-    ['unsupported PyPI install command', /\bpip install kuwaken\b/],
-  ];
   for (const { file, html } of pages) {
     const rendered = textOf(html);
     for (const [label, pattern] of forbidden) {
       assert.doesNotMatch(rendered, pattern, `${file} contains ${label}`);
     }
   }
-  const readme = readFileSync(join(repo, 'README.md'), 'utf8');
-  for (const phrase of [
-    'Your AI. Your workflow. Our engineering foundation.',
-    'Simple outside. Rigorous inside.',
-    'Lightweight Deterministic Agentic Engineering Orchestrator',
-  ]) {
-    assert.ok(text.includes(phrase), `homepage missing canonical phrase: ${phrase}`);
-    assert.ok(readme.includes(phrase), `README missing canonical phrase: ${phrase}`);
+  const readme = readmeText();
+  for (const [label, pattern] of forbidden) assert.doesNotMatch(readme, pattern, `README.md contains ${label}`);
+  for (const phrase of ['Engineering the agentic era.', 'Your AI. Your workflow. Our engineering foundation.']) {
+    assert.ok(text.includes(phrase), `homepage missing: ${phrase}`);
+    assert.ok(readme.includes(phrase), `README missing: ${phrase}`);
   }
-  assert.ok(text.includes('kuwaken verify --repo repo'), 'homepage interactive outcome missing canonical kuwaken verify command');
+  const examples = textOf(pages.find((p) => p.file === join(dist, 'docs', 'examples', 'index.html')).html);
+  assert.ok(examples.includes('kuwaken verify --repo repo'), 'interactive outcome shows the current command');
+});
+
+// Negative controls: the bans above must reject each of these, or they prove nothing.
+test('the claim bans reject unsupported statements', () => {
+  const rejected = [
+    'KUWAKEN is production-ready.', 'We guarantee correct code.', 'A proven method.', 'Fully autonomous delivery.',
+    'It is 3x faster.', '40% fewer defects.', 'It sandboxes your agent.', 'Works with any coding agent.',
+    'Autonomous acceptance is included.', 'It accepts changes automatically.', 'Certified for every team.',
+  ];
+  for (const claim of rejected) assert.ok(unsupportedClaims.some((p) => p.test(claim)), `not rejected: ${claim}`);
+  const forbiddenText = [
+    'run forgi verify', 'install ai_sdlc_lite', 'FORGI is here', 'Linux x86_64 qualified', '4 native Linux CLIs qualified',
+    'pip install kuwaken', 'run kw verify', 'No agent is qualified', 'https://github.com/mmontielpz/ai-sdlc-lite',
+  ];
+  for (const claim of forbiddenText) assert.ok(forbidden.some(([, p]) => p.test(claim)), `not rejected: ${claim}`);
+  for (const honest of ['It is not a sandbox.', 'Deep qualification has not been run.', 'Keep your agent.']) {
+    assert.ok(![...unsupportedClaims, ...forbidden.map(([, p]) => p)].some((p) => p.test(honest)), `wrongly rejected: ${honest}`);
+  }
 });

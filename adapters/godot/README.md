@@ -1,6 +1,6 @@
 # Godot adapter (generic)
 
-**State: ADAPTER_READY tooling only.** This adapter lets a Godot project *declare* how AI-SDLC Lite may work with it, and validates that declaration. It does not run Godot, does not authorize any command, and proves no isolation. No Godot project has been runtime-qualified.
+**State: ADAPTER_READY tooling only.** This adapter lets a Godot project *declare* how KUWAKEN may work with it, and validates that declaration. It does not run Godot, does not authorize any command, and proves no isolation. No Godot project has been runtime-qualified.
 
 It sits beside the universal core and depends on nothing in it (the dependency direction is adapter → core, never the reverse). It is generic: no project, studio or agent names. A project-specific declaration belongs under `examples/projects/` (see [ROADMAP.md](../../ROADMAP.md)), not here.
 

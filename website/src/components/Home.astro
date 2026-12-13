@@ -2,23 +2,21 @@
 import BoundsDiagram from './BoundsDiagram.astro';
 import CodeBlock from './CodeBlock.astro';
 import Demo from './Demo.astro';
-import Ecosystem from './Ecosystem.astro';
-import InstallSelector from './InstallSelector.astro';
 import Motion from './Motion.astro';
-import Outcome from './Outcome.astro';
 import Tabs from './Tabs.astro';
-import UseCases from './UseCases.astro';
-import { basePath, doc, docsPages, page, repoUrl } from '../lib/links.mjs';
-import { codeBlock, pick, problem, version } from '../lib/canonical.mjs';
+import { basePath, docsPages, page, repoUrl } from '../lib/links.mjs';
+import { codeBlock, pick, problem } from '../lib/canonical.mjs';
 
-const install = (n) => codeBlock('docs/QUICKSTART.md', '1. Install', n);
-const build = pick(install(1), 'umask 022', 'git clone', 'git checkout', 'SOURCE_DATE_EPOCH');
 // Two commands from repository documents: get the code, then run the example's tests. No installation needed.
-const attempt = [pick(install(1), 'git clone'), codeBlock('examples/small-fix/README.md', 'Verify the repaired implementation')].join('\n');
-const lifecycle = [
-  ['Bound', 'Agree scope and checks before work starts.'],
-  ['Observe', 'Record what changed and what the checks returned.'],
-  ['Verify', 'Compare the evidence with the agreement. Then decide.'],
+const attempt = [
+  pick(codeBlock('docs/QUICKSTART.md', '1. Install', 1), 'git clone'),
+  codeBlock('examples/small-fix/README.md', 'Verify the repaired implementation'),
+].join('\n');
+const benefits = [
+  ['Keep your agent', 'Use the coding agent and subscription you already have.'],
+  ['Set the limits', 'Agree what may change before any edit starts.'],
+  ['Check the result', 'Compare the changes and test results with that agreement.'],
+  ['You decide', 'Nothing is accepted until you accept it.'],
 ];
 ---
 <div class="home not-content">
@@ -26,10 +24,10 @@ const lifecycle = [
     <div class="hero-center">
       <img class="hero-symbol on-dark" src={`${basePath}/brand/symbol-geo-on-dark.svg`} alt="" width="112" height="112" />
       <img class="hero-symbol on-light" src={`${basePath}/brand/symbol-geo-on-light.svg`} alt="" width="112" height="112" />
-      <p class="status"><span>Experimental</span> Alpha {version()} · MIT · no release published</p>
+      <p class="status"><span>Experimental</span> Alpha · MIT · Linux</p>
       <h1 id="_top">Engineering the <em>agentic era.</em></h1>
       <p class="tagline">Your AI. Your workflow. Our engineering foundation.</p>
-      <p class="lead"><strong>Simple outside. Rigorous inside.</strong> KUWAKEN is a Lightweight Deterministic Agentic Engineering Orchestrator for native AI coding CLIs.</p>
+      <p class="lead"><strong>Simple outside. Rigorous inside.</strong> Use your favorite AI coding agent. You decide what can change, and you check the result before you ship.</p>
       <p class="actions">
         <a class="button primary" href={page('getting-started')}>Get Started</a>
         <a class="button github" href={repoUrl}>
@@ -38,108 +36,50 @@ const lifecycle = [
           GitHub
         </a>
       </p>
-      <ul class="hero-pills" aria-label="Core architectural properties">
-        <li>Governed</li><li>Verifiable</li><li>Native</li><li>Lightweight</li>
-      </ul>
     </div>
     <Demo />
     <Tabs />
   </section>
 
   <section aria-labelledby="lifecycle" class="band" data-animate="sequence">
-    <p class="eyebrow plan">How it works</p>
-    <h2 id="lifecycle">Maximum reliable autonomy. You keep the decision.</h2>
-    <p class="intro">{problem().replace(/\.\.$/, '.')} KUWAKEN adds Bound–Observe–Verify (BOV), progressive engineering knowledge, risk-based autonomy, and deterministic post-execution verification around the coding agent you already use — without replacing it or acting as an OS sandbox.</p>
+    <h2 id="lifecycle">You stay in control.</h2>
+    <p class="intro">{problem().replace(/\.\.$/, '.')} KUWAKEN puts a clear agreement around the work.</p>
     <BoundsDiagram />
-    <ol class="lifecycle">
-      {lifecycle.map(([name, text], i) => (
-        <li class={`phase phase-${i + 1}`}><span class="step-num" aria-hidden="true">0{i + 1}</span><h3>{name}</h3><p>{text}</p></li>
+    <ol class="lifecycle benefits">
+      {benefits.map(([name, text], i) => (
+        <li class={`phase phase-${(i % 3) + 1}`}><h3>{name}</h3><p>{text}</p></li>
       ))}
     </ol>
-    <p class="note">Today, work is human-supervised (<code>POLICY_ONLY</code>). Current baseline on Linux x86_64: Python 3.9 &amp; 3.14 deterministic CI, 0 runtime dependencies, reproducible offline wheels, ST-03 minimum live observation across 4 CLIs, scoped human clean-room G3/G10 (<code>e0ef88c1</code>), S3 disposable local-delivery E2E PASS (Codex 0.174.0; GitHub mission automation not tested), and first assisted self-dogfooding change (S4, partial orchestration). Deep qualification: not run. <button type="button" data-replay hidden>Replay</button></p>
+    <p class="note"><button type="button" data-replay hidden>Replay</button></p>
   </section>
 
-  <section aria-labelledby="use-cases" data-animate="reveal">
-    <p class="eyebrow build">Use cases</p>
-    <h2 id="use-cases">Real work, with its evidence stated</h2>
-    <UseCases />
-    <Tabs />
-  </section>
-
-  <section class="split band" aria-labelledby="proof" data-animate="reveal">
+  <section class="split" aria-labelledby="try" data-animate="reveal">
     <div>
-      <p class="eyebrow verify">Evidence</p>
-      <h2 id="proof">A claim you can check.</h2>
-      <p>The verifier compares the report with the repository. Excerpts of real output from the bounded example.</p>
-      <p><a href={`${page('examples')}#verification`}>See the full example</a></p>
-    </div>
-    <Outcome />
-  </section>
-
-  <section aria-labelledby="ecosystem" data-animate="reveal">
-    <p class="eyebrow plan">Ecosystem</p>
-    <h2 id="ecosystem">Works around your agent, not instead of it</h2>
-    <p class="intro">Your agent writes the code. KUWAKEN is not a plugin and does not run it. Evidence differs by agent:</p>
-    <Ecosystem />
-  </section>
-
-  <section class="split band" aria-labelledby="try" data-animate="reveal">
-    <div>
-      <p class="eyebrow verify">Try it</p>
-      <h2 id="try">From clone to install</h2>
+      <h2 id="try">Try it</h2>
       <p>Linux, Python 3.9+ and Git. Built from source; nothing is published to a package index.</p>
-      <p><a href={page('installation')}>Full installation guide</a></p>
+      <p><a href={page('installation')}>Install the CLI</a></p>
     </div>
     <div class="try">
       <h3>Run a real example</h3>
       <CodeBlock code={attempt} />
-      <p class="note">Runs the five tests of the repaired bug-fix example. Nothing is installed.</p>
-      <details class="more">
-        <summary><span>Install the CLI and connect your agent</span></summary>
-        <ol class="steps">
-          <li>
-            <h3>Build the wheel</h3>
-            <CodeBlock code={build} />
-            <p class="note">Replace <code>&lt;reviewed-commit&gt;</code> with the commit you reviewed.</p>
-          </li>
-          <li>
-            <h3>Install it</h3>
-            <CodeBlock code={install(2)} />
-          </li>
-          <li>
-            <h3>Connect your agent</h3>
-            <InstallSelector />
-          </li>
-        </ol>
-      </details>
+      <p class="note">Runs the tests of a small repaired bug. Nothing is installed.</p>
     </div>
   </section>
 
-  <section aria-labelledby="documentation" data-animate="reveal">
-    <h2 id="documentation">Documentation</h2>
+  <section aria-labelledby="documentation" class="band" data-animate="reveal">
+    <h2 id="documentation">Works with your agent</h2>
+    <p class="intro">KUWAKEN is not a plugin and does not run it. It checks Git changes after the work, so it is not a sandbox. Claude Code, Codex, Antigravity and Copilot CLI have been observed on Linux. <a href={page('compatibility')}>See exactly what was tested</a>.</p>
     <ul class="docs">
       {docsPages.map((d) => (
-        <li><a href={page(d.slug)}><strong>{d.label}</strong><span>{d.summary}</span></a></li>
+        <li><a href={page(d.slug)}><strong>{d.label}</strong></a></li>
       ))}
     </ul>
-  </section>
-
-  <section aria-labelledby="support" class="band support-band" data-animate="reveal">
-    <div class="support-card">
-      <p class="eyebrow plan">Community</p>
-      <h2 id="support">Support KUWAKEN</h2>
-      <p class="intro">KUWAKEN is an independent open-source project in experimental alpha. Financial sponsorship is not yet enabled.</p>
-      <p class="note">You can help today by testing the <a href={page('getting-started')}>quickstart</a> on Linux, reporting friction in <a href={`${repoUrl}/issues`}>GitHub Issues</a>, reviewing <a href={doc('CONTRIBUTING.md')}>contribution guidelines</a>, or auditing <a href={doc('SECURITY.md')}>security boundaries</a>.</p>
-    </div>
   </section>
 </div>
 <Motion />
 
 <style>
-  .support-band .note {
-    margin-top: 0.75rem;
-  }
-  .support-band a {
-    color: var(--sl-color-text-accent);
+  .home .lifecycle.benefits {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
   }
 </style>
