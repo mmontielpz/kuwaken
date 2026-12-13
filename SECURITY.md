@@ -1,6 +1,6 @@
 # Security
 
-KUWAKEN contains an Agentic Engineering Framework, governance contracts, and a deterministic offline CLI verifier. It does not enforce agent permissions or provide a security boundary. Use repository access controls, tool permissions, and human review.
+KUWAKEN is a lightweight, provider-agnostic Agentic Engineering Framework: governance contracts, an Agent Skill and a deterministic offline CLI verifier. Its security boundary is policy only. It does not enforce agent permissions or provide a security boundary. Use repository access controls, tool permissions, and human review.
 
 ## What is and is not enforced
 

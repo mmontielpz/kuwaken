@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "If you refer to this software, cite it with this record and name the commit you used. There is no release, DOI or publication yet."
 title: "KUWAKEN"
-abstract: "Experimental open-source Agentic Engineering Framework (formerly FORGI / AI-SDLC Lite) providing a universal coding agent Skill, risk-based governance, and offline deterministic post-execution scope verification."
+abstract: "A lightweight, provider-agnostic Agentic Engineering Framework for governed and verifiable development with native AI coding agents. Experimental Alpha; formerly FORGI / AI-SDLC Lite."
 type: software
 authors:
   - name: "KUWAKEN contributors"
