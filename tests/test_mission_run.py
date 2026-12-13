@@ -3323,7 +3323,9 @@ class MissionCheckScopeTests(unittest.TestCase):
         closure_path.unlink()
         with run.ClosureJournal(closure_path, legacy['repository'], self.repo) as cj:
             cj.append('accept', grant_sha256=legacy['digest'], candidate=legacy['candidate_sha'])
+            cj.append('begin', grant_sha256=legacy['digest'], step='ready')
             cj.append('done', grant_sha256=legacy['digest'], step='ready', value='ready')
+            cj.append('begin', grant_sha256=legacy['digest'], step='merge')
             cj.append('done', grant_sha256=legacy['digest'], step='merge', value=MERGE)
 
         # Resume closes using required_checks + live policy and NEVER fabricates or rewrites acceptance.json.
@@ -3422,9 +3424,13 @@ class MissionCheckScopeTests(unittest.TestCase):
         closure_path.unlink()
         with run.ClosureJournal(closure_path, accepted['repository'], self.repo) as cj:
             cj.append('accept', grant_sha256=accepted['digest'], candidate=accepted['candidate_sha'])
+            cj.append('begin', grant_sha256=accepted['digest'], step='ready')
             cj.append('done', grant_sha256=accepted['digest'], step='ready', value='ready')
+            cj.append('begin', grant_sha256=accepted['digest'], step='merge')
             cj.append('done', grant_sha256=accepted['digest'], step='merge', value=MERGE)
+            cj.append('begin', grant_sha256=accepted['digest'], step='trunk_verify')
             cj.append('done', grant_sha256=accepted['digest'], step='trunk_verify', value=MERGE)
+            cj.append('begin', grant_sha256=accepted['digest'], step='receipt')
             cj.append('done', grant_sha256=accepted['digest'], step='receipt',
                       value=fx_sha(receipt_path))
         code, mismatched, _ = resume_mission()
@@ -3508,9 +3514,13 @@ class MissionCheckScopeTests(unittest.TestCase):
                 closure_path.unlink()
                 with run.ClosureJournal(closure_path, accepted['repository'], self.repo) as cj:
                     cj.append('accept', grant_sha256=accepted['digest'], candidate=accepted['candidate_sha'])
+                    cj.append('begin', grant_sha256=accepted['digest'], step='ready')
                     cj.append('done', grant_sha256=accepted['digest'], step='ready', value='ready')
+                    cj.append('begin', grant_sha256=accepted['digest'], step='merge')
                     cj.append('done', grant_sha256=accepted['digest'], step='merge', value=MERGE)
+                    cj.append('begin', grant_sha256=accepted['digest'], step='trunk_verify')
                     cj.append('done', grant_sha256=accepted['digest'], step='trunk_verify', value=MERGE)
+                    cj.append('begin', grant_sha256=accepted['digest'], step='receipt')
                     cj.append('done', grant_sha256=accepted['digest'], step='receipt', value=fx_sha(receipt_path))
                 before_muts = list(self.host.mutations)
                 code, blocked, _ = self.invoke('resume', '--repo', str(self.repo), '--mission', str(self.directory))
@@ -3572,6 +3582,89 @@ class MissionCheckScopeTests(unittest.TestCase):
         receipt_path.chmod(0o600)
         code, ok_post, _ = self.invoke('resume', '--repo', str(self.repo), '--mission', str(self.directory))
         self.assertEqual((code, ok_post['phase'], ok_post['retirement']), (0, 'CLOSED', 'RETIRED'), ok_post)
+
+    def test_s2_dir_fsync_closure_journal_order_and_aud04_replacements(self):
+        """S2 (M-CORE-MIN-01): _write fsyncs parent dir; ClosureJournal enforces begin->done & step order; AUD-04 refuses replacement refs before closure mutations."""
+        # 1. Parent-directory fsync after atomic replacement in mission_run._write:
+        target = self.directory / 'probe.json'
+        self.directory.mkdir(parents=True, exist_ok=True)
+        fsync_dirs = []
+        orig_fsync_dir = getattr(run.m, '_fsync_dir', None)
+        self.assertIsNotNone(orig_fsync_dir, 'mission._fsync_dir helper required')
+
+        def track_dir(path):
+            fsync_dirs.append(Path(path))
+            return orig_fsync_dir(path)
+
+        with patch.object(run.m, '_fsync_dir', side_effect=track_dir):
+            run._write(target, b'{"ok":true}\n')
+        self.assertEqual(fsync_dirs, [self.directory])
+
+        # 2. ClosureJournal enforces begin-before-done and ordered step transitions (ready -> merge -> trunk_verify -> receipt -> retire):
+        grant_sha = 'a' * 64
+        cand_sha = 'b' * 40
+        for label, bad_events in (
+            ('done without begin', [('done', 'ready', 'ready')]),
+            ('merge begin before ready done', [('begin', 'merge', None)]),
+            ('merge begin while ready only begun', [('begin', 'ready', None), ('begin', 'merge', None)]),
+            ('retire begin before receipt done', [
+                ('begin', 'ready', None), ('done', 'ready', 'ready'),
+                ('begin', 'merge', None), ('done', 'merge', MERGE),
+                ('begin', 'trunk_verify', None), ('done', 'trunk_verify', MERGE),
+                ('begin', 'retire', None),
+            ]),
+            ('receipt done without receipt begin', [
+                ('begin', 'ready', None), ('done', 'ready', 'ready'),
+                ('begin', 'merge', None), ('done', 'merge', MERGE),
+                ('begin', 'trunk_verify', None), ('done', 'trunk_verify', MERGE),
+                ('done', 'receipt', 'c' * 64),
+            ]),
+        ):
+            with self.subTest(journal_case=label):
+                jp = self.directory / f'bad-{abs(hash(label))}.jsonl'
+                with run.ClosureJournal(jp, self.request['repository'], self.repo) as cj:
+                    cj.append('accept', grant_sha256=grant_sha, candidate=cand_sha)
+                    with self.assertRaisesRegex(d.Rejected, '^JOURNAL_INVALID$'):
+                        for ev, step, val in bad_events:
+                            if ev == 'begin':
+                                cj.append('begin', grant_sha256=grant_sha, step=step)
+                            else:
+                                cj.append('done', grant_sha256=grant_sha, step=step, value=val)
+
+        # Valid full ordered sequence succeeds:
+        good_jp = self.directory / 'good-order.jsonl'
+        with run.ClosureJournal(good_jp, self.request['repository'], self.repo) as cj:
+            cj.append('accept', grant_sha256=grant_sha, candidate=cand_sha)
+            for step, val in (('ready', 'ready'), ('merge', MERGE), ('trunk_verify', MERGE),
+                              ('receipt', 'c' * 64), ('retire', 'absent')):
+                cj.append('begin', grant_sha256=grant_sha, step=step)
+                cj.append('done', grant_sha256=grant_sha, step=step, value=val)
+
+        # 3. AUD-04: Loose and packed replacement refs MUST be refused before ANY closure mutation (ready, merge, retire):
+        for packed in (False, True):
+            with self.subTest(aud04_packed=packed):
+                self.fresh()
+                self.grant()
+                self.host.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
+                self.host.candidate_runs = {'ci-gate': ('completed', 'success')}
+                self.host.trunk = {'ci-gate': ('completed', 'success')}
+                code, delivered, _ = self.here('resume', '--message', 'Change a')
+                self.assertEqual((code, delivered['phase']), (0, 'AWAITING_GATE_2'), delivered)
+                head = self.git('rev-parse', 'HEAD').strip()
+                tree = self.git('rev-parse', head + '^{tree}').strip()
+                substitute = self.git('commit-tree', tree, '-m', 'substitute').strip()
+                self.git('update-ref', f'refs/replace/{head}', substitute)
+                if packed:
+                    self.git('pack-refs', '--all')
+                    rep_dir = self.repo / '.git' / 'refs' / 'replace'
+                    if rep_dir.is_dir():
+                        rep_dir.rmdir()
+                    self.assertFalse(rep_dir.exists())
+                before_muts = list(self.host.mutations)
+                code, blocked, _ = self.accept()
+                self.assertEqual((code, blocked['phase'], blocked['reasons'], self.host.mutations),
+                                 (2, 'BLOCKED', ['UNSAFE_GIT_STATE'], before_muts), blocked)
+                self.assertFalse((self.directory / 'closure-receipt.json').exists())
 
 
 def fx_sha(path):

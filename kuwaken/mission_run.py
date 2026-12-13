@@ -103,10 +103,13 @@ class ClosureJournal(Journal):
             return
         step = entry['step']
         d.require(step in self.STEPS and status.get(step) != 'done', 'JOURNAL_INVALID')
+        idx = self.STEPS.index(step)
+        d.require(all(status.get(prev) == 'done' for prev in self.STEPS[:idx]), 'JOURNAL_INVALID')
         if event == 'begin':
             d.require(step not in status, 'JOURNAL_INVALID')
             status[step] = 'begun'
         else:
+            d.require(status.get(step) == 'begun', 'JOURNAL_INVALID')
             status[step] = 'done'
 
 
@@ -184,7 +187,7 @@ def _names(attempt):
 # ---- private files ----
 
 def _write(path, data):
-    """Atomic private replacement."""
+    """Atomic private single-file replacement with parent-directory fsync."""
     fd, name = tempfile.mkstemp(prefix='.mission-', dir=str(path.parent))
     try:
         with os.fdopen(fd, 'wb') as stream:
@@ -192,6 +195,7 @@ def _write(path, data):
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(name, str(path))
+        m._fsync_dir(path.parent)
     finally:
         Path(name).unlink(missing_ok=True)
 
@@ -984,7 +988,13 @@ class Closure:
 
     def _done(self, step, value):
         if not self._events('done', step):
+            if not self._events('begin', step):
+                self._append('begin', step=step)
             self._append('done', step=step, value=value)
+
+    def _check_replacements(self):
+        git_dir = Path(os.path.normpath(os.path.join(str(self.repo), _line(self.repo, 'rev-parse', '--git-common-dir'))))
+        refuse_replacements(git_dir, lambda *args: _git(self.repo, *args))
 
     def step(self, name, observe, guard, mutate):
         """Observe, and mutate once only when no attempt was ever recorded. Nothing is replayed."""
@@ -996,6 +1006,7 @@ class Closure:
         d.require(not self._events('done', name), 'CLOSURE_STATE_REGRESSED')
         d.require(not self._events('begin', name), 'CLOSURE_OUTCOME_UNRESOLVED')
         d.require(self.clock() < self.accepted['expires_at'], 'GRANT_EXPIRED')
+        self._check_replacements()
         guard()
         self._append('begin', step=name)
         cause = None
@@ -1013,6 +1024,7 @@ class Closure:
 
     def run(self):
         d.require(not self.journal.failed, 'JOURNAL_APPEND_FAILED')  # before any read or launch: recorded steps may be unconfirmed
+        self._check_replacements()
         accepted, request = self.accepted, self.request
         candidate, number = accepted['candidate_sha'], accepted['pr_number']
         remote = native.NativeRemote(self.repo, request, str(self.directory))

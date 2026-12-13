@@ -539,9 +539,25 @@ record and may hold a credential able to merge without it. Branch rules, native
 provider restrictions and independent review requirements are unchanged, and the
 receipt records independent review as `NOT_RUN`. The mission directory keeps the
 sealed plan, journals, observations and `MANIFEST.sha256`; none of these
-authenticates execution. If Gate 1 capture is interrupted before `context.json`
-exists, capture again in a new directory. Merge queues, auto-merge, signed commits
-and multi-line commit messages are unsupported.
+authenticates execution. Gate 1 capture uses an ordered commit-marker protocol
+(not an atomic multi-file transaction): `grant.json` is written, `fsync`ed, and
+its parent directory `fsync`ed before the durable `grant` commit event is appended
+to `mission.jsonl` and its parent directory `fsync`ed. An interruption before
+the journal commit event leaves an uncommitted orphaned `grant.json` that fails
+closed (`GRANT_MISSING`/`GRANT_ALTERED`) and never establishes authorization;
+capture again in a fresh mission directory. Single-file private replacements
+(`_write`) `fsync` both the temp file and parent directory. `ClosureJournal`
+enforces `begin` before `done` and ordered progression (`ready -> merge ->
+trunk_verify -> receipt -> retire`), and `Closure` refuses loose or packed Git
+replacement refs (`refs/replace`) before any closure mutation. Under experimental
+`SUPERVISED / POLICY_ONLY` operation, documented manual recovery applies for a
+single cooperating operator running one active mission per workspace and state
+directory with known runtime identity: reconcile read-only (`git ls-remote`,
+`gh pr list`/`view`) before any further remote mutation, never automatically
+replay ambiguous operations or open a new mission to bypass unresolved remote
+state, and stop on unexpected permissions, refs, identity, or persistence
+anomalies. Merge queues, auto-merge, signed commits and multi-line commit
+messages are unsupported.
 
 ## Claude Code native adapter (fixtures only)
 
