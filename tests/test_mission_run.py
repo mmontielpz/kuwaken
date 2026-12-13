@@ -72,7 +72,22 @@ class LifecycleDouble(fx.HostedDouble):
             return super().run(tool, args, **kwargs)
         return subprocess.CompletedProcess(args, 0, b'', b'')
 
+    def _rollup_rows(self):
+        rows = super()._rollup_rows()
+        seen = {r['name'] for r in rows}
+        for name, (status, conclusion) in self.candidate_runs.items():
+            if name not in seen:
+                rows.append({
+                    '__typename': 'CheckRun', 'name': name,
+                    'status': status.upper() if isinstance(status, str) else status,
+                    'conclusion': conclusion.upper() if isinstance(conclusion, str) else conclusion,
+                    'detailsUrl': self._check_link(name),
+                })
+        return rows
+
     def gh_json(self, *args):
+        if args[:2] == ('pr', 'view') and args[-1] == 'headRefOid,statusCheckRollup':
+            return {'headRefOid': self.pr['headRefOid'], 'statusCheckRollup': self._rollup_rows()}
         if args[:2] == ('pr', 'view'):
             row = dict(self.pr, isDraft=self.draft, state='MERGED' if self.merged else self.pr['state'],
                        mergeCommit={'oid': self.merged} if self.merged else None)
@@ -81,6 +96,11 @@ class LifecycleDouble(fx.HostedDouble):
             return self.open_rows
         if args[0] == 'api':
             path = args[1].split('/', 3)[3]
+            if path.startswith('rules/branches/'):
+                if self.rules_pages is not None:
+                    return self.rules_pages(path)
+                return [{'type': 'required_status_checks',
+                         'parameters': {'required_status_checks': [{'context': 'ci-gate', 'integration_id': 15368}]}}]
             if path.startswith('git/commits/'):
                 return {'sha': MERGE, 'tree': {'sha': self.tree}, 'parents': [{'sha': p} for p in self.parents]}
             if path.startswith('compare/'):
@@ -99,10 +119,15 @@ class LifecycleDouble(fx.HostedDouble):
                 checks = {**self.candidate_runs, **self.security}
             head = path.split('/')[1]  # the commit the rows are read for
             self.reads.append(path)
-            rows = [{'name': n, 'status': s, 'conclusion': c, 'head_sha': head} for n, (s, c) in checks.items()]
+            app = {'slug': 'github-actions', 'id': 15368}
+            rows = [{'id': self._check_id(n), 'name': n, 'status': s, 'conclusion': c, 'head_sha': head,
+                     'html_url': self._check_link(n), 'details_url': self._check_link(n), 'app': app}
+                    for n, (s, c) in checks.items()]
             if path.startswith('commits/' + MERGE + '/'):
                 self.merge_reads += 1
-                rows += [{'name': n, 'status': s, 'conclusion': c, 'head_sha': head}
+                rows += [{'id': self._check_id(n) + 1000000, 'name': n, 'status': s, 'conclusion': c,
+                          'head_sha': head, 'html_url': self._check_link(n), 'details_url': self._check_link(n),
+                          'app': app}
                          for n, s, c in self.trunk_namesakes]
             return {'total_count': len(rows), 'check_runs': rows}
         return super().gh_json(*args)
@@ -1161,8 +1186,8 @@ class LifecycleTests(unittest.TestCase):
         self.delivered()
         real = self.host.ci
 
-        def drifting(number):  # the pull request head moves while `gh pr checks` is read, after the first observation
-            value = real(number)
+        def drifting(number, sha=None, policy=None):  # the pull request head moves while `gh pr checks` is read, after the first observation
+            value = real(number, sha=sha, policy=policy)
             self.host.pr['headRefOid'] = 'f' * 40
             return value
         with patch.object(self.host, 'ci', drifting):
@@ -2018,12 +2043,14 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(result['reasons'], ['TRUNK_CHECK_AMBIGUOUS'], result)
         self.assertFalse((self.guided_directory / 'closure-receipt.json').exists())
 
-    def test_namesake_handling_without_trunk_names_is_unchanged(self):
+    def test_trunk_closure_consistently_refuses_namesakes_without_explicit_trunk_names(self):
         self.host.trunk_namesakes = [('ci-gate', 'completed', 'success')]
         self.host.security = {'CodeQL': ('completed', 'success')}
         self.host.trunk['CodeQL'] = ('completed', 'success')
         code, result, _ = self.guided()
-        self.assertEqual((code, result.get('phase')), (0, 'CLOSED'), result)
+        self.assertEqual((code, result.get('phase'), result.get('reasons')),
+                         (2, 'BLOCKED', ['TRUNK_CHECK_AMBIGUOUS']), result)
+        self.assertFalse((self.guided_directory / 'closure-receipt.json').exists())
 
     def test_trunk_names_do_not_weaken_candidate_security(self):
         for state, expected in ((('completed', 'failure'), 'CI_FAILED'), (None, 'AWAITING_SECURITY_CHECKS')):
@@ -3092,6 +3119,459 @@ class MissionPrepareTests(unittest.TestCase):
         self.assertEqual((code, recovered['phase'], recovered['checkout_state'], recovered['baseline_state']),
                          (0, 'PREPARED', 'REUSED', 'CREATED'), recovered)
         self.assertTrue((mission_c / 'baseline.json').is_file())
+
+
+class MissionCheckScopeTests(unittest.TestCase):
+    """End-to-end regressions for MISSION-CHECK-SCOPE-01."""
+
+    git = LifecycleTests.git
+    setUp = LifecycleTests.setUp
+    invoke = LifecycleTests.invoke
+    here = LifecycleTests.here
+    grant = LifecycleTests.grant
+    delivered = LifecycleTests.delivered
+    accept = LifecycleTests.accept
+    blocked = LifecycleTests.blocked
+    fresh = LifecycleTests.fresh
+
+    def test_mission_check_scope_01_accepts_and_closes_when_non_ruleset_checks_pass_on_exact_sha(self):
+        self.grant('--check', 'Analyze (actions)', '--check', 'Analyze (python)')
+        self.host.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
+        self.host.candidate_runs = {
+            'ci-gate': ('completed', 'success'),
+            'Analyze (actions)': ('completed', 'success'),
+            'Analyze (python)': ('completed', 'success'),
+        }
+        self.host.trunk = dict(self.host.candidate_runs)
+        code, result, _ = self.here('resume', '--message', 'Change a')
+        self.assertEqual((code, result['phase'], result['ci']), (0, 'AWAITING_GATE_2', 'CI_PASS'), result)
+        code, closed, _ = self.accept()
+        self.assertEqual((code, closed['phase']), (0, 'CLOSED'), closed)
+        self.assertTrue((self.directory / 'closure-receipt.json').is_file())
+
+    def test_mission_check_scope_01_blocks_unauthorized_producer_and_pending_non_ruleset_check(self):
+        self.grant('--check', 'Analyze (python)')
+        self.host.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
+        self.host.candidate_runs = {
+            'ci-gate': ('completed', 'success'),
+            'Analyze (python)': ('in_progress', None),
+        }
+        code, pending, _ = self.here('resume', '--message', 'Change a')
+        self.assertEqual((code, pending['phase'], pending['ci']), (1, 'AWAITING_CI', 'CI_PENDING'), pending)
+        self.blocked('REQUIRED_CHECKS_PENDING', 'accept')
+
+        # Now Analyze (python) passes, but from an unauthorized producer: must be refused.
+        self.host.candidate_runs['Analyze (python)'] = ('completed', 'success')
+        real_gh = self.host.gh_json
+
+        def spoofed(*args):
+            value = real_gh(*args)
+            if args[0] == 'api' and '/check-runs' in args[1]:
+                for row in value['check_runs']:
+                    if row['name'] == 'Analyze (python)':
+                        row['app'] = {'slug': 'spoof-ci', 'id': 424242}
+                    else:
+                        row['app'] = {'slug': 'github-actions', 'id': 15368}
+            return value
+
+        with patch.object(self.host, 'gh_json', side_effect=spoofed):
+            self.blocked('CHECK_PRODUCER_UNAUTHORIZED', 'accept')
+
+        # Duplicate check run on exact candidate SHA must also be rejected as ambiguous.
+        def duplicated(*args):
+            value = real_gh(*args)
+            if args[0] == 'api' and '/check-runs' in args[1]:
+                value = copy.deepcopy(value)
+                value['check_runs'].append(dict(value['check_runs'][0]))
+                value['total_count'] = len(value['check_runs'])
+            return value
+
+        with patch.object(self.host, 'gh_json', side_effect=duplicated):
+            self.blocked('TRUNK_CHECK_AMBIGUOUS', 'accept')
+
+    def test_f4_consistent_pre_merge_and_post_merge_ruleset_and_classic_ci_policy(self):
+        """F4 (Option B): Acceptance snapshots branch policy; closure evaluates union of accepted + live policy on exact merge SHA."""
+        self.grant()  # Grant only names ci-gate; branch ruleset also requires ruleset-only-gate (15368).
+        self.host.rules_pages = lambda _path: [{
+            'type': 'required_status_checks',
+            'parameters': {'required_status_checks': [
+                {'context': 'ci-gate', 'integration_id': 15368},
+                {'context': 'ruleset-only-gate', 'integration_id': 15368},
+            ]},
+        }]
+        self.host.ci_rows = [
+            {'name': 'ci-gate', 'bucket': 'pass'},
+            {'name': 'ruleset-only-gate', 'bucket': 'pass'},
+        ]
+        self.host.candidate_runs = {
+            'ci-gate': ('completed', 'success'),
+            'ruleset-only-gate': ('completed', 'success'),
+        }
+        # Trunk merge commit is MISSING ruleset-only-gate: must NOT close!
+        self.host.trunk = {'ci-gate': ('completed', 'success')}
+        code, result, _ = self.here('resume', '--message', 'Change a')
+        self.assertEqual((code, result['phase'], result['ci']), (0, 'AWAITING_GATE_2', 'CI_PASS'), result)
+        code, awaiting, _ = self.accept()
+        self.assertEqual((code, awaiting['phase'], awaiting['checks']['ruleset-only-gate']),
+                         (1, 'AWAITING_TRUNK_CHECKS', 'pending'), awaiting)
+        self.assertFalse((self.directory / 'closure-receipt.json').exists())
+        accepted_doc = d.load(self.directory / 'acceptance.json')
+        self.assertEqual(accepted_doc['branch_check_policy'],
+                         {'ci-gate': 15368, 'ruleset-only-gate': 15368})
+
+        # Policy REMOVAL after acceptance MUST NOT weaken closure: even if live ruleset drops ruleset-only-gate,
+        # closure still enforces the accepted snapshot and stays AWAITING_TRUNK_CHECKS.
+        self.host.rules_pages = lambda _path: [{
+            'type': 'required_status_checks',
+            'parameters': {'required_status_checks': [{'context': 'ci-gate', 'integration_id': 15368}]},
+        }]
+        code, still_awaiting, _ = self.here('resume')
+        self.assertEqual((code, still_awaiting['phase'], still_awaiting['checks']['ruleset-only-gate']),
+                         (1, 'AWAITING_TRUNK_CHECKS', 'pending'), still_awaiting)
+        self.assertFalse((self.directory / 'closure-receipt.json').exists())
+
+        # Policy ADDITION after acceptance is also enforced (union of accepted + live policy).
+        self.host.trunk['ruleset-only-gate'] = ('completed', 'success')
+        self.host.rules_pages = lambda _path: [{
+            'type': 'required_status_checks',
+            'parameters': {'required_status_checks': [
+                {'context': 'ci-gate', 'integration_id': 15368},
+                {'context': 'added-after-accept', 'integration_id': 15368},
+            ]},
+        }]
+        code, added_wait, _ = self.here('resume')
+        self.assertEqual((code, added_wait['phase'], added_wait['checks']['added-after-accept']),
+                         (1, 'AWAITING_TRUNK_CHECKS', 'pending'), added_wait)
+        self.assertFalse((self.directory / 'closure-receipt.json').exists())
+
+        # Integration ID CHANGE (15368 -> 57789 conflict) after acceptance MUST fail closed!
+        self.host.rules_pages = lambda _path: [{
+            'type': 'required_status_checks',
+            'parameters': {'required_status_checks': [
+                {'context': 'ci-gate', 'integration_id': 15368},
+                {'context': 'ruleset-only-gate', 'integration_id': 57789},
+            ]},
+        }]
+        code, conflict, _ = self.here('resume')
+        self.assertEqual((code, conflict['phase'], conflict['reasons']),
+                         (2, 'BLOCKED', ['CHECK_PRODUCER_UNAUTHORIZED']), conflict)
+        self.assertFalse((self.directory / 'closure-receipt.json').exists())
+
+        # Restore original policy; wrong producer on trunk ruleset-only-gate -> CHECK_PRODUCER_UNAUTHORIZED.
+        self.host.rules_pages = lambda _path: [{
+            'type': 'required_status_checks',
+            'parameters': {'required_status_checks': [
+                {'context': 'ci-gate', 'integration_id': 15368},
+                {'context': 'ruleset-only-gate', 'integration_id': 15368},
+            ]},
+        }]
+        real_gh = self.host.gh_json
+
+        def wrong_trunk_producer(*args):
+            value = real_gh(*args)
+            if args[0] == 'api' and '/check-runs' in args[1]:
+                for row in value['check_runs']:
+                    if row['name'] == 'ruleset-only-gate':
+                        row['app'] = {'slug': 'github-advanced-security', 'id': 57789}
+            return value
+
+        with patch.object(self.host, 'gh_json', side_effect=wrong_trunk_producer):
+            code, blocked, _ = self.here('resume')
+        self.assertEqual((code, blocked['phase'], blocked['reasons']),
+                         (2, 'BLOCKED', ['CHECK_PRODUCER_UNAUTHORIZED']), blocked)
+        self.assertFalse((self.directory / 'closure-receipt.json').exists())
+
+        # Post-merge verification checks exact merge commit identity (candidate SHA in check-runs response -> rejected!).
+        def wrong_merge_sha(*args):
+            value = real_gh(*args)
+            if args[0] == 'api' and '/check-runs' in args[1]:
+                value = copy.deepcopy(value)
+                for row in value['check_runs']:
+                    row['head_sha'] = accepted_doc['candidate_sha']
+            return value
+
+        with patch.object(self.host, 'gh_json', side_effect=wrong_merge_sha):
+            code, bad_sha, _ = self.here('resume')
+        self.assertEqual((code, bad_sha['phase'], bad_sha['reasons']),
+                         (2, 'BLOCKED', ['GH_RESPONSE_INVALID']), bad_sha)
+        self.assertFalse((self.directory / 'closure-receipt.json').exists())
+
+        # Trunk merge commit with valid unique ci-gate + ruleset-only-gate (15368) closes cleanly.
+        code, closed, _ = self.here('resume')
+        self.assertEqual((code, closed['phase']), (0, 'CLOSED'), closed)
+        self.assertTrue((self.directory / 'closure-receipt.json').is_file())
+
+    def test_f4_legacy_acceptance_without_policy_snapshot_stays_compatible_without_migration(self):
+        """Legacy kuwaken-acceptance/1 records without branch_check_policy load unchanged and still enforce live policy."""
+        self.grant()
+        self.host.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
+        self.host.candidate_runs = {'ci-gate': ('completed', 'success')}
+        self.host.trunk = {'ci-gate': ('in_progress', None)}
+        code, result, _ = self.here('resume', '--message', 'Change a')
+        self.assertEqual((code, result['phase']), (0, 'AWAITING_GATE_2'), result)
+        code, awaiting, _ = self.accept()
+        self.assertEqual((code, awaiting['phase']), (1, 'AWAITING_TRUNK_CHECKS'), awaiting)
+
+        # Rewrite acceptance.json & closure.jsonl accept digest to simulate a genuine pre-snapshot kuwaken-acceptance/1 record.
+        acc_path = self.directory / 'acceptance.json'
+        legacy = d.load(acc_path)
+        legacy.pop('branch_check_policy', None)
+        legacy['digest'] = d.digest({k: v for k, v in legacy.items() if k != 'digest'})
+        legacy_bytes = d.canonical(legacy) + b'\n'
+        acc_path.write_bytes(legacy_bytes)
+        closure_path = self.directory / 'closure.jsonl'
+        closure_path.unlink()
+        with run.ClosureJournal(closure_path, legacy['repository'], self.repo) as cj:
+            cj.append('accept', grant_sha256=legacy['digest'], candidate=legacy['candidate_sha'])
+            cj.append('done', grant_sha256=legacy['digest'], step='ready', value='ready')
+            cj.append('done', grant_sha256=legacy['digest'], step='merge', value=MERGE)
+
+        # Resume closes using required_checks + live policy and NEVER fabricates or rewrites acceptance.json.
+        self.host.trunk = {'ci-gate': ('completed', 'success')}
+        code, closed, _ = self.here('resume')
+        self.assertEqual((code, closed['phase']), (0, 'CLOSED'), closed)
+        self.assertEqual(acc_path.read_bytes(), legacy_bytes)
+        self.assertNotIn('branch_check_policy', d.load(acc_path))
+
+    def test_i1_gate2_observes_policy_once_and_persists_exact_verified_snapshot(self):
+        """I1 (F3a/F4): _acceptable observes branch policy once and passes that exact snapshot to ci(), commit_checks(), and acceptance.json."""
+        self.grant()
+        self.host.ci_rows = [
+            {'name': 'ci-gate', 'bucket': 'pass'},
+            {'name': 'ephemeral-gate', 'bucket': 'pass'},
+        ]
+        self.host.candidate_runs = {
+            'ci-gate': ('completed', 'success'),
+            'ephemeral-gate': ('completed', 'success'),
+        }
+        self.host.trunk = dict(self.host.candidate_runs)
+        calls = [0]
+
+        def shifting_rules(_path):
+            calls[0] += 1
+            if calls[0] <= 2:  # call 1: delivery ci(), call 2: Gate 2 _acceptable()
+                return [{'type': 'required_status_checks', 'parameters': {'required_status_checks': [
+                    {'context': 'ci-gate', 'integration_id': 15368},
+                    {'context': 'ephemeral-gate', 'integration_id': 15368},
+                ]}}]
+            # Later calls (ready/merge/trunk) see a shrunk live ruleset without ephemeral-gate.
+            return [{'type': 'required_status_checks', 'parameters': {'required_status_checks': [
+                {'context': 'ci-gate', 'integration_id': 15368},
+            ]}}]
+
+        self.host.rules_pages = shifting_rules
+        code, delivered, _ = self.here('resume', '--message', 'Change a')
+        self.assertEqual((code, delivered['phase']), (0, 'AWAITING_GATE_2'), delivered)
+        self.assertEqual(calls[0], 1)
+        code, closed, _ = self.accept()
+        self.assertEqual((code, closed['phase']), (0, 'CLOSED'), closed)
+        # Gate 2 acceptance observed branch policy ONCE (call 2), persisted the exact verified snapshot
+        # (including ephemeral-gate), and did NOT drop it due to a second read during _acceptable().
+        accepted = d.load(self.directory / 'acceptance.json')
+        self.assertEqual(accepted['branch_check_policy'],
+                         {'ci-gate': 15368, 'ephemeral-gate': 15368})
+
+    def test_i3_post_receipt_resume_validates_sealed_receipt_under_policy_drift_and_guards_retirement(self):
+        """I3 (F4): Sealed receipt survives post-closure policy additions/changes, rejects missing/altered/mismatched receipts, and preserves retirement preconditions."""
+        self.grant()
+        self.host.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
+        self.host.candidate_runs = {'ci-gate': ('completed', 'success')}
+        self.host.trunk = {'ci-gate': ('completed', 'success')}
+        code, delivered, _ = self.here('resume', '--message', 'Change a')
+        self.assertEqual((code, delivered['phase']), (0, 'AWAITING_GATE_2'), delivered)
+
+        # Accept with --retire-branch while checkout still holds feature/test: receipt seals, branch retained.
+        code, closed, _ = self.accept('--retire-branch')
+        self.assertEqual((code, closed['phase'], closed['retirement']),
+                         (0, 'CLOSED', 'RETAINED:RETIRE_BRANCH_CHECKED_OUT'), closed)
+        receipt_path = self.directory / 'closure-receipt.json'
+        sealed_bytes = receipt_path.read_bytes()
+
+        # Now live branch policy ADDS a new check and CHANGES integration_id after receipt sealing!
+        self.host.rules_pages = lambda _path: [{'type': 'required_status_checks', 'parameters': {'required_status_checks': [
+            {'context': 'ci-gate', 'integration_id': 57789},
+            {'context': 'added-after-receipt', 'integration_id': 15368},
+        ]}}]
+        # Leave feature/test so branch retirement becomes eligible (create/checkout master at base).
+        self.git('checkout', '-b', 'master', self.base)
+
+        def resume_mission():
+            return self.invoke('resume', '--repo', str(self.repo), '--mission', str(self.directory))
+
+        # Negative control 1: altered receipt on disk fails closed RECEIPT_CONFLICT; delete_ref NOT called.
+        receipt_path.write_bytes(sealed_bytes.replace(b'"CLOSED"', b'"TAMPER"'))
+        before_muts = list(self.host.mutations)
+        code, altered, _ = resume_mission()
+        self.assertEqual((code, altered['phase'], altered['reasons'], self.host.mutations),
+                         (2, 'BLOCKED', ['RECEIPT_CONFLICT'], before_muts), altered)
+
+        # Negative control 2: missing receipt on disk fails closed RECEIPT_CONFLICT; delete_ref NOT called.
+        receipt_path.unlink()
+        code, missing, _ = resume_mission()
+        self.assertEqual((code, missing['phase'], missing['reasons'], self.host.mutations),
+                         (2, 'BLOCKED', ['RECEIPT_CONFLICT'], before_muts), missing)
+
+        # Negative control 3: receipt with mismatched candidate_sha (even if journal digest matched) fails closed.
+        bad_receipt = json.loads(sealed_bytes)
+        bad_receipt['candidate_sha'] = 'f' * 40
+        bad_bytes = d.canonical(bad_receipt) + b'\n'
+        receipt_path.write_bytes(bad_bytes)
+        closure_path = self.directory / 'closure.jsonl'
+        orig_closure = closure_path.read_bytes()
+        accepted = d.load(self.directory / 'acceptance.json')
+        closure_path.unlink()
+        with run.ClosureJournal(closure_path, accepted['repository'], self.repo) as cj:
+            cj.append('accept', grant_sha256=accepted['digest'], candidate=accepted['candidate_sha'])
+            cj.append('done', grant_sha256=accepted['digest'], step='ready', value='ready')
+            cj.append('done', grant_sha256=accepted['digest'], step='merge', value=MERGE)
+            cj.append('done', grant_sha256=accepted['digest'], step='trunk_verify', value=MERGE)
+            cj.append('done', grant_sha256=accepted['digest'], step='receipt',
+                      value=fx_sha(receipt_path))
+        code, mismatched, _ = resume_mission()
+        self.assertEqual((code, mismatched['phase'], mismatched['reasons'], self.host.mutations),
+                         (2, 'BLOCKED', ['RECEIPT_CONFLICT'], before_muts), mismatched)
+
+        # Restore genuine sealed receipt & closure journal (preserving private 0600 permissions).
+        receipt_path.write_bytes(sealed_bytes)
+        receipt_path.chmod(0o600)
+        closure_path.write_bytes(orig_closure)
+        closure_path.chmod(0o600)
+
+        # Negative control 4: changed remote branch tip still refuses retirement (RETAINED:RETIRE_TIP_MOVED).
+        saved_head = self.host.remote_head
+        self.host.remote_head = 'e' * 40
+        code, moved, _ = resume_mission()
+        self.assertEqual((code, moved['phase'], moved['retirement'], self.host.mutations),
+                         (0, 'CLOSED', 'RETAINED:RETIRE_TIP_MOVED', before_muts), moved)
+        self.host.remote_head = saved_head
+
+        # Positive control: with genuine sealed receipt and valid retirement target, resume succeeds under post-closure
+        # live policy drift, leaves closure-receipt.json byte-identical, and retires the branch cleanly!
+        code, retired, _ = resume_mission()
+        self.assertEqual((code, retired['phase'], retired['retirement']), (0, 'CLOSED', 'RETIRED'), retired)
+        self.assertEqual(receipt_path.read_bytes(), sealed_bytes)
+        self.assertEqual(self.host.mutations, before_muts + ['delete'])
+
+        # Negative control 5: valid sealed receipt WITHOUT --retire-branch never authorizes retirement.
+        self.fresh()
+        self.grant()
+        self.host.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
+        self.host.candidate_runs = {'ci-gate': ('completed', 'success')}
+        self.host.trunk = {'ci-gate': ('completed', 'success')}
+        self.here('resume', '--message', 'Change a')
+        code, closed_no_retire, _ = self.accept()
+        self.assertEqual((code, closed_no_retire['phase'], closed_no_retire['retirement']),
+                         (0, 'CLOSED', 'NOT_GRANTED'), closed_no_retire)
+        self.host.rules_pages = lambda _path: [{'type': 'required_status_checks', 'parameters': {'required_status_checks': [
+            {'context': 'ci-gate', 'integration_id': 15368},
+            {'context': 'added-after-receipt', 'integration_id': 15368},
+        ]}}]
+        before_no_retire = list(self.host.mutations)
+        code, resumed_no_retire, _ = self.here('resume')
+        self.assertEqual((code, resumed_no_retire['phase'], resumed_no_retire['retirement'], self.host.mutations),
+                         (0, 'CLOSED', 'NOT_GRANTED', before_no_retire), resumed_no_retire)
+
+    def test_r5_receipt_type_exact_identity_and_pre_seal_private_mode(self):
+        """R5 (Inv1 & Inv8 / R4 Finding 3): Reject pull_request bool/float coercion on sealed resume and reject pre-existing 0644 receipt before sealing done('receipt')."""
+        # Part A: Type-exact identity on post-seal resume (pull_request: true or 1.0 MUST NOT match PR 1!).
+        self.grant()
+        real_run = self.host.run
+
+        def create_pr_1(tool, args, **kwargs):
+            res = real_run(tool, args, **kwargs)
+            if args[:2] == ['pr', 'create'] and self.host.pr is not None:
+                self.host.pr['number'] = 1
+                self.host.pr['url'] = f"{self.request['repository']}/pull/1"
+            return res
+
+        self.host.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
+        self.host.candidate_runs = {'ci-gate': ('completed', 'success')}
+        self.host.trunk = {'ci-gate': ('completed', 'success')}
+        with patch.object(self.host, 'run', side_effect=create_pr_1):
+            code, delivered, _ = self.here('resume', '--message', 'Change a')
+        self.assertEqual((code, delivered['phase']), (0, 'AWAITING_GATE_2'), delivered)
+        code, closed, _ = self.accept('--retire-branch')
+        self.assertEqual((code, closed['phase']), (0, 'CLOSED'), closed)
+        receipt_path = self.directory / 'closure-receipt.json'
+        orig_receipt = json.loads(receipt_path.read_text())
+        self.assertEqual(orig_receipt['pull_request'], 1)
+        self.git('checkout', '-b', 'master', self.base)
+
+        accepted = d.load(self.directory / 'acceptance.json')
+        closure_path = self.directory / 'closure.jsonl'
+        for bad_pr in (True, 1.0):
+            with self.subTest(bad_pr=bad_pr):
+                tampered = dict(orig_receipt, pull_request=bad_pr)
+                tampered_bytes = d.canonical(tampered) + b'\n'
+                receipt_path.write_bytes(tampered_bytes)
+                receipt_path.chmod(0o600)
+                closure_path.unlink()
+                with run.ClosureJournal(closure_path, accepted['repository'], self.repo) as cj:
+                    cj.append('accept', grant_sha256=accepted['digest'], candidate=accepted['candidate_sha'])
+                    cj.append('done', grant_sha256=accepted['digest'], step='ready', value='ready')
+                    cj.append('done', grant_sha256=accepted['digest'], step='merge', value=MERGE)
+                    cj.append('done', grant_sha256=accepted['digest'], step='trunk_verify', value=MERGE)
+                    cj.append('done', grant_sha256=accepted['digest'], step='receipt', value=fx_sha(receipt_path))
+                before_muts = list(self.host.mutations)
+                code, blocked, _ = self.invoke('resume', '--repo', str(self.repo), '--mission', str(self.directory))
+                self.assertEqual((code, blocked['phase'], blocked['reasons'], self.host.mutations),
+                                 (2, 'BLOCKED', ['RECEIPT_CONFLICT'], before_muts), blocked)
+
+        # Part B: Initial seal path MUST reject a pre-existing byte-identical non-0600 receipt (0644, 0400, 0700)
+        # BEFORE recording done('receipt') or retiring, and post-seal resume MUST also reject 0400/0700!
+        for bad_mode in (0o644, 0o400, 0o700):
+            with self.subTest(pre_seal_mode=oct(bad_mode)):
+                self.fresh()
+                self.grant()
+                self.host.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
+                self.host.candidate_runs = {'ci-gate': ('completed', 'success')}
+                self.host.trunk = {'ci-gate': ('in_progress', None)}
+                self.here('resume', '--message', 'Change a')
+                code, awaiting, _ = self.accept('--retire-branch')
+                self.assertEqual((code, awaiting['phase']), (1, 'AWAITING_TRUNK_CHECKS'), awaiting)
+                accepted = d.load(self.directory / 'acceptance.json')
+                self.git('checkout', '-b', 'master', self.base)
+
+                pre_receipt = dict(
+                    contract=run.LIFECYCLE_CONTRACT, status='CLOSED', repository=accepted['repository'],
+                    candidate_sha=accepted['candidate_sha'], tree=accepted['tree'], merge_sha=MERGE,
+                    parents=[accepted['base_sha'], accepted['candidate_sha']], pull_request=accepted['pr_number'],
+                    trunk_checks={'ci-gate': 'pass'}, gate1_sha256=accepted['gate1_sha256'],
+                    gate2_sha256=accepted['digest'], approver=accepted['approver'],
+                    assurance=accepted['assurance'], independent_review='NOT_RUN')
+                receipt_path = self.directory / 'closure-receipt.json'
+                receipt_path.write_bytes(d.canonical(pre_receipt) + b'\n')
+                receipt_path.chmod(bad_mode)
+
+                self.host.trunk = {'ci-gate': ('completed', 'success')}
+                before_muts = list(self.host.mutations)
+                code, blocked_mode, _ = self.invoke('resume', '--repo', str(self.repo), '--mission', str(self.directory))
+                self.assertEqual((code, blocked_mode['phase'], blocked_mode['reasons'], self.host.mutations),
+                                 (2, 'BLOCKED', ['RECEIPT_CONFLICT'], before_muts), blocked_mode)
+                closure_events = [json.loads(line) for line in (self.directory / 'closure.jsonl').read_text().splitlines()]
+                self.assertFalse(any(e.get('event') == 'done' and e.get('step') == 'receipt' for e in closure_events))
+
+        # Part C (R5-F3): Post-seal resume MUST also reject 0400 and 0700 (exact 0600 required, matching docs).
+        self.fresh()
+        self.grant()
+        self.host.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
+        self.host.candidate_runs = {'ci-gate': ('completed', 'success')}
+        self.host.trunk = {'ci-gate': ('completed', 'success')}
+        self.here('resume', '--message', 'Change a')
+        code, sealed, _ = self.accept('--retire-branch')
+        self.assertEqual((code, sealed['phase']), (0, 'CLOSED'), sealed)
+        self.git('checkout', '-b', 'master', self.base)
+        receipt_path = self.directory / 'closure-receipt.json'
+        for bad_mode in (0o400, 0o700):
+            with self.subTest(post_seal_mode=oct(bad_mode)):
+                receipt_path.chmod(bad_mode)
+                before_muts = list(self.host.mutations)
+                code, blocked_post, _ = self.invoke('resume', '--repo', str(self.repo), '--mission', str(self.directory))
+                self.assertEqual((code, blocked_post['phase'], blocked_post['reasons'], self.host.mutations),
+                                 (2, 'BLOCKED', ['RECEIPT_CONFLICT'], before_muts), blocked_post)
+        receipt_path.chmod(0o600)
+        code, ok_post, _ = self.invoke('resume', '--repo', str(self.repo), '--mission', str(self.directory))
+        self.assertEqual((code, ok_post['phase'], ok_post['retirement']), (0, 'CLOSED', 'RETIRED'), ok_post)
 
 
 def fx_sha(path):

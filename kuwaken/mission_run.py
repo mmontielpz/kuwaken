@@ -196,10 +196,22 @@ def _write(path, data):
         Path(name).unlink(missing_ok=True)
 
 
-def _private(path, code):
+def _private(path, code, exact_mode=None):
     info = d.safe_path(path).lstat()
     d.require(info.st_uid == os.geteuid() and info.st_nlink == 1 and not info.st_mode & 0o077, code)
+    if exact_mode is not None:
+        d.require(stat.S_IMODE(info.st_mode) == exact_mode, code)
     return d.load(path)
+
+
+def _strict_equal(a, b):
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_strict_equal(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_strict_equal(x, y) for x, y in zip(a, b))
+    return a == b
 
 
 def _file_digest(path):
@@ -652,8 +664,11 @@ def _deliver(repo, directory, message, body):
     if 'security_checks' in context:
         result['scope_verified'] = True
     if phase == 'AWAITING_GATE_2' and context.get('security_checks'):
-        remote = native.NativeRemote(repo, d.load(directory / plan_name)['request'], str(directory))
-        checks = remote.commit_checks(receipt['commit_sha'], context['security_checks'])
+        request = d.load(directory / plan_name)['request']
+        remote = native.NativeRemote(repo, request, str(directory))
+        integrations = remote.branch_check_policy(request['pull_request']['base'])
+        checks = remote.commit_checks(receipt['commit_sha'], context['security_checks'],
+                                      unique=True, required_integrations=integrations)
         _evidence(directory, 'candidate-security', dict(candidate_sha=receipt['commit_sha'], checks=checks))
         result['security_checks'] = checks
         if any(value == 'fail' for value in checks.values()):
@@ -693,6 +708,24 @@ def _base_tip(remote, request):
     return remote.ref(remote.destination, 'refs/heads/' + request['pull_request']['base'])
 
 
+def _validate_branch_policy(policy):
+    d.require(isinstance(policy, dict), 'GRANT_INVALID')
+    for context, integration_id in policy.items():
+        d.require(d.text(context) and (integration_id is None
+                  or (type(integration_id) is int and integration_id > 0)), 'GRANT_INVALID')
+    return policy
+
+
+def _merge_branch_policies(*policies):
+    merged = {}
+    for policy in policies:
+        if not policy:
+            continue
+        for context, integration_id in policy.items():
+            native._merge_integration(merged, context, integration_id)
+    return merged
+
+
 def _acceptable(remote, request, accepted, draft, security=()):
     """Fresh remote facts that must hold for the exact candidate before it can be accepted or merged."""
     candidate = accepted['candidate_sha']
@@ -702,17 +735,21 @@ def _acceptable(remote, request, accepted, draft, security=()):
               'REMOTE_HEAD_CHANGED')
     d.require(state['draft'] is draft, 'PR_DRAFT_STATE_UNEXPECTED')
     d.require(_base_tip(remote, request) == accepted['base_sha'], 'REMOTE_BASE_MOVED')
-    ci = remote.ci(accepted['pr_number'])
+    live_policy = remote.branch_check_policy(request['pull_request']['base'])
+    integrations = _merge_branch_policies(accepted.get('branch_check_policy'), live_policy)
+    ci = remote.ci(accepted['pr_number'], sha=candidate, policy=integrations)
     d.require(remote.pr_state(accepted['pr_number'])['head'] == candidate, 'REMOTE_HEAD_CHANGED')  # ci read that head
-    named = remote.commit_checks(candidate, sorted(request['required_ci'])).values()  # the owner's names, this commit
+    required_names = sorted(set(request['required_ci']) | set(integrations.keys()))
+    named = remote.commit_checks(candidate, required_names, unique=True, required_integrations=integrations).values()
     d.require('fail' not in named, 'REQUIRED_CHECKS_FAILED')
     d.require(set(named) <= {'pass'}, 'REQUIRED_CHECKS_PENDING')
     d.require(ci == 'CI_PASS', {'CI_PENDING': 'REQUIRED_CHECKS_PENDING',
                                 'CI_FAILED': 'REQUIRED_CHECKS_FAILED'}.get(ci, 'REQUIRED_CHECKS_UNKNOWN'))
     if security:
-        checks = remote.commit_checks(candidate, security)
+        checks = remote.commit_checks(candidate, security, unique=True, required_integrations=integrations)
         d.require(not any(value == 'fail' for value in checks.values()), 'SECURITY_CHECKS_FAILED')
         d.require(all(checks.get(name) == 'pass' for name in security), 'SECURITY_CHECKS_PENDING')
+    return integrations
 
 
 @contextlib.contextmanager
@@ -798,10 +835,10 @@ def _accept(repo, directory, retire, approver, hours, clock, security_checks, tr
         value.update(reconciliation_digest=d.digest(reconciled), security_checks=security)
     if trunk:
         value['trunk_security_checks'] = _trunk_names(trunk)
-    value['digest'] = d.digest(value)
     remote = native.NativeRemote(repo, request, str(directory))
     remote.preflight()
-    _acceptable(remote, request, value, True, security)
+    value['branch_check_policy'] = _acceptable(remote, request, value, True, security)
+    value['digest'] = d.digest(value)
     if adapter:
         if proposed is None:
             return value
@@ -851,7 +888,10 @@ def _acceptance(directory):
               'GRANT_GATE_MISMATCH')
     extra = ' reconciliation_digest security_checks' if 'reconciliation_digest' in value or 'security_checks' in value else ''
     named = ' trunk_security_checks' if 'trunk_security_checks' in value else ''
-    d.keys(value, ACCEPTANCE_KEYS + extra + named)
+    policy = ' branch_check_policy' if 'branch_check_policy' in value else ''
+    d.keys(value, ACCEPTANCE_KEYS + extra + named + policy)
+    if policy:
+        _validate_branch_policy(value['branch_check_policy'])
     if named:
         _trunk_names(value['trunk_security_checks'])
     if extra:
@@ -1006,28 +1046,61 @@ class Closure:
             d.require(commit['parents'] == [accepted['base_sha'], candidate], 'TRUNK_PARENTS_MISMATCH')
             d.require(commit['tree'] == accepted['tree'], 'TRUNK_TREE_MISMATCH')
             d.require(remote.contains(merge, accepted['pr_base']), 'TRUNK_MERGE_NOT_ON_BASE')
-            security = self.trunk_security or self.security  # candidate names unless the owner named trunk ones
-            required = sorted(set(accepted['required_checks']) | set(security))
-            checks = remote.commit_checks(merge, required, unique=bool(self.trunk_security))
-            _evidence(self.directory, 'trunk', dict(merge_sha=merge, checks=checks, observed_at=int(self.clock())))
-            if any(v == 'fail' for v in checks.values()):
-                raise d.Rejected('TRUNK_CHECKS_FAILED')
-            if any(v != 'pass' for v in checks.values()):
-                return dict(phase='AWAITING_TRUNK_CHECKS', merge_sha=merge, checks=checks, reasons=[],
-                            next=command('resume', self.repo, self.directory))
-            self._done('trunk_verify', merge)
-            receipt = dict(
-                contract=LIFECYCLE_CONTRACT, status='CLOSED', repository=accepted['repository'],
-                candidate_sha=candidate, tree=accepted['tree'], merge_sha=merge, parents=commit['parents'],
-                pull_request=number, trunk_checks=checks, gate1_sha256=accepted['gate1_sha256'],
-                gate2_sha256=accepted['digest'], approver=accepted['approver'], assurance=accepted['assurance'],
-                independent_review='NOT_RUN')
-            path, data = self.directory / 'closure-receipt.json', d.canonical(receipt) + b'\n'
-            if d.present(path):
-                d.require(d.read(path) == data, 'RECEIPT_CONFLICT')
+            done_receipt = self._events('done', 'receipt')
+            done_trunk = self._events('done', 'trunk_verify')
+            path = self.directory / 'closure-receipt.json'
+            if done_receipt:
+                d.require(len(done_receipt) == 1 and len(done_trunk) == 1
+                          and done_trunk[0]['value'] == merge, 'RECEIPT_CONFLICT')
+                d.require(d.present(path), 'RECEIPT_CONFLICT')
+                receipt = _private(path, 'RECEIPT_CONFLICT', exact_mode=0o600)
+                raw = d.read(path)
+                d.require(hashlib.sha256(raw).hexdigest() == done_receipt[0]['value']
+                          and d.canonical(receipt) + b'\n' == raw, 'RECEIPT_CONFLICT')
+                expected_receipt = dict(
+                    contract=LIFECYCLE_CONTRACT, status='CLOSED', repository=accepted['repository'],
+                    candidate_sha=candidate, tree=accepted['tree'], merge_sha=merge, parents=commit['parents'],
+                    pull_request=number, gate1_sha256=accepted['gate1_sha256'], gate2_sha256=accepted['digest'],
+                    approver=accepted['approver'], assurance=accepted['assurance'], independent_review='NOT_RUN')
+                min_checks = (set(accepted['required_checks'])
+                              | set(self.trunk_security or self.security)
+                              | set(accepted.get('branch_check_policy', ())))
+                d.require(isinstance(receipt, dict)
+                          and set(receipt) == set(expected_receipt) | {'trunk_checks'}
+                          and all(_strict_equal(receipt[k], v) for k, v in expected_receipt.items())
+                          and type(receipt['trunk_checks']) is dict
+                          and min_checks <= set(receipt['trunk_checks'].keys())
+                          and all(d.text(k) and type(v) is str and v == 'pass'
+                                  for k, v in receipt['trunk_checks'].items()),
+                          'RECEIPT_CONFLICT')
             else:
-                _write(path, data)
-            self._done('receipt', hashlib.sha256(data).hexdigest())
+                security = self.trunk_security or self.security  # candidate names unless the owner named trunk ones
+                integrations = _merge_branch_policies(accepted.get('branch_check_policy'),
+                                                      remote.branch_check_policy(accepted['pr_base']))
+                required = sorted(set(accepted['required_checks']) | set(security) | set(integrations.keys()))
+                checks = remote.commit_checks(merge, required, unique=True, required_integrations=integrations)
+                _evidence(self.directory, 'trunk', dict(merge_sha=merge, checks=checks, observed_at=int(self.clock())))
+                if any(v == 'fail' for v in checks.values()):
+                    raise d.Rejected('TRUNK_CHECKS_FAILED')
+                if any(v != 'pass' for v in checks.values()):
+                    return dict(phase='AWAITING_TRUNK_CHECKS', merge_sha=merge, checks=checks, reasons=[],
+                                next=command('resume', self.repo, self.directory))
+                self._done('trunk_verify', merge)
+                receipt = dict(
+                    contract=LIFECYCLE_CONTRACT, status='CLOSED', repository=accepted['repository'],
+                    candidate_sha=candidate, tree=accepted['tree'], merge_sha=merge, parents=commit['parents'],
+                    pull_request=number, trunk_checks=checks, gate1_sha256=accepted['gate1_sha256'],
+                    gate2_sha256=accepted['digest'], approver=accepted['approver'], assurance=accepted['assurance'],
+                    independent_review='NOT_RUN')
+                data = d.canonical(receipt) + b'\n'
+                if d.present(path):
+                    _private(path, 'RECEIPT_CONFLICT', exact_mode=0o600)
+                    d.require(d.read(path) == data, 'RECEIPT_CONFLICT')
+                else:
+                    _write(path, data)
+                _private(path, 'RECEIPT_CONFLICT', exact_mode=0o600)
+                d.require(d.read(path) == data, 'RECEIPT_CONFLICT')
+                self._done('receipt', hashlib.sha256(data).hexdigest())
             retirement = self.retire(remote) if accepted['retire'] else 'NOT_GRANTED'
             _evidence(self.directory, 'closure', dict(receipt=receipt, retirement=retirement))
             return dict(phase='CLOSED', candidate_sha=candidate, merge_sha=merge, receipt=str(path),
