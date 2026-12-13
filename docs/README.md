@@ -2,7 +2,9 @@
 
 Start at the top and stop when you have what you need. Each topic has one canonical page; this index only points to it.
 
-## Start
+## For users
+
+### Start
 
 | Page | Use it to |
 |---|---|
@@ -11,7 +13,7 @@ Start at the top and stop when you have what you need. Each topic has one canoni
 | [Small fix example](../examples/small-fix/README.md) | A repaired file and the baseline replay that proves the defect |
 | [Architecture](../ARCHITECTURE.md) | Three diagrams: system and trust boundaries, adaptive lifecycle, end-to-end execution and recovery |
 
-## Concepts
+### Concepts
 
 | Page | Use it to |
 |---|---|
@@ -21,7 +23,7 @@ Start at the top and stop when you have what you need. Each topic has one canoni
 | [Task contract](../TASK.md), [Result record](../RESULT.md), [Checklist](../CHECKLIST.md) | Templates for authorizing, recording and handing off a task |
 | [Agent Skill](../.agents/skills/kuwaken/SKILL.md) | The instructions your native agent loads; [references index](../.agents/skills/kuwaken/references/INDEX.md) |
 
-## Operate
+### Operate
 
 | Page | Use it to |
 |---|---|
@@ -31,7 +33,9 @@ Start at the top and stop when you have what you need. Each topic has one canoni
 | [Measurement](MEASUREMENT_CONTRACT.md) and [experience](EXPERIENCE_CONTRACT.md) contracts | Experimental offline records |
 | [Security](../SECURITY.md) | What is and is not enforced, and how to report a vulnerability |
 
-## Project record
+## For maintainers and reviewers
+
+Records of how the project is qualified, planned and governed. Users do not need them to get started.
 
 | Page | Use it to |
 |---|---|

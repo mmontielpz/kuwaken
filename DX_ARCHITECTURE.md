@@ -13,7 +13,7 @@ Canonical [AGENTS.md](AGENTS.md), [WORKFLOW.md](WORKFLOW.md) and
 
 | Component | Source-level behavior | Limit |
 | --- | --- | --- |
-| [Skill](.agents/skills/ai-sdlc-lite/SKILL.md) | Canonical instructions and reusable result link | Presence is not discovery qualification |
+| [Skill](.agents/skills/kuwaken/SKILL.md) | Canonical instructions and reusable result link | Presence is not discovery qualification |
 | [Installer](scripts/install_skill.py) | Ownership manifest, link closure, repeat checks and guarded uninstall | Runtime readiness checks Copilot |
 | [Codex adapter](adapters/agents/codex/README.md) | Exact-version declaration validation | No live execution or authority |
 | [Verifier](scripts/verify_scope.py) | Offline post-execution scope and evidence checks | Hashes do not prove independent execution |

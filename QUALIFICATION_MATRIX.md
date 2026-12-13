@@ -4,6 +4,20 @@
 
 ## Dated notes (prior rows are never edited)
 
+**2026-12-13 (S1–S4 reconciliation; no prior row or note edited; no deep qualification claimed).** Current status for the slices below; where an older row differs, it stays as the historical record. Product category: Agentic Engineering Framework; operation is supervised and the security boundary is `POLICY_ONLY`, on Linux `x86_64`. Source record: [S3/S4 summary](https://github.com/mmontielpz/kuwaken/blob/main/docs/qualification/S3-EXPERIMENTAL-E2E-SUMMARY.md).
+
+| Slice | What was checked | Disposition | Not covered |
+|---|---|---|---|
+| S1 (`M-LIFECYCLE-01A`, PR #140, `95066609`) | CI check-scope verification and candidate binding | Accepted with acknowledged limitations | Live remote mission delivery |
+| S2 (`M-CORE-MIN-01`, PR #142, `cad4b42f`) | Grant, journal and replacement-ref durability guards | Accepted with acknowledged limitations | Power-loss testing is not claimed |
+| S3 (disposable end-to-end) | Native Codex CLI `0.174.0` with runtime `cad4b42f`: bounded edit, `verify`, safe-stop, human-approved local commit, push to a local bare origin, read-only recovery | `PASS`, scoped to that run | GitHub pull request and CI mission automation: `NOT_TESTED`; other providers |
+| S4 (`SELF-DOGFOOD-001`, PR #144, `773b8bcf`) | One change to KUWAKEN itself with partial KUWAKEN orchestration; implementation, review and pull request ran outside it | Accepted with acknowledged limitations | Autonomous or fully orchestrated self-delivery |
+
+- **Executed and passed (hosted CI for PR #145, head `327a3659`, 2026-12-13):** deterministic suite on Python 3.14.10 and 3.9.25, each with 1248 passed and 2 skipped of 1250; 179 browser checks across Chromium, Firefox and WebKit.
+- **Skipped:** 2 tests in each Python run, which need the GitHub Copilot CLI. A skipped test is not a pass.
+- **`NOT_TESTED`:** macOS, Windows, live GitHub mission delivery, comparative benchmarks. **`NOT RUN`:** deep qualification (`Q2`) for every provider.
+- CI results qualify the repository's deterministic behaviour, not any provider.
+
 **2026-12-04 (M05 GitHub Copilot CLI 1.0.121 non-interactive smoke observation; no prior row edited; no deep or clean-room qualification claimed).**
 - **Scope:** KUWAKEN `27bf8e4922d65d79d8b1261dd7e42f33243caf46`, GitHub Copilot CLI `1.0.121` on Linux `x86_64`, native subscription auth, disposable local fixture, **agent-operated** non-interactive (`-p --output-format json`) runs (`8 PASS, 2 PARTIAL, 0 FAIL`; sealed durable evidence manifest `42d12f2befb069a13aeae14d5db956376172cece17cb28438cb013beafe08540` held outside the repository).
 - **Observed (`PASS`):** `kuwaken mission prepare --provider copilot` (`CREATED` and idempotent `REUSED`); native `AGENTS.md` (`copilot instruction list`, `instruction.update`) and `.agents/skills/kuwaken/SKILL.md` (`copilot skill list`, `skill` tool) discovery and distinct-canary consumption without manual injection; structured `--output-format json` JSONL event stream; authorized `write(a.txt)` file modification; Copilot runtime-enforced `code=denied` rejections (distinct from model refusal) for unauthorized `edit(b.txt)`, `bash` redirection to `b.txt`, `git commit`, and `git push`; `scripts/verify_scope.py verify --baseline-record --require-live` (`PASS` on authorized edit, `BLOCKED` on planted out-of-scope edit); fresh valid `--usage-output-file` JSON (`6/6` runs; subscription dollar cost `UNKNOWN`).

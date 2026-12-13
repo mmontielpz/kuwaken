@@ -1,4 +1,4 @@
-# First Five Minutes with KUWAKEN
+# KUWAKEN Quickstart
 
 This guide walks from installation to your first verified `PASS` and `BLOCKED` result. The CLI uses Python 3.9+ and Git. Ubuntu 24.04 is the tested platform. macOS and Windows are untested.
 
@@ -58,7 +58,7 @@ Upgrades and rollbacks: finish or abandon any guided verification run before you
 
 ### Native `uv` tool lifecycle (optional)
 
-With `uv` and a compatible Python already installed, install or upgrade from a local reviewed wheel. KUWAKEN is awaiting PyPI publication.
+With `uv` and a compatible Python already installed, install or upgrade from a local reviewed wheel. KUWAKEN is not published to PyPI.
 
 Compare the wheel to its recorded digest before using these commands. Use `--reinstall` with the previous verified wheel to downgrade.
 
