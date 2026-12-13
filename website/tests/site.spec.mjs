@@ -76,9 +76,7 @@ test('keyboard: skip link, installation tabs and verification outcome', async ({
   await page.keyboard.press('Tab');
   await expect(page.getByRole('link', { name: 'Skip to content' })).toBeFocused();
 
-  const more = page.locator('summary', { hasText: 'Install the CLI and connect your agent' });
-  await more.focus();
-  await page.keyboard.press('Enter');
+  await page.goto('./docs/installation/');
   const first = page.getByRole('tab', { name: 'Claude Code' });
   await first.focus();
   await page.keyboard.press('ArrowRight');
@@ -87,6 +85,7 @@ test('keyboard: skip link, installation tabs and verification outcome', async ({
   await expect(codex).toContainText('Observed (ST-03).');
   await expect(codex).toContainText('ST-03 minimum live observation on Codex 0.172.0');
 
+  await page.goto('./docs/examples/');
   const blocked = page.getByRole('radio', { name: 'Blocked' });
   await expect(blocked).toBeChecked();
   const outcome = page.getByRole('group', { name: 'Verification outcome' });
@@ -101,7 +100,7 @@ test('keyboard: skip link, installation tabs and verification outcome', async ({
   await expect(outcome.getByText('Status: BLOCKED', { exact: false })).toBeHidden();
 });
 
-test('keyboard: the demonstration and the use cases', async ({ page }) => {
+test('keyboard: the demonstration', async ({ page }) => {
   await page.goto('./');
   const intent = page.getByRole('tab', { name: 'Intent' });
   await expect(intent).toHaveAttribute('aria-selected', 'true');
@@ -119,13 +118,6 @@ test('keyboard: the demonstration and the use cases', async ({ page }) => {
   await expect(page.getByText('Accepted in this demonstration.', { exact: false })).toBeVisible();
   await page.getByRole('button', { name: 'Next stage' }).click();
   await expect(intent).toHaveAttribute('aria-selected', 'true');
-  await page.keyboard.press('Tab');
-
-  const bug = page.getByRole('tab', { name: 'Bug fixing' });
-  await bug.focus();
-  await expect(page.getByRole('tabpanel', { name: 'Bug fixing' })).toContainText('3 of 5 pass');
-  await page.keyboard.press('End');
-  await expect(page.getByRole('tabpanel', { name: 'Brownfield engineering' })).toContainText('not qualified');
 });
 
 test('demonstration stages keep the page still and fit', async ({ page }) => {
@@ -143,9 +135,9 @@ test('demonstration stages keep the page still and fit', async ({ page }) => {
 for (const scheme of ['dark', 'light']) {
   test.describe(`${scheme} stages`, () => {
     test.use({ colorScheme: scheme, reducedMotion: 'reduce' });
-    test('every demonstration stage and use case is accessible', async ({ page }) => {
+    test('every demonstration stage is accessible', async ({ page }) => {
       await page.goto('./', { waitUntil: 'networkidle' });
-      for (const name of ['Bound', 'Build', 'Evidence', 'Decide', 'Feature implementation', 'Brownfield engineering']) {
+      for (const name of ['Bound', 'Build', 'Evidence', 'Decide']) {
         await page.getByRole('tab', { name }).click();
         const result = await new AxeBuilder({ page }).withTags(tags).analyze();
         expect(result.violations.map((v) => `${name} ${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
@@ -236,11 +228,10 @@ test.describe('without JavaScript', () => {
     await page.goto('./', { waitUntil: 'networkidle' });
     await page.waitForTimeout(1500); // the CSS-only logo entrance
     expect(await hiddenParts(page)).toBe(0);
-    // Every demonstration stage and use case shows, one after another; no dead controls appear.
-    for (const heading of ['Agree the bounds', 'You decide', 'One useful slice at a time', 'Keep work in progress safe to see']) {
+    // Every demonstration stage shows, one after another; no dead controls appear.
+    for (const heading of ['Agree the bounds', 'The agent edits one file', 'Evidence, not just a message']) {
       await expect(page.getByRole('heading', { name: heading })).toBeVisible();
     }
-    await expect(page.getByRole('tablist', { name: 'Use cases' })).toBeHidden();
     await expect(page.getByRole('button', { name: /Play|Next stage|Accept/ })).toHaveCount(0);
   });
 });
