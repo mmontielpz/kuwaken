@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 
 from . import delivery as d
 from .delivery_executor import Executor, before_launch
@@ -28,6 +29,23 @@ if IFS= read -r extra || [ -n "$extra" ]; then exit 1; fi
 """
 PR_FIELDS = ('number,url,state,isDraft,isCrossRepository,headRefName,headRefOid,'
              'headRepository,headRepositoryOwner,baseRefName,title,body')
+AUTHORIZED_CHECK_PRODUCERS = frozenset({
+    ('github-actions', 15368),
+    ('github-advanced-security', 57789),
+})
+CHECK_RUN_STATUSES = frozenset({'queued', 'in_progress', 'completed', 'waiting', 'requested', 'pending'})
+MAX_RULESET_PAGES = 10
+CLASSIC_PROTECTION_ABSENT = frozenset({'Branch not protected', 'Required status checks not enabled'})
+
+
+def _merge_integration(integrations, context, integration_id):
+    if context in integrations:
+        existing = integrations[context]
+        if existing is not None and integration_id is not None and existing != integration_id:
+            raise d.Rejected('CHECK_PRODUCER_UNAUTHORIZED')
+        integrations[context] = existing if existing is not None else integration_id
+    else:
+        integrations[context] = integration_id
 
 
 class RemoteJournal:
@@ -89,6 +107,37 @@ class RemoteJournal:
         key = self.binding['plan_digest'] + ':' + step
         if self.read(key) == 'pending':
             self.write(key, 'complete')
+
+
+_HTTP_STATUS_LINE = re.compile(r'HTTP/[0-9]+(?:\.[0-9]+)? ([0-9]{3})(?: [\x20-\x7e]*)?')
+_HEADER_SPLIT = re.compile(r'\r\n\r\n|\n\n')
+_ROLLUP_PENDING = frozenset(('QUEUED', 'IN_PROGRESS', 'WAITING', 'PENDING', 'REQUESTED'))
+_ROLLUP_FAIL_CONCLUSIONS = frozenset((
+    'FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STALE',
+    'STARTUP_FAILURE', 'SKIPPED', 'NEUTRAL'))
+
+
+def _parse_http_response(raw):
+    """Parse HTTP status line and body from `gh api -i` stdout, peeling only 1xx/proxy-connect interim headers."""
+    text = raw.decode('utf-8', 'strict')
+    for _ in range(10):
+        sep = _HEADER_SPLIT.search(text)
+        d.require(sep is not None, 'BRANCH_PROTECTION_UNVERIFIED')
+        header_block, rest = text[:sep.start()], text[sep.end():]
+        lines = re.split(r'\r\n|\n', header_block)
+        d.require(bool(lines) and all('\r' not in line for line in lines), 'BRANCH_PROTECTION_UNVERIFIED')
+        match = _HTTP_STATUS_LINE.fullmatch(lines[0])
+        d.require(match is not None
+                  and all(':' in line and not any(ord(c) < 32 or ord(c) == 127 for c in line) for line in lines[1:]),
+                  'BRANCH_PROTECTION_UNVERIFIED')
+        code = int(match.group(1))
+        interim = (100 <= code < 200
+                   or (code == 200 and lines[0].lower().endswith('connection established')))
+        if interim and rest.startswith('HTTP/'):
+            text = rest
+            continue
+        return code, rest
+    raise d.Rejected('BRANCH_PROTECTION_UNVERIFIED')
 
 
 class NativeRemote:
@@ -237,6 +286,26 @@ class NativeRemote:
     def api(self, path):
         return self.gh_json('api', 'repos/' + self.name + '/' + path)
 
+    def _api_optional(self, path, absent_messages):
+        result = self.run(self.gh, ['api', '-i', 'repos/' + self.name + '/' + path], ok=(0, 1))
+        try:
+            http_status, body = _parse_http_response(result.stdout)
+            value = json.loads(body, object_pairs_hook=d.object_pairs)
+        except (d.Rejected, ValueError, UnicodeError):
+            raise d.Rejected('BRANCH_PROTECTION_UNVERIFIED') from None
+        if result.returncode == 0:
+            d.require(http_status == 200 and isinstance(value, dict), 'GH_RESPONSE_INVALID')
+            return value
+        if not isinstance(value, dict):
+            raise d.Rejected('BRANCH_PROTECTION_UNVERIFIED')
+        message = value.get('message')
+        status_ok = ('status' not in value
+                     or (type(value['status']) is int and value['status'] == 404)
+                     or value['status'] == '404')
+        if http_status == 404 and status_ok and isinstance(message, str) and message in absent_messages:
+            return None
+        raise d.Rejected('BRANCH_PROTECTION_UNVERIFIED')
+
     def pr_state(self, number):
         row = self.gh_json('pr', 'view', str(number), '-R', 'github.com/' + self.name, '--json',
                            PR_FIELDS + ',mergeCommit')
@@ -321,23 +390,166 @@ class NativeRemote:
                       and all(type(n) is int for n in numbers) and numbers == (0, ahead, 0), 'GH_RESPONSE_INVALID')
         return status in ('identical', 'ahead')
 
-    def commit_checks(self, sha, required, unique=False):
+    def ruleset_integrations(self, base):
+        """Required status check contexts and configured integration IDs from GitHub branch rulesets."""
+        d.require(d.text(base) and d.ref('refs/heads/' + base), 'REMOTE_REF_MISMATCH')
+        quoted = urllib.parse.quote(base, safe='')
+        integrations = {}
+        for page in range(1, MAX_RULESET_PAGES + 1):
+            value = self.api(f'rules/branches/{quoted}?per_page=100&page={page}')
+            d.require(isinstance(value, list) and len(value) <= 100, 'GH_RESPONSE_INVALID')
+            for rule in value:
+                d.require(isinstance(rule, dict) and d.text(rule.get('type')), 'GH_RESPONSE_INVALID')
+                if rule['type'] != 'required_status_checks':
+                    continue
+                params = rule.get('parameters')
+                d.require(isinstance(params, dict) and 'required_status_checks' in params, 'GH_RESPONSE_INVALID')
+                entries = params['required_status_checks']
+                d.require(isinstance(entries, list), 'GH_RESPONSE_INVALID')
+                for entry in entries:
+                    d.require(isinstance(entry, dict) and d.text(entry.get('context')), 'GH_RESPONSE_INVALID')
+                    integration_id = entry.get('integration_id')
+                    d.require(integration_id is None or (type(integration_id) is int and integration_id > 0),
+                              'GH_RESPONSE_INVALID')
+                    _merge_integration(integrations, entry['context'], integration_id)
+            if len(value) < 100:
+                return integrations
+        raise d.Rejected('RULESET_INCOMPLETE')
+
+    def classic_check_policy(self, base):
+        """Required status check contexts and app IDs from classic branch protection; fail closed if unverifiable."""
+        d.require(d.text(base) and d.ref('refs/heads/' + base), 'REMOTE_REF_MISMATCH')
+        quoted = urllib.parse.quote(base, safe='')
+        value = self._api_optional(f'branches/{quoted}/protection/required_status_checks',
+                                   CLASSIC_PROTECTION_ABSENT)
+        if value is None:
+            return {}
+        checks = value.get('checks')
+        d.require(isinstance(checks, list), 'GH_RESPONSE_INVALID')
+        integrations = {}
+        for entry in checks:
+            d.require(isinstance(entry, dict) and d.text(entry.get('context')) and 'app_id' in entry,
+                      'GH_RESPONSE_INVALID')
+            app_id = entry['app_id']
+            d.require(app_id is None or (type(app_id) is int and (app_id == -1 or app_id > 0)),
+                      'GH_RESPONSE_INVALID')
+            _merge_integration(integrations, entry['context'], None if app_id in (None, -1) else app_id)
+        if 'contexts' in value:
+            contexts = value['contexts']
+            d.require(isinstance(contexts, list) and all(d.text(c) for c in contexts)
+                      and set(contexts) <= set(integrations.keys()), 'GH_RESPONSE_INVALID')
+        return integrations
+
+    def branch_check_policy(self, base):
+        """Combined authoritative branch check policy from GitHub branch rulesets and classic branch protection."""
+        integrations = self.ruleset_integrations(base)
+        for context, integration_id in self.classic_check_policy(base).items():
+            _merge_integration(integrations, context, integration_id)
+        return integrations
+
+    def _check_run_id_from_url(self, url):
+        d.require(d.text(url), 'CHECK_IDENTITY_MISMATCH')
+        prefix = re.escape(self.request['repository'])
+        match = re.fullmatch(prefix + r'/(?:runs|actions/runs/[1-9][0-9]*/job)/([1-9][0-9]*)', url)
+        d.require(match is not None, 'CHECK_IDENTITY_MISMATCH')
+        return int(match.group(1))
+
+    def _verify_pr_rollup(self, number, sha, required_links, all_required):
+        row = self.gh_json('pr', 'view', str(number), '-R', 'github.com/' + self.name,
+                           '--json', 'headRefOid,statusCheckRollup')
+        d.require(isinstance(row, dict) and row.get('headRefOid') == sha, 'GH_RESPONSE_INVALID')
+        rollup = row.get('statusCheckRollup')
+        d.require(isinstance(rollup, list), 'GH_RESPONSE_INVALID')
+        check_runs = {}
+        for item in rollup:
+            d.require(isinstance(item, dict), 'GH_RESPONSE_INVALID')
+            kind = item.get('__typename')
+            if kind == 'StatusContext':
+                ctx = item.get('context')
+                d.require(d.text(ctx), 'GH_RESPONSE_INVALID')
+                d.require(ctx not in all_required, 'CHECK_IDENTITY_MISMATCH')
+            elif kind == 'CheckRun':
+                name = item.get('name')
+                d.require(d.text(name), 'GH_RESPONSE_INVALID')
+                check_runs.setdefault(name, []).append(item)
+            else:
+                raise d.Rejected('GH_RESPONSE_INVALID')
+        # Tier 1: every branch-policy / `--required` passing check must match uniquely in statusCheckRollup.
+        for name, expected_link in required_links.items():
+            matched = check_runs.get(name, [])
+            d.require(len(matched) == 1, 'CHECK_IDENTITY_MISMATCH')
+            item = matched[0]
+            d.require(item.get('status') == 'COMPLETED' and item.get('conclusion') == 'SUCCESS'
+                      and item.get('detailsUrl') == expected_link, 'CHECK_IDENTITY_MISMATCH')
+        # Tier 2: every remaining required check (e.g. owner-named non-ruleset check) must also appear uniquely
+        # as a CheckRun on this PR head and provide a canonical CheckRun URL for REST cross-verification.
+        resolved_links = dict(required_links)
+        rollup_state = 'pass'
+        for name in all_required:
+            if name in required_links:
+                continue
+            matched = check_runs.get(name, [])
+            d.require(len(matched) == 1, 'CHECK_IDENTITY_MISMATCH')
+            item = matched[0]
+            status, conclusion = item.get('status'), item.get('conclusion')
+            if status == 'COMPLETED' and conclusion == 'SUCCESS':
+                link = item.get('detailsUrl')
+                self._check_run_id_from_url(link)
+                resolved_links[name] = link
+            elif status == 'COMPLETED' and conclusion in _ROLLUP_FAIL_CONCLUSIONS:
+                rollup_state = 'fail'
+            elif status in _ROLLUP_PENDING:
+                if rollup_state != 'fail':
+                    rollup_state = 'pending'
+            else:
+                raise d.Rejected('CHECK_IDENTITY_MISMATCH')
+        return rollup_state, resolved_links
+
+    def commit_checks(self, sha, required, unique=False, allowed_producers=None, required_integrations=None,
+                      required_links=None):
         """Each required check run on one commit as pass, fail or pending. A skipped required check fails.
 
         The default check-runs filter is `latest`, so a rerun replaces its earlier run. Only check runs are read:
         a legacy commit status is not seen and its name stays pending. `unique` refuses a name that two runs
-        report (the owner named trunk checks), decided from this one response."""
+        report, decided from this one response. Every required check run must carry valid GitHub `app` metadata
+        from an authorized producer (and match the branch policy `integration_id` / exact `CheckRun` `html_url`
+        and numeric `id` when configured)."""
         value = self.api('commits/' + sha + '/check-runs?per_page=100')
         try:
             rows = value['check_runs']
             d.require(type(rows) is list and len(rows) <= 100 and type(value['total_count']) is int,
                       'GH_RESPONSE_INVALID')  # per_page=100
             d.require(value['total_count'] == len(rows), 'CHECK_RUNS_INCOMPLETE')
-            d.require(all(isinstance(r, dict) and r.get('head_sha') == sha for r in rows), 'GH_RESPONSE_INVALID')
+            for r in rows:
+                d.require(isinstance(r, dict) and r.get('head_sha') == sha
+                          and isinstance(r.get('status'), str) and r['status'] in CHECK_RUN_STATUSES,
+                          'GH_RESPONSE_INVALID')
+                if 'app' in r:
+                    app = r['app']
+                    d.require(isinstance(app, dict) and d.text(app.get('slug'))
+                              and type(app.get('id')) is int and app['id'] > 0, 'GH_RESPONSE_INVALID')
+            producers = AUTHORIZED_CHECK_PRODUCERS if allowed_producers is None else allowed_producers
+            integrations = required_integrations or {}
+            links = required_links or {}
             result = {}
             for name in required:
                 found = [r for r in rows if r['name'] == name]
                 d.require(not unique or len(found) <= 1, 'TRUNK_CHECK_AMBIGUOUS')
+                expected_integration = integrations.get(name)
+                expected_link = links.get(name)
+                expected_id = self._check_run_id_from_url(expected_link) if expected_link is not None else None
+                if expected_link is not None:
+                    d.require(bool(found), 'CHECK_IDENTITY_MISMATCH')
+                for r in found:
+                    app = r.get('app')
+                    d.require(isinstance(app, dict) and d.text(app.get('slug'))
+                              and type(app.get('id')) is int and app['id'] > 0, 'CHECK_PRODUCER_UNAUTHORIZED')
+                    if expected_integration is not None:
+                        d.require(app['id'] == expected_integration, 'CHECK_PRODUCER_UNAUTHORIZED')
+                    d.require((app['slug'], app['id']) in producers, 'CHECK_PRODUCER_UNAUTHORIZED')
+                    if expected_link is not None:
+                        d.require(type(r.get('id')) is int and r['id'] == expected_id
+                                  and r.get('html_url') == expected_link, 'CHECK_IDENTITY_MISMATCH')
                 if any(r['status'] == 'completed' and r['conclusion'] != 'success' for r in found):
                     result[name] = 'fail'
                 else:
@@ -402,31 +614,71 @@ class NativeRemote:
                                '--head=' + self.head, '--base=' + identity['base'],
                                '--title=' + identity['title'], '--body=' + identity['body']], mutates=True)
 
-    def ci(self, number):
+    def ci(self, number, sha=None, allowed_producers=None, policy=None):
         needed = set(self.request['required_ci'])
         if not needed:
             return 'NOT_REQUESTED'
+        if not d.oid(sha):
+            return 'CI_UNKNOWN'
         try:
+            def _resolve_policy():
+                if policy is None:
+                    return self.branch_check_policy(self.request['pull_request']['base'])
+                d.require(isinstance(policy, dict)
+                          and all(d.text(k) and (v is None or (type(v) is int and v > 0)) for k, v in policy.items()),
+                          'GH_RESPONSE_INVALID')
+                return policy
+
             result = self.run(self.gh, ['pr', 'checks', str(number), '-R', 'github.com/' + self.name,
-                                       '--required', '--json', 'name,bucket'], ok=(0, 1, 8))
+                                       '--required', '--json', 'name,bucket,link'], ok=(0, 1, 8))
+            checks, links, integrations = {}, {}, None
             if result.returncode == 1 and not result.stdout:
-                missing = ("no checks reported on the '%s' branch" % self.head,
-                           "no required checks reported on the '%s' branch" % self.head)
-                return 'CI_PENDING' if d.decode_ref(result.stderr).strip() in missing else 'CI_UNKNOWN'
-            rows = json.loads(result.stdout, object_pairs_hook=d.object_pairs)
-            d.require(isinstance(rows, list), 'GH_RESPONSE_INVALID')
-            checks = {}
-            for row in rows:
-                name, bucket = row['name'], row['bucket']
-                d.require(d.text(name) and name not in checks and bucket in
-                          ('pass', 'fail', 'pending', 'skipping', 'cancel'), 'GH_RESPONSE_INVALID')
-                checks[name] = bucket
-            if {'fail', 'cancel'} & set(checks.values()):
+                stderr = d.decode_ref(result.stderr).strip()
+                if stderr == "no checks reported on the '%s' branch" % self.head:
+                    return 'CI_PENDING'
+                if stderr == "no required checks reported on the '%s' branch" % self.head:
+                    integrations = _resolve_policy()
+                    if integrations:
+                        return 'CI_PENDING'
+                else:
+                    return 'CI_UNKNOWN'
+            else:
+                rows = json.loads(result.stdout, object_pairs_hook=d.object_pairs)
+                d.require(isinstance(rows, list), 'GH_RESPONSE_INVALID')
+                for row in rows:
+                    d.require(isinstance(row, dict), 'GH_RESPONSE_INVALID')
+                    name, bucket, link = row['name'], row['bucket'], row.get('link')
+                    d.require(d.text(name) and name not in checks and bucket in
+                              ('pass', 'fail', 'pending', 'skipping', 'cancel')
+                              and (link is None or isinstance(link, str)), 'GH_RESPONSE_INVALID')
+                    checks[name] = bucket
+                    links[name] = link
+                if {'fail', 'cancel'} & set(checks.values()):
+                    return 'CI_FAILED'
+                if result.returncode == 8 or 'pending' in checks.values():
+                    return 'CI_PENDING'
+                if (result.returncode != 0 or not all(bucket == 'pass' for bucket in checks.values())
+                        or not all(d.text(links[name]) for name in checks)):
+                    return 'CI_UNKNOWN'
+            # Always bind CI_PASS to exact candidate SHA, exact CheckRun identity (html_url + id + statusCheckRollup),
+            # complete PR coverage of branch policy, unique names, and authorized producers.
+            if integrations is None:
+                integrations = _resolve_policy()
+            d.require(set(integrations.keys()) <= set(checks.keys()), 'CHECK_IDENTITY_MISMATCH')
+            all_required = sorted(needed | set(checks.keys()) | set(integrations.keys()))
+            rollup_state, resolved_links = self._verify_pr_rollup(number, sha, links, set(all_required))
+            if rollup_state == 'fail':
                 return 'CI_FAILED'
-            if result.returncode == 8 or needed - checks.keys() or 'pending' in checks.values():
+            if rollup_state == 'pending':
                 return 'CI_PENDING'
-            if result.returncode == 0 and all(bucket == 'pass' for bucket in checks.values()):
+            commit_state = self.commit_checks(
+                sha, all_required, unique=True,
+                allowed_producers=allowed_producers, required_integrations=integrations, required_links=resolved_links)
+            if 'fail' in commit_state.values():
+                return 'CI_FAILED'
+            if set(commit_state.values()) == {'pass'}:
                 return 'CI_PASS'
+            return 'CI_PENDING'
         except (d.Rejected, ValueError, TypeError, KeyError):
             pass
         return 'CI_UNKNOWN'
@@ -601,7 +853,7 @@ def _deliver(repo, path, source, value, name, email, attempt, candidate, mission
             journal.reconcile('pull_request')
             if journal.state['pr_number'] is None:
                 journal.save(dict(journal.state, pr_number=number))
-            ci = remote.ci(number)
+            ci = remote.ci(number, sha=sha)
             d.require(remote.lookup_pr(identity, (sha,)) == number, 'PR_IDENTITY_MISMATCH')
         d.require(remote.ref(remote.destination, remote.ref_name) == sha, 'REMOTE_HEAD_CHANGED')
         if mission is not None:

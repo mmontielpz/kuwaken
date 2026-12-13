@@ -734,6 +734,29 @@ class HostedDouble(native.NativeRemote):
         self.ci_rows = [{'name': 'ci-gate', 'bucket': 'pending'}]
         self.interrupt = None
         self.ref_drift = False
+        self.rules_pages = None
+        self.classic_protection = None
+
+    @staticmethod
+    def _check_id(name):
+        return 100000 + sum((i + 1) * ord(ch) for i, ch in enumerate(name))
+
+    @classmethod
+    def _check_link(cls, name):
+        return f'https://github.com/o/r/actions/runs/1/job/{cls._check_id(name)}'
+
+    def _rollup_rows(self):
+        rows = []
+        if isinstance(self.ci_rows, list):
+            for row in self.ci_rows:
+                bucket = row.get('bucket')
+                status = 'COMPLETED' if bucket in ('pass', 'fail', 'cancel', 'skipping') else 'IN_PROGRESS'
+                conclusion = {'pass': 'SUCCESS', 'fail': 'FAILURE', 'cancel': 'CANCELLED',
+                              'skipping': 'SKIPPED'}.get(bucket)
+                link = row['link'] if 'link' in row else self._check_link(row['name'])
+                rows.append({'__typename': 'CheckRun', 'name': row['name'], 'status': status,
+                             'conclusion': conclusion, 'detailsUrl': link})
+        return rows
 
     def gh_response(self, *args):
         if args[0] == 'repo':
@@ -741,17 +764,53 @@ class HostedDouble(native.NativeRemote):
                         isArchived=False, viewerPermission='WRITE')
         if args[:2] == ('pr', 'list'):
             return [copy.deepcopy(self.pr)] if self.pr is not None else []
+        if args[:2] == ('pr', 'view') and args[-1] == 'headRefOid,statusCheckRollup':
+            return {'headRefOid': self.pr['headRefOid'] if self.pr else self.remote_head,
+                    'statusCheckRollup': self._rollup_rows()}
+        if args[0] == 'api':
+            path = args[1].split('/', 3)[3]
+            if path.startswith('rules/branches/'):
+                if self.rules_pages is not None:
+                    return self.rules_pages(path)
+                return [{'type': 'required_status_checks',
+                         'parameters': {'required_status_checks': [{'context': 'ci-gate', 'integration_id': 15368}]}}]
+            if path.startswith('commits/') and '/check-runs' in path:
+                head = path.split('/')[1]
+                rows = []
+                if isinstance(self.ci_rows, list):
+                    for row in self.ci_rows:
+                        bucket = row.get('bucket')
+                        status = 'completed' if bucket in ('pass', 'fail', 'cancel', 'skipping') else 'in_progress'
+                        conclusion = {'pass': 'success', 'fail': 'failure', 'cancel': 'cancelled',
+                                      'skipping': 'skipped'}.get(bucket)
+                        link = row['link'] if 'link' in row else self._check_link(row['name'])
+                        rows.append({'id': self._check_id(row['name']), 'name': row['name'], 'status': status,
+                                     'conclusion': conclusion, 'head_sha': head, 'html_url': link, 'details_url': link,
+                                     'app': {'slug': 'github-actions', 'id': 15368}})
+                return {'total_count': len(rows), 'check_runs': rows}
         raise AssertionError(args)
 
     def run(self, tool, args, **kwargs):
         if tool == self.git and args[:2] == ['config', '--get']:
             return subprocess.CompletedProcess(args, 1, b'', b'')
+        if args[:2] == ['api', '-i'] and '/protection/required_status_checks' in args[2]:
+            if callable(self.classic_protection):
+                return self.classic_protection(args[2])
+            if self.classic_protection is not None:
+                body = json.dumps(self.classic_protection).encode()
+                return subprocess.CompletedProcess(args, 0, b'HTTP/2.0 200\r\nContent-Type: application/json\r\n\r\n' + body, b'')
+            body = json.dumps({'message': 'Branch not protected', 'status': '404'}).encode()
+            return subprocess.CompletedProcess(
+                args, 1, b'HTTP/2.0 404\r\nContent-Type: application/json\r\n\r\n' + body,
+                b'gh: Branch not protected (HTTP 404)\n')
         if args[:2] == ['pr', 'checks']:
             if self.ref_drift:
                 self.remote_head = 'f' * 40
             if isinstance(self.ci_rows, bytes):
                 return subprocess.CompletedProcess(args, 1, b'', self.ci_rows)
-            return subprocess.CompletedProcess(args, 0, json.dumps(self.ci_rows).encode(), b'')
+            rows = [dict(row, link=row['link'] if 'link' in row else self._check_link(row['name']))
+                    for row in self.ci_rows]
+            return subprocess.CompletedProcess(args, 0, json.dumps(rows).encode(), b'')
         if args[:2] == ['pr', 'create']:
             self.mutations.append('create')
             pr = self.request['pull_request']
@@ -1452,14 +1511,16 @@ class RemoteIdentityTests(unittest.TestCase):
                     self.contains(value, tip)
 
     def answer(self, head):
-        row = {'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success'}
+        row = {'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success',
+               'app': {'slug': 'github-actions', 'id': 15368}}
         if head is not None:
             row['head_sha'] = head
         return {'total_count': 1, 'check_runs': [row]}
 
     def rows(self, *pairs):
         return {'total_count': len(pairs), 'check_runs': [
-            {'name': name, 'status': status, 'conclusion': conclusion, 'head_sha': self.sha}
+            {'name': name, 'status': status, 'conclusion': conclusion, 'head_sha': self.sha,
+             'app': {'slug': 'github-actions', 'id': 15368}}
             for name, status, conclusion in pairs]}
 
     def read(self, value, *names, unique=False):
@@ -1521,16 +1582,597 @@ class RemoteIdentityTests(unittest.TestCase):
                         else:
                             self.assertEqual(reader(), expect)  # healthy control: a well-formed empty answer
             rows = [{'name': 'ci-gate' if i == 0 else 'other-%d' % i, 'status': 'completed', 'conclusion': 'success',
-                     'head_sha': self.sha} for i in range(100)]
+                     'head_sha': self.sha, 'app': {'slug': 'github-actions', 'id': 15368}} for i in range(100)]
             with patch.object(self.remote, 'api', lambda path: {'total_count': 100, 'check_runs': rows}):
                 self.assertEqual(reader(), {'ci-gate': 'pass'})  # exactly the page bound is healthy
             with patch.object(self.remote, 'api', lambda path: {'total_count': 101, 'check_runs': rows + [dict(rows[1], name='other-100')]}):
                 with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):  # one past per_page=100
                     reader()
             with patch.object(self.remote, 'api', lambda path: {'total_count': 2, 'check_runs': [
-                    {'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha}]}):
+                    {'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha,
+                     'app': {'slug': 'github-actions', 'id': 15368}}]}):
                 with self.assertRaisesRegex(d.Rejected, '^CHECK_RUNS_INCOMPLETE$'):  # a well-formed partial page
                     reader()
+
+    def test_mission_check_scope_01_ci_reconciles_non_ruleset_checks_on_exact_sha_and_producer(self):
+        """MISSION-CHECK-SCOPE-01: checks bind unconditionally to exact SHA, authorized producer, and branch rules."""
+        req = copy.deepcopy(self.request)
+        req['required_ci'] = ['Analyze (actions)', 'Analyze (python)', 'ci-gate']
+        remote = native.NativeRemote(self.repo, req)
+        ci_link = 'https://github.com/o/r/actions/runs/100/job/1'
+        pr_only_ruleset = subprocess.CompletedProcess(
+            ['pr', 'checks'], 0, json.dumps([{'name': 'ci-gate', 'bucket': 'pass', 'link': ci_link}]).encode(), b'')
+        no_classic = subprocess.CompletedProcess(
+            ['api', '-i'], 1,
+            b'HTTP/2.0 404\r\nContent-Type: application/json\r\n\r\n'
+            + json.dumps({'message': 'Branch not protected', 'status': '404'}).encode(),
+            b'gh: Branch not protected (HTTP 404)\n')
+
+        def run_for(pr_result, classic_result=no_classic):
+            def responder(tool, args, **kwargs):
+                if args[:2] == ['api', '-i'] and '/protection/required_status_checks' in args[2]:
+                    return classic_result
+                return pr_result
+            return responder
+
+        rules_resp = [{'type': 'required_status_checks',
+                       'parameters': {'required_status_checks': [{'context': 'ci-gate', 'integration_id': 15368}]}}]
+
+        def api_for(rows, rules=rules_resp):
+            def responder(path):
+                if path.startswith('rules/branches/'):
+                    return rules
+                return {'total_count': len(rows), 'check_runs': rows}
+            return responder
+
+        good_app = {'slug': 'github-actions', 'id': 15368}
+        ghas_app = {'slug': 'github-advanced-security', 'id': 57789}
+        act_link = 'https://github.com/o/r/actions/runs/100/job/11'
+        py_link = 'https://github.com/o/r/actions/runs/100/job/12'
+        good_rows = [
+            {'id': 11, 'name': 'Analyze (actions)', 'status': 'completed', 'conclusion': 'success',
+             'head_sha': self.sha, 'html_url': act_link, 'app': good_app},
+            {'id': 12, 'name': 'Analyze (python)', 'status': 'completed', 'conclusion': 'success',
+             'head_sha': self.sha, 'html_url': py_link, 'app': good_app},
+            {'id': 1, 'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success',
+             'head_sha': self.sha, 'html_url': ci_link, 'app': good_app},
+        ]
+        pr_rollup_ok = {'headRefOid': self.sha, 'statusCheckRollup': [
+            {'__typename': 'CheckRun', 'name': 'Analyze (actions)', 'status': 'COMPLETED',
+             'conclusion': 'SUCCESS', 'detailsUrl': act_link},
+            {'__typename': 'CheckRun', 'name': 'Analyze (python)', 'status': 'COMPLETED',
+             'conclusion': 'SUCCESS', 'detailsUrl': py_link},
+            {'__typename': 'CheckRun', 'name': 'ci-gate', 'status': 'COMPLETED',
+             'conclusion': 'SUCCESS', 'detailsUrl': ci_link},
+        ]}
+
+        def gh_for(rows, rules=rules_resp, rollup=pr_rollup_ok):
+            def responder(*args):
+                if args[:2] == ('pr', 'view') and args[-1] == 'headRefOid,statusCheckRollup':
+                    return rollup
+                if args[0] == 'api':
+                    path = args[1].split('/', 3)[3]
+                    if path.startswith('rules/branches/'):
+                        return rules
+                    return {'total_count': len(rows), 'check_runs': rows}
+                raise AssertionError(args)
+            return responder
+
+        # Healthy case: ruleset --required only reports ci-gate, while commit check-runs prove all 3 on exact SHA.
+        with patch.object(remote, 'run', side_effect=run_for(pr_only_ruleset)), \
+                patch.object(remote, 'gh_json', side_effect=gh_for(good_rows)):
+            self.assertEqual(remote.ci(139, sha=self.sha), 'CI_PASS')
+
+        # Even when gh pr checks --required covers EVERY name, ci(sha=...) STILL binds to exact SHA & producer!
+        req_single = copy.deepcopy(self.request)
+        req_single['required_ci'] = ['ci-gate']
+        remote_single = native.NativeRemote(self.repo, req_single)
+        with patch.object(remote_single, 'run', side_effect=run_for(pr_only_ruleset)), \
+                patch.object(remote_single, 'gh_json', side_effect=gh_for([
+                    {'id': 1, 'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success', 'head_sha': 'f' * 40,
+                     'html_url': ci_link, 'app': good_app}
+                ])):
+            self.assertEqual(remote_single.ci(139, sha=self.sha), 'CI_UNKNOWN')
+
+        # Without sha binding, ci() fails closed CI_UNKNOWN (never CI_PASS).
+        with patch.object(remote, 'run', side_effect=run_for(pr_only_ruleset)):
+            self.assertEqual(remote.ci(139), 'CI_UNKNOWN')
+
+        # Negative controls: omitted app, ruleset integration_id mismatch, unauthorized producer, wrong SHA,
+        # ambiguous duplicate, cancelled, skipped, pending, missing.
+        evil_app = {'slug': 'untrusted-bot', 'id': 99999}
+        for label, bad_rows, expected_ci in (
+            ('omitted app metadata', [
+                {'id': 1, 'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha, 'html_url': ci_link},
+                {'id': 11, 'name': 'Analyze (actions)', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha, 'app': good_app},
+                {'id': 12, 'name': 'Analyze (python)', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha, 'app': good_app},
+            ], 'CI_UNKNOWN'),
+            ('ruleset integration_id mismatch (ghas instead of actions 15368)', [
+                {'id': 1, 'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha, 'html_url': ci_link, 'app': ghas_app},
+                {'id': 11, 'name': 'Analyze (actions)', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha, 'app': good_app},
+                {'id': 12, 'name': 'Analyze (python)', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha, 'app': good_app},
+            ], 'CI_UNKNOWN'),
+            ('unauthorized producer', [
+                {'id': 1, 'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha, 'html_url': ci_link, 'app': good_app},
+                {'id': 11, 'name': 'Analyze (actions)', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha, 'app': good_app},
+                {'id': 12, 'name': 'Analyze (python)', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha, 'app': evil_app},
+            ], 'CI_UNKNOWN'),
+            ('wrong head_sha', [
+                {'id': 1, 'name': name, 'status': 'completed', 'conclusion': 'success', 'head_sha': 'f' * 40, 'html_url': ci_link, 'app': good_app}
+                for name in req['required_ci']
+            ], 'CI_UNKNOWN'),
+            ('ambiguous duplicate check run', good_rows + [
+                {'id': 99, 'name': 'Analyze (python)', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha, 'app': good_app},
+            ], 'CI_UNKNOWN'),
+            ('cancelled required check', [
+                {'id': 1, 'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha, 'html_url': ci_link, 'app': good_app},
+                {'id': 11, 'name': 'Analyze (actions)', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha, 'html_url': act_link, 'app': good_app},
+                {'id': 12, 'name': 'Analyze (python)', 'status': 'completed', 'conclusion': 'cancelled', 'head_sha': self.sha, 'html_url': py_link, 'app': good_app},
+            ], 'CI_FAILED'),
+            ('skipped required check', [
+                {'id': 1, 'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha, 'html_url': ci_link, 'app': good_app},
+                {'id': 11, 'name': 'Analyze (actions)', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha, 'html_url': act_link, 'app': good_app},
+                {'id': 12, 'name': 'Analyze (python)', 'status': 'completed', 'conclusion': 'skipped', 'head_sha': self.sha, 'html_url': py_link, 'app': good_app},
+            ], 'CI_FAILED'),
+            ('pending required check', [
+                {'id': 1, 'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha, 'html_url': ci_link, 'app': good_app},
+                {'id': 11, 'name': 'Analyze (actions)', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha, 'html_url': act_link, 'app': good_app},
+                {'id': 12, 'name': 'Analyze (python)', 'status': 'in_progress', 'conclusion': None, 'head_sha': self.sha, 'html_url': py_link, 'app': good_app},
+            ], 'CI_PENDING'),
+            ('missing required check', [
+                {'id': 1, 'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha, 'html_url': ci_link, 'app': good_app},
+            ], 'CI_UNKNOWN'),
+        ):
+            with self.subTest(label), patch.object(remote, 'run', side_effect=run_for(pr_only_ruleset)), \
+                    patch.object(remote, 'gh_json', side_effect=gh_for(bad_rows)):
+                self.assertEqual(remote.ci(139, sha=self.sha), expected_ci)
+
+        # Direct commit_checks rejects BOTH unauthorized producer AND omitted app metadata explicitly.
+        for bad in (
+            [{'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha, 'app': evil_app}],
+            [{'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success', 'head_sha': self.sha}],
+        ):
+            with patch.object(remote, 'api', return_value={'total_count': 1, 'check_runs': bad}):
+                with self.assertRaisesRegex(d.Rejected, '^CHECK_PRODUCER_UNAUTHORIZED$'):
+                    remote.commit_checks(self.sha, ['ci-gate'])
+
+        # Ruleset --required failing MUST fail CI even when commit_checks would pass.
+        pr_ruleset_failed = subprocess.CompletedProcess(
+            ['pr', 'checks'], 1, json.dumps([{'name': 'ci-gate', 'bucket': 'fail', 'link': ci_link}]).encode(), b'')
+        with patch.object(remote, 'run', side_effect=run_for(pr_ruleset_failed)), \
+                patch.object(remote, 'api', side_effect=AssertionError('must not bypass ruleset failure')):
+            self.assertEqual(remote.ci(139, sha=self.sha), 'CI_FAILED')
+
+    def test_f1_mandatory_sha_binding_no_shaless_ci_pass(self):
+        """F1: ci() must NEVER return CI_PASS without an explicit valid candidate SHA, even when --required covers all names."""
+        req = copy.deepcopy(self.request)
+        req['required_ci'] = ['ci-gate']
+        remote = native.NativeRemote(self.repo, req)
+        pr_pass = subprocess.CompletedProcess(
+            ['pr', 'checks'], 0,
+            json.dumps([{'name': 'ci-gate', 'bucket': 'pass', 'link': 'https://github.com/o/r/runs/1'}]).encode(), b'')
+        with patch.object(remote, 'run', return_value=pr_pass):
+            self.assertEqual(remote.ci(139), 'CI_UNKNOWN')
+            self.assertEqual(remote.ci(139, sha='not-a-sha'), 'CI_UNKNOWN')
+
+    def test_f1_f2_f3_hardening_pagination_encoding_identity_and_classic_protection(self):
+        """M-LIFECYCLE-01A hardening: F1 ruleset pagination/required-fields, F2 URL encoding, F3 link identity & classic protection."""
+        req = copy.deepcopy(self.request)
+        req['required_ci'] = ['ci-gate']
+        remote = native.NativeRemote(self.repo, req)
+        good_app = {'slug': 'github-actions', 'id': 15368}
+        ghas_app = {'slug': 'github-advanced-security', 'id': 57789}
+        ci_link = 'https://github.com/o/r/actions/runs/50/job/501'
+        pr_pass = subprocess.CompletedProcess(
+            ['pr', 'checks'], 0, json.dumps([{'name': 'ci-gate', 'bucket': 'pass', 'link': ci_link}]).encode(), b'')
+        no_classic = subprocess.CompletedProcess(
+            ['api', '-i'], 1,
+            b'HTTP/2.0 404\r\nContent-Type: application/json\r\n\r\n'
+            + json.dumps({'message': 'Branch not protected', 'status': '404'}).encode(),
+            b'gh: Branch not protected (HTTP 404)\n')
+
+        # F1a: Ruleset pagination fetches page 2 when page 1 has 100 rules; missing page-2 check blocks CI_PASS.
+        seen_paths = []
+        page1 = [{'type': 'deletion'} for _ in range(100)]
+        page2 = [{'type': 'required_status_checks',
+                  'parameters': {'required_status_checks': [{'context': 'page2-gate', 'integration_id': 15368}]}}]
+
+        def paged_api(path):
+            seen_paths.append(path)
+            if path == 'rules/branches/master?per_page=100&page=1':
+                return page1
+            if path == 'rules/branches/master?per_page=100&page=2':
+                return page2
+            raise AssertionError(path)
+
+        with patch.object(remote, 'api', side_effect=paged_api):
+            self.assertEqual(remote.ruleset_integrations('master'), {'page2-gate': 15368})
+        self.assertEqual(seen_paths, ['rules/branches/master?per_page=100&page=1',
+                                      'rules/branches/master?per_page=100&page=2'])
+
+        # F1b: Truncated ruleset (> MAX_RULESET_PAGES full pages) fails closed.
+        with patch.object(remote, 'api', return_value=page1):
+            with self.assertRaisesRegex(d.Rejected, '^RULESET_INCOMPLETE$'):
+                remote.ruleset_integrations('master')
+
+        # F1c: Rule of type required_status_checks missing 'required_status_checks' field fails closed GH_RESPONSE_INVALID.
+        missing_field_rule = [{'type': 'required_status_checks', 'parameters': {'strict_required_status_checks_policy': True}}]
+        with patch.object(remote, 'api', return_value=missing_field_rule):
+            with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):
+                remote.ruleset_integrations('master')
+
+        # F1d: Missing, null, empty, or non-string ruleset 'type' fails closed; valid unknown rule type is preserved.
+        for bad_rule in ({}, {'type': None}, {'type': ''}, {'type': 123}, {'type': ['deletion']}):
+            with self.subTest(bad_rule=bad_rule), patch.object(remote, 'api', return_value=[bad_rule]):
+                with self.assertRaisesRegex(d.Rejected, '^GH_RESPONSE_INVALID$'):
+                    remote.ruleset_integrations('master')
+        with patch.object(remote, 'api', return_value=[{'type': 'future_unknown_rule'}]):
+            self.assertEqual(remote.ruleset_integrations('master'), {})
+
+        # F2: Branch names with URL-significant characters (#, /) are strictly percent-encoded in both endpoints.
+        seen_rules, seen_classic = [], []
+
+        def enc_api(path):
+            seen_rules.append(path)
+            return []
+
+        def enc_run(tool, args, **kwargs):
+            seen_classic.append(args[2])
+            return no_classic
+
+        with patch.object(remote, 'api', side_effect=enc_api), patch.object(remote, 'run', side_effect=enc_run):
+            self.assertEqual(remote.branch_check_policy('release/v1#rc'), {})
+        self.assertEqual(seen_rules, ['rules/branches/release%2Fv1%23rc?per_page=100&page=1'])
+        self.assertEqual(seen_classic, ['repos/o/r/branches/release%2Fv1%23rc/protection/required_status_checks'])
+
+        # F3a: Exact CheckRun identity (html_url + id + __typename == CheckRun + PR coverage); NO details_url substitution.
+        def ci_run_with(pr_res, classic_res=no_classic):
+            def _r(tool, args, **kwargs):
+                if args[:2] == ['api', '-i'] and '/protection/required_status_checks' in args[2]:
+                    return classic_res
+                return pr_res
+            return _r
+
+        default_rollup = {'headRefOid': self.sha, 'statusCheckRollup': [
+            {'__typename': 'CheckRun', 'name': 'ci-gate', 'status': 'COMPLETED',
+             'conclusion': 'SUCCESS', 'detailsUrl': ci_link}]}
+
+        def ci_gh_with(rows, rules=None, rollup=default_rollup):
+            rules_val = [{'type': 'required_status_checks',
+                          'parameters': {'required_status_checks': [{'context': 'ci-gate', 'integration_id': 15368}]}}] if rules is None else rules
+
+            def _g(*args):
+                if args[:2] == ('pr', 'view') and args[-1] == 'headRefOid,statusCheckRollup':
+                    return rollup
+                if args[0] == 'api':
+                    path = args[1].split('/', 3)[3]
+                    if path.startswith('rules/branches/'):
+                        return rules_val
+                    return {'total_count': len(rows), 'check_runs': rows}
+                raise AssertionError(args)
+            return _g
+
+        # Matching details_url with MISMATCHED html_url or id MUST fail closed CI_UNKNOWN.
+        mismatched_html_rows = [{'id': 999, 'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success',
+                                 'head_sha': self.sha, 'html_url': 'https://github.com/o/r/actions/runs/99/job/999',
+                                 'details_url': ci_link, 'app': good_app}]
+        with patch.object(remote, 'run', side_effect=ci_run_with(pr_pass)), \
+                patch.object(remote, 'gh_json', side_effect=ci_gh_with(mismatched_html_rows)):
+            self.assertEqual(remote.ci(139, sha=self.sha), 'CI_UNKNOWN')
+
+        # Matching html_url with MISMATCHED numeric id MUST fail closed CI_UNKNOWN.
+        mismatched_id_rows = [{'id': 999, 'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success',
+                               'head_sha': self.sha, 'html_url': ci_link, 'app': good_app}]
+        with patch.object(remote, 'run', side_effect=ci_run_with(pr_pass)), \
+                patch.object(remote, 'gh_json', side_effect=ci_gh_with(mismatched_id_rows)):
+            self.assertEqual(remote.ci(139, sha=self.sha), 'CI_UNKNOWN')
+
+        # CheckRun vs legacy StatusContext confusion (even with copied targetUrl == ci_link) MUST fail closed CI_UNKNOWN!
+        good_ci_row = [{'id': 501, 'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success',
+                        'head_sha': self.sha, 'html_url': ci_link, 'app': good_app}]
+        legacy_status_rollup = {'headRefOid': self.sha, 'statusCheckRollup': [
+            {'__typename': 'StatusContext', 'context': 'ci-gate', 'state': 'SUCCESS', 'targetUrl': ci_link}]}
+        mixed_status_rollup = {'headRefOid': self.sha, 'statusCheckRollup': [
+            {'__typename': 'CheckRun', 'name': 'ci-gate', 'status': 'COMPLETED', 'conclusion': 'SUCCESS', 'detailsUrl': ci_link},
+            {'__typename': 'StatusContext', 'context': 'ci-gate', 'state': 'SUCCESS', 'targetUrl': ci_link}]}
+        for bad_rollup in (legacy_status_rollup, mixed_status_rollup, {'headRefOid': 'f' * 40, 'statusCheckRollup': default_rollup['statusCheckRollup']}):
+            with patch.object(remote, 'run', side_effect=ci_run_with(pr_pass)), \
+                    patch.object(remote, 'gh_json', side_effect=ci_gh_with(good_ci_row, rollup=bad_rollup)):
+                self.assertEqual(remote.ci(139, sha=self.sha), 'CI_UNKNOWN')
+
+        # Empty or incomplete PR-required-check coverage MUST fail closed CI_UNKNOWN when branch policy requires checks!
+        pr_empty = subprocess.CompletedProcess(['pr', 'checks'], 0, b'[]', b'')
+        with patch.object(remote, 'run', side_effect=ci_run_with(pr_empty)), \
+                patch.object(remote, 'gh_json', side_effect=ci_gh_with(good_ci_row)):
+            self.assertEqual(remote.ci(139, sha=self.sha), 'CI_UNKNOWN')
+
+        # F3a negative: Passing PR check row without link fails closed CI_UNKNOWN.
+        pr_no_link = subprocess.CompletedProcess(
+            ['pr', 'checks'], 0, json.dumps([{'name': 'ci-gate', 'bucket': 'pass', 'link': ''}]).encode(), b'')
+        with patch.object(remote, 'run', side_effect=ci_run_with(pr_no_link)), \
+                patch.object(remote, 'gh_json', side_effect=ci_gh_with(good_ci_row)):
+            self.assertEqual(remote.ci(139, sha=self.sha), 'CI_UNKNOWN')
+
+        # F3a negative: Legacy commit status reported as pass by gh pr checks --required but absent from check-runs -> CI_UNKNOWN.
+        with patch.object(remote, 'run', side_effect=ci_run_with(pr_pass)), \
+                patch.object(remote, 'gh_json', side_effect=ci_gh_with([])):
+            self.assertEqual(remote.ci(139, sha=self.sha), 'CI_UNKNOWN')
+
+        # F3b: Classic branch protection distinguishes missing app_id (INVALID) vs explicitly unrestricted (-1 / null) vs pinned.
+        classic_link = 'https://github.com/o/r/runs/502'
+        pr_with_classic = subprocess.CompletedProcess(
+            ['pr', 'checks'], 0,
+            json.dumps([{'name': 'ci-gate', 'bucket': 'pass', 'link': ci_link},
+                        {'name': 'classic-gate', 'bucket': 'pass', 'link': classic_link}]).encode(), b'')
+        rollup_with_classic = {'headRefOid': self.sha, 'statusCheckRollup': [
+            {'__typename': 'CheckRun', 'name': 'ci-gate', 'status': 'COMPLETED', 'conclusion': 'SUCCESS', 'detailsUrl': ci_link},
+            {'__typename': 'CheckRun', 'name': 'classic-gate', 'status': 'COMPLETED', 'conclusion': 'SUCCESS', 'detailsUrl': classic_link}]}
+        classic_200 = subprocess.CompletedProcess(
+            ['api', '-i'], 0,
+            b'HTTP/2.0 200\r\nContent-Type: application/json\r\n\r\n'
+            + json.dumps({'checks': [{'context': 'classic-gate', 'app_id': 15368}],
+                          'contexts': ['classic-gate']}).encode(), b'')
+        # Classic-gate omitted from gh pr checks --required -> CI_UNKNOWN (incomplete PR coverage!)
+        with patch.object(remote, 'run', side_effect=ci_run_with(pr_pass, classic_200)), \
+                patch.object(remote, 'gh_json', side_effect=ci_gh_with(good_ci_row)):
+            self.assertEqual(remote.ci(139, sha=self.sha), 'CI_UNKNOWN')
+        # Missing classic-gate on check-runs -> CI_UNKNOWN (identity mismatch against PR pass)
+        with patch.object(remote, 'run', side_effect=ci_run_with(pr_with_classic, classic_200)), \
+                patch.object(remote, 'gh_json', side_effect=ci_gh_with(good_ci_row, rollup=rollup_with_classic)):
+            self.assertEqual(remote.ci(139, sha=self.sha), 'CI_UNKNOWN')
+        # Wrong producer on classic-gate (ghas 57789 vs required 15368) -> CI_UNKNOWN
+        classic_bad_app = good_ci_row + [{'id': 502, 'name': 'classic-gate', 'status': 'completed', 'conclusion': 'success',
+                                          'head_sha': self.sha, 'html_url': classic_link, 'app': ghas_app}]
+        with patch.object(remote, 'run', side_effect=ci_run_with(pr_with_classic, classic_200)), \
+                patch.object(remote, 'gh_json', side_effect=ci_gh_with(classic_bad_app, rollup=rollup_with_classic)):
+            self.assertEqual(remote.ci(139, sha=self.sha), 'CI_UNKNOWN')
+        # Valid producer on classic-gate -> CI_PASS
+        classic_good = good_ci_row + [{'id': 502, 'name': 'classic-gate', 'status': 'completed', 'conclusion': 'success',
+                                       'head_sha': self.sha, 'html_url': classic_link, 'app': good_app}]
+        with patch.object(remote, 'run', side_effect=ci_run_with(pr_with_classic, classic_200)), \
+                patch.object(remote, 'gh_json', side_effect=ci_gh_with(classic_good, rollup=rollup_with_classic)):
+            self.assertEqual(remote.ci(139, sha=self.sha), 'CI_PASS')
+
+        # Explicitly unrestricted app_id (-1 or null) is valid and still bound by AUTHORIZED_CHECK_PRODUCERS.
+        for unrestricted in (-1, None):
+            classic_any = subprocess.CompletedProcess(
+                ['api', '-i'], 0,
+                b'HTTP/2.0 200\r\nContent-Type: application/json\r\n\r\n'
+                + json.dumps({'checks': [{'context': 'classic-gate', 'app_id': unrestricted}]}).encode(), b'')
+            with self.subTest(unrestricted=unrestricted), \
+                    patch.object(remote, 'run', side_effect=ci_run_with(pr_with_classic, classic_any)), \
+                    patch.object(remote, 'gh_json', side_effect=ci_gh_with(classic_bad_app, rollup=rollup_with_classic)):
+                self.assertEqual(remote.ci(139, sha=self.sha), 'CI_PASS')  # ghas 57789 is in AUTHORIZED_CHECK_PRODUCERS
+
+        # Missing 'app_id' key, missing 'checks', or context absent from 'checks' MUST fail closed GH_RESPONSE_INVALID -> CI_UNKNOWN!
+        for label, bad_classic_body in (
+            ('missing app_id key', {'checks': [{'context': 'classic-gate'}]}),
+            ('missing checks array', {'contexts': ['classic-gate']}),
+            ('contexts not covered by checks', {'checks': [], 'contexts': ['classic-gate']}),
+            ('invalid app_id zero', {'checks': [{'context': 'classic-gate', 'app_id': 0}]}),
+        ):
+            bad_classic = subprocess.CompletedProcess(
+                ['api', '-i'], 0,
+                b'HTTP/2.0 200\r\nContent-Type: application/json\r\n\r\n'
+                + json.dumps(bad_classic_body).encode(), b'')
+            with self.subTest(label), patch.object(remote, 'run', side_effect=ci_run_with(pr_with_classic, bad_classic)), \
+                    patch.object(remote, 'gh_json', side_effect=ci_gh_with(classic_good, rollup=rollup_with_classic)):
+                self.assertEqual(remote.ci(139, sha=self.sha), 'CI_UNKNOWN')
+
+        # Unverifiable classic protection (403 admin rights, 404 Branch not found, explicit status: null,
+        # non-string message list/dict, 500, bad JSON) -> MUST fail closed deterministically (no uncaught TypeError!).
+        def _http(code, body_bytes, stderr):
+            return subprocess.CompletedProcess(
+                ['api', '-i'], 1, f'HTTP/2.0 {code}\r\nContent-Type: application/json\r\n\r\n'.encode() + body_bytes,
+                stderr)
+
+        for label, err_res in (
+            ('403 forbidden', _http(
+                403, json.dumps({'message': 'Must have admin rights to Repository', 'status': '403'}).encode(),
+                b'gh: Must have admin rights to Repository (HTTP 403)\n')),
+            ('404 branch not found', _http(
+                404, json.dumps({'message': 'Branch not found', 'status': '404'}).encode(),
+                b'gh: Branch not found (HTTP 404)\n')),
+            ('404 explicit null status', _http(
+                404, json.dumps({'message': 'Branch not protected', 'status': None}).encode(),
+                b'gh: Branch not protected (HTTP 404)\n')),
+            ('404 bool status', _http(
+                404, json.dumps({'message': 'Branch not protected', 'status': True}).encode(),
+                b'gh: Branch not protected (HTTP 404)\n')),
+            ('404 list message (unhashable)', _http(
+                404, json.dumps({'message': ['Branch not protected'], 'status': '404'}).encode(),
+                b'gh: Branch not protected (HTTP 404)\n')),
+            ('404 dict message (unhashable)', _http(
+                404, json.dumps({'message': {'text': 'Branch not protected'}, 'status': '404'}).encode(),
+                b'gh: Branch not protected (HTTP 404)\n')),
+            ('500 server error', _http(500, b'{"message":"Server Error"}', b'HTTP 500\n')),
+            ('non-json error', _http(404, b'not json', b'HTTP 404\n')),
+        ):
+            with self.subTest(label), patch.object(remote, 'run', side_effect=ci_run_with(pr_pass, err_res)), \
+                    patch.object(remote, 'gh_json', side_effect=ci_gh_with(good_ci_row)):
+                with self.assertRaisesRegex(d.Rejected, '^BRANCH_PROTECTION_UNVERIFIED$'):
+                    remote.classic_check_policy('master')
+                self.assertEqual(remote.ci(139, sha=self.sha), 'CI_UNKNOWN')
+
+        # Absent 'status' key (older GitHub Enterprise 404 payload) with valid string absence message -> legitimate empty policy.
+        absent_no_status = _http(
+            404, json.dumps({'message': 'Branch not protected'}).encode(),
+            b'gh: Branch not protected (HTTP 404)\n')
+        with patch.object(remote, 'run', side_effect=ci_run_with(pr_pass, absent_no_status)):
+            self.assertEqual(remote.classic_check_policy('master'), {})
+
+    def test_r5_two_tier_checkrun_and_exact_http_status_parsing(self):
+        """R5 (Inv3 & Inv5): Reject REST-only bypass on empty PR rollup, verify Tier-2 owner checks via rollup+REST, and parse exact HTTP status via gh api -i."""
+        req = copy.deepcopy(self.request)
+        req['required_ci'] = ['ci-gate']
+        remote = native.NativeRemote(self.repo, req)
+        good_app = {'slug': 'github-actions', 'id': 15368}
+        ci_link = 'https://github.com/o/r/runs/501'
+        extra_link = 'https://github.com/o/r/runs/503'
+        ci_row = {'id': 501, 'name': 'ci-gate', 'status': 'completed', 'conclusion': 'success',
+                  'head_sha': self.sha, 'html_url': ci_link, 'app': good_app}
+        extra_row = {'id': 503, 'name': 'owner-extra', 'status': 'completed', 'conclusion': 'success',
+                     'head_sha': self.sha, 'html_url': extra_link, 'app': good_app}
+
+        def http_resp(code, body_obj, extra_headers='', stderr=b'', rc=None):
+            rc = (0 if code == 200 else 1) if rc is None else rc
+            payload = body_obj if isinstance(body_obj, bytes) else json.dumps(body_obj).encode()
+            raw = f'{extra_headers}HTTP/2.0 {code}\r\nContent-Type: application/json\r\n\r\n'.encode() + payload
+            return subprocess.CompletedProcess(['api', '-i'], rc, raw, stderr)
+
+        absent_404 = http_resp(404, {'message': 'Branch not protected', 'status': '404'},
+                               stderr=b'gh: Branch not protected (HTTP 404)\n')
+
+        def make_run(pr_res, classic_res=absent_404):
+            def fake_run(tool, args, **kwargs):
+                if args[:2] == ['pr', 'checks']:
+                    return pr_res
+                if args[:1] == ['api'] and any('/protection/required_status_checks' in a for a in args):
+                    return classic_res
+                raise AssertionError(args)
+            return fake_run
+
+        def make_gh(check_runs, rollup_items, rules=()):
+            def fake_gh(*args):
+                if args[0] == 'api' and 'rules/branches/' in args[1]:
+                    return list(rules)
+                if args[:2] == ('pr', 'view') and args[-1] == 'headRefOid,statusCheckRollup':
+                    return {'headRefOid': self.sha, 'statusCheckRollup': list(rollup_items)}
+                if args[0] == 'api' and '/check-runs' in args[1]:
+                    return {'total_count': len(check_runs), 'check_runs': list(check_runs)}
+                raise AssertionError(args)
+            return fake_gh
+
+        # Inv3 RED/Negative 1 (R4 Finding 1): Empty observed policy + empty PR checks + empty rollup + passing REST run
+        # MUST NOT return CI_PASS (defeats REST-only bypass, both via live policy read and pre-observed policy={})!
+        pr_empty = subprocess.CompletedProcess(['pr', 'checks'], 0, b'[]', b'')
+        with patch.object(remote, 'run', side_effect=make_run(pr_empty)), \
+                patch.object(remote, 'gh_json', side_effect=make_gh([ci_row], [])):
+            self.assertEqual(remote.ci(139, sha=self.sha), 'CI_UNKNOWN')
+            self.assertEqual(remote.ci(139, sha=self.sha, policy={}), 'CI_UNKNOWN')
+
+        # Inv3 Positive (Two-tier): Grant names both branch-policy check 'ci-gate' and non-ruleset check 'owner-extra'.
+        # gh pr checks --required returns ONLY 'ci-gate'; statusCheckRollup + commits/<sha>/check-runs prove BOTH!
+        req_two = copy.deepcopy(self.request)
+        req_two['required_ci'] = ['ci-gate', 'owner-extra']
+        remote_two = native.NativeRemote(self.repo, req_two)
+        pr_tier1 = subprocess.CompletedProcess(
+            ['pr', 'checks'], 0, json.dumps([{'name': 'ci-gate', 'bucket': 'pass', 'link': ci_link}]).encode(), b'')
+        rules_tier1 = [{'type': 'required_status_checks', 'parameters': {'required_status_checks': [
+            {'context': 'ci-gate', 'integration_id': 15368}]}}]
+        rollup_both = [
+            {'__typename': 'CheckRun', 'name': 'ci-gate', 'status': 'COMPLETED', 'conclusion': 'SUCCESS', 'detailsUrl': ci_link},
+            {'__typename': 'CheckRun', 'name': 'owner-extra', 'status': 'COMPLETED', 'conclusion': 'SUCCESS', 'detailsUrl': extra_link},
+        ]
+        with patch.object(remote_two, 'run', side_effect=make_run(pr_tier1)), \
+                patch.object(remote_two, 'gh_json', side_effect=make_gh([ci_row, extra_row], rollup_both, rules_tier1)):
+            self.assertEqual(remote_two.ci(139, sha=self.sha), 'CI_PASS')
+
+        # Inv3 Negative 2: Tier-2 owner-named check with mismatched detailsUrl vs REST html_url/id -> CI_UNKNOWN!
+        wrong_extra_link = 'https://github.com/o/r/runs/999'
+        rollup_bad_link = [
+            rollup_both[0],
+            {'__typename': 'CheckRun', 'name': 'owner-extra', 'status': 'COMPLETED', 'conclusion': 'SUCCESS', 'detailsUrl': wrong_extra_link},
+        ]
+        with patch.object(remote_two, 'run', side_effect=make_run(pr_tier1)), \
+                patch.object(remote_two, 'gh_json', side_effect=make_gh([ci_row, extra_row], rollup_bad_link, rules_tier1)):
+            self.assertEqual(remote_two.ci(139, sha=self.sha), 'CI_UNKNOWN')
+
+        # Inv3 Negative 3: Tier-2 owner-named check is StatusContext instead of CheckRun -> CI_UNKNOWN!
+        rollup_status_ctx = [
+            rollup_both[0],
+            {'__typename': 'StatusContext', 'context': 'owner-extra', 'state': 'SUCCESS', 'targetUrl': extra_link},
+        ]
+        with patch.object(remote_two, 'run', side_effect=make_run(pr_tier1)), \
+                patch.object(remote_two, 'gh_json', side_effect=make_gh([ci_row, extra_row], rollup_status_ctx, rules_tier1)):
+            self.assertEqual(remote_two.ci(139, sha=self.sha), 'CI_UNKNOWN')
+
+        # Inv3 Tier-2 pending & failure semantics: IN_PROGRESS -> CI_PENDING; COMPLETED/FAILURE -> CI_FAILED.
+        rollup_pending = [
+            rollup_both[0],
+            {'__typename': 'CheckRun', 'name': 'owner-extra', 'status': 'IN_PROGRESS', 'conclusion': None, 'detailsUrl': extra_link},
+        ]
+        rollup_failed = [
+            rollup_both[0],
+            {'__typename': 'CheckRun', 'name': 'owner-extra', 'status': 'COMPLETED', 'conclusion': 'FAILURE', 'detailsUrl': extra_link},
+        ]
+        with patch.object(remote_two, 'run', side_effect=make_run(pr_tier1)), \
+                patch.object(remote_two, 'gh_json', side_effect=make_gh([ci_row, extra_row], rollup_pending, rules_tier1)):
+            self.assertEqual(remote_two.ci(139, sha=self.sha), 'CI_PENDING')
+        with patch.object(remote_two, 'run', side_effect=make_run(pr_tier1)), \
+                patch.object(remote_two, 'gh_json', side_effect=make_gh([ci_row, extra_row], rollup_failed, rules_tier1)):
+            self.assertEqual(remote_two.ci(139, sha=self.sha), 'CI_FAILED')
+
+        # Inv5 RED/Negative (R4 Finding 2): HTTP 403 carrying 'HTTP 404' in stderr, malformed HTTP 4040, or
+        # HTTP 403 whose body tries to smuggle an HTTP 404 header block MUST all fail closed BRANCH_PROTECTION_UNVERIFIED!
+        smuggled_403 = subprocess.CompletedProcess(
+            ['api', '-i'], 1,
+            b'HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\n\r\n'
+            b'HTTP/1.1 404 Not Found\r\n\r\n{"message":"Branch not protected"}',
+            b'gh: HTTP 404\n')
+        malformed_4040 = subprocess.CompletedProcess(
+            ['api', '-i'], 1,
+            b'HTTP/1.1 4040 Weird\r\n\r\n{"message":"Branch not protected"}',
+            b'gh: Branch not protected (HTTP 4040)\n')
+        for label, bad_http in (
+            ('403 with HTTP 404 in stderr and omitted status',
+             http_resp(403, {'message': 'Branch not protected'}, stderr=b'gh: proxy error mentioning HTTP 404\n')),
+            ('malformed 4-digit HTTP 4040 status line', malformed_4040),
+            ('403 smuggling HTTP 404 header in body', smuggled_403),
+            ('missing HTTP header framing', subprocess.CompletedProcess(
+                ['api', '-i'], 1, b'{"message":"Branch not protected"}', b'gh: Branch not protected (HTTP 404)\n')),
+        ):
+            with self.subTest(label), patch.object(remote, 'run', side_effect=make_run(pr_empty, bad_http)):
+                with self.assertRaisesRegex(d.Rejected, '^BRANCH_PROTECTION_UNVERIFIED$'):
+                    remote.classic_check_policy('master')
+
+        # Inv5 Positive: 100 Continue followed by genuine HTTP 404 with omitted status, '404', or 404 -> legitimate empty policy.
+        for payload in ({'message': 'Branch not protected'},
+                        {'message': 'Branch not protected', 'status': '404'},
+                        {'message': 'Required status checks not enabled', 'status': 404}):
+            ok_404 = http_resp(404, payload, extra_headers='HTTP/1.1 100 Continue\r\n\r\n')
+            with self.subTest(payload=payload), patch.object(remote, 'run', side_effect=make_run(pr_empty, ok_404)):
+                self.assertEqual(remote.classic_check_policy('master'), {})
+
+        # R5-F1 (empty branch policy + gh exits 1 with 'no required checks reported'):
+        # MUST NOT stall on CI_PENDING when owner-named check passes on exact-head PR rollup & REST,
+        # and MUST STILL fail closed CI_UNKNOWN when PR rollup is empty (no REST-only bypass!).
+        pr_no_req = subprocess.CompletedProcess(
+            ['pr', 'checks'], 1, b'', b"no required checks reported on the 'feature/test' branch\n")
+        rollup_ci_only = [
+            {'__typename': 'CheckRun', 'name': 'ci-gate', 'status': 'COMPLETED', 'conclusion': 'SUCCESS', 'detailsUrl': ci_link},
+        ]
+        with patch.object(remote, 'run', side_effect=make_run(pr_no_req)), \
+                patch.object(remote, 'gh_json', side_effect=make_gh([ci_row], rollup_ci_only)):
+            self.assertEqual(remote.ci(139, sha=self.sha), 'CI_PASS')
+            self.assertEqual(remote.ci(139, sha=self.sha, policy={}), 'CI_PASS')
+        with patch.object(remote, 'run', side_effect=make_run(pr_no_req)), \
+                patch.object(remote, 'gh_json', side_effect=make_gh([ci_row], [])):
+            self.assertEqual(remote.ci(139, sha=self.sha), 'CI_UNKNOWN')
+            self.assertEqual(remote.ci(139, sha=self.sha, policy={}), 'CI_UNKNOWN')
+        # When branch policy IS non-empty, 'no required checks reported' MUST remain CI_PENDING!
+        with patch.object(remote, 'run', side_effect=make_run(pr_no_req)), \
+                patch.object(remote, 'gh_json', side_effect=make_gh([ci_row], rollup_ci_only, rules_tier1)):
+            self.assertEqual(remote.ci(139, sha=self.sha), 'CI_PENDING')
+
+        # R5-F2 (strict HTTP framing): synthetic 302 with 404 body block and vertical-tab status line MUST fail closed!
+        redirect_smuggled_404 = subprocess.CompletedProcess(
+            ['api', '-i'], 1,
+            b'HTTP/1.1 302 Found\r\nLocation: https://example.test/\r\n\r\n'
+            b'HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\n\r\n{"message":"Branch not protected"}',
+            b'')
+        vtab_status_404 = subprocess.CompletedProcess(
+            ['api', '-i'], 1,
+            b'HTTP/1.1 404 Not Found\x0bX-Fake: 1\r\nContent-Type: application/json\r\n\r\n'
+            b'{"message":"Branch not protected","status":"404"}',
+            b'')
+        for label, bad_framing in (
+            ('302 smuggling HTTP 404 in body', redirect_smuggled_404),
+            ('vertical tab in status line', vtab_status_404),
+        ):
+            with self.subTest(label), patch.object(remote, 'run', side_effect=make_run(pr_empty, bad_framing)):
+                with self.assertRaisesRegex(d.Rejected, '^BRANCH_PROTECTION_UNVERIFIED$'):
+                    remote.classic_check_policy('master')
 
 
 if __name__ == '__main__':
