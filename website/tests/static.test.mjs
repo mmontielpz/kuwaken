@@ -122,7 +122,7 @@ test('compatibility statements match the repository records', () => {
   for (const evidence of ['2.1.329', 'Earlier bundle', 'c3a31d8', '9318309', 'e0ef88c1']) {
     assert.ok(shown.includes(evidence), `missing evidence context: ${evidence}`);
   }
-  for (const statement of ['Linux qualified', 'No release is published', 'belongs to an unrelated project', 'calls no model', 'The website version is not a framework release']) {
+  for (const statement of ['Observed (ST-03', 'Deep qualification: NOT RUN', 'No release is published', 'belongs to an unrelated project', 'calls no model', 'The website version is not a framework release']) {
     assert.ok(shown.includes(statement), `missing: ${statement}`);
   }
   assert.ok(shown.includes(JSON.parse(readFileSync('package.json', 'utf8')).version));
@@ -318,6 +318,7 @@ test('rendered HTML enforces canonical KUWAKEN identity, CLI commands, URLs, and
     ['obsolete public product name', /\b(?:AI-SDLC\s+Lite|FORGI)\b/],
     ['legacy repository or Pages URL', /(?:github\.com\/mmontielpz\/ai-sdlc-lite|mmontielpz\.github\.io\/ai-sdlc-lite)\b/],
     ['outdated qualification banner', /No agent is qualified|Not independently qualified|No support is scheduled|Smoke observed/],
+    ['qualification overclaim before deep verification', /4 Linux CLI providers qualified|4 native Linux CLIs qualified|Linux x86_64 qualified|Linux qualified \(ST-03\)|Linux qualified \(G3\/G10\)/],
     ['unsupported PyPI install command', /\bpip install kuwaken\b/],
   ];
   for (const { file, html } of pages) {
@@ -328,9 +329,9 @@ test('rendered HTML enforces canonical KUWAKEN identity, CLI commands, URLs, and
   }
   const readme = readFileSync(join(repo, 'README.md'), 'utf8');
   for (const phrase of [
-    'Engineering the agentic era.',
-    'Maximum reliable autonomy. Minimum necessary human intervention.',
-    'Build with AI agents. Engineer with confidence.',
+    'Your AI. Your workflow. Our engineering foundation.',
+    'Simple outside. Rigorous inside.',
+    'Lightweight Deterministic Agentic Engineering Orchestrator',
   ]) {
     assert.ok(text.includes(phrase), `homepage missing canonical phrase: ${phrase}`);
     assert.ok(readme.includes(phrase), `README missing canonical phrase: ${phrase}`);

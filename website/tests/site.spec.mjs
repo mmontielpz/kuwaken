@@ -84,8 +84,8 @@ test('keyboard: skip link, installation tabs and verification outcome', async ({
   await page.keyboard.press('ArrowRight');
   await expect(page.getByRole('tab', { name: 'Codex' })).toHaveAttribute('aria-selected', 'true');
   const codex = page.getByRole('tabpanel', { name: 'Codex' });
-  await expect(codex).toContainText('Linux qualified (ST-03)');
-  await expect(codex).toContainText('Bounded live qualification PASS on Codex 0.172.0');
+  await expect(codex).toContainText('Observed (ST-03).');
+  await expect(codex).toContainText('ST-03 minimum live observation on Codex 0.172.0');
 
   const blocked = page.getByRole('radio', { name: 'Blocked' });
   await expect(blocked).toBeChecked();
