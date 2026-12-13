@@ -11,7 +11,7 @@
 
 **Lightweight Deterministic Agentic Engineering Orchestrator.**
 
-*Your AI. Your workflow. Our engineering foundation.*  
+*Your AI. Your workflow. Our engineering foundation.*\
 *Simple outside. Rigorous inside.*
 
 [![CI](https://github.com/mmontielpz/kuwaken/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mmontielpz/kuwaken/actions/workflows/ci.yml)
