@@ -116,9 +116,16 @@ test('compatibility statements match the repository records', () => {
     assert.ok(textOf(home).includes(record.provider_version.observed), `${id} observed version on home`);
   }
   const readme = readFileSync(join(repo, 'README.md'), 'utf8');
-  for (const evidence of ['2.1.333', '0.172.0', '1.5.22', '1.0.117', 'e0ef88c1']) {
-    assert.ok(readme.includes(evidence), `README ST-03/G3 evidence ${evidence}`);
+  for (const evidence of ['2.1.333', '0.172.0', '1.5.22', '1.0.117', 'e0ef88c1', '0.174.0', 'S3-EXPERIMENTAL-E2E-SUMMARY.md']) {
+    assert.ok(readme.includes(evidence), `README ST-03/G3/S3 evidence ${evidence}`);
   }
+  assert.ok(!readme.includes('blob/main/BENCHMARK_PROTOCOL.md'), 'broken root BENCHMARK_PROTOCOL link removed');
+  assert.ok(readme.includes('docs/research/BENCHMARK_PROTOCOL.md'), 'valid BENCHMARK_PROTOCOL link');
+  assert.ok(text.includes('Financial sponsorship is not yet enabled'), 'honest sponsorship boundary on home');
+  assert.ok(text.includes('S3 disposable local-delivery E2E PASS'), 'S3 qualification summary on home');
+  assert.ok(!shown.includes('Neither is tested'), 'Google provider row reconciled with Antigravity ST-03 observation');
+  assert.ok(shown.includes('S3 disposable local-delivery E2E PASS'), 'S3 summary on compatibility page');
+  assert.ok(shown.includes('Automated GitHub PR/CI mission delivery: NOT TESTED'), 'S3 GitHub mission boundary stated');
   for (const evidence of ['2.1.329', 'Earlier bundle', 'c3a31d8', '9318309', 'e0ef88c1']) {
     assert.ok(shown.includes(evidence), `missing evidence context: ${evidence}`);
   }
@@ -241,6 +248,11 @@ test('brand downloads are complete, self-contained and the only published brand'
       assert.doesNotMatch(svg, /<text|<image|<script|href=|url\(|currentColor/, `${kind}-${variant}`);
       assert.deepEqual(pngSize(`public/brand/${kind}-${variant}.png`), kind === 'symbol' ? [512, 512] : [width * 8, 256]);
     }
+  }
+  for (const name of ['symbol-geo-on-dark', 'symbol-geo-on-light', 'wordmark-geo-on-dark', 'wordmark-geo-on-light']) {
+    const svg = readFileSync(`public/brand/${name}.svg`, 'utf8');
+    assert.match(svg, /^<svg [^>]*viewBox="0 0 \d+ 32"/, name);
+    assert.doesNotMatch(svg, /<text|<image|<script|href=|url\(|currentColor/, name);
   }
   for (const size of [16, 32, 180]) assert.deepEqual(pngSize(`public/brand/favicon-${size}.png`), [size, size]);
   assert.ok(existsSync(join(dist, 'brand/favicon.svg')));

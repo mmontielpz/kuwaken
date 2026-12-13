@@ -14,7 +14,7 @@ export const themeSvg = (svg) =>
   });
 const inline = (name) => themeSvg(read(`website/public/brand/${name}-on-dark.svg`));
 
-export const lockup = inline('wordmark');
+export const lockup = inline('wordmark-geo');
 
 export const colors = [
   { name: 'Obsidian', hex: '#080F1C', use: 'Dark canvas background' },

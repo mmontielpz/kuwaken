@@ -2,24 +2,25 @@
 
 KUWAKEN is an experimental open-source Lightweight Deterministic Agentic Engineering Orchestrator for reliable, verifiable software engineering with native AI coding CLIs (independently operational without optional downstream layers such as deferred KARASU). The [project roadmap](../ROADMAP.md) holds the canonical horizons, decisions, and sequence.
 
-**Status:** `2.0.0a1`, experimental alpha (ST-03 minimum live observation across 4 Linux CLIs and scoped human clean-room `G3`/`G10` on `e0ef88c1`; deep qualification `NOT RUN`; frozen `2.0.0.dev1` internal baseline preserved at `9318309`). Source distribution only; PyPI publication and formal GitHub releases are deferred (`ST-05B`).
+**Status:** `2.0.0a1`, experimental alpha (`S1`–`S4` reduced Experimental Mini MVP completed under `SUPERVISED / POLICY_ONLY` on Linux `x86_64`; ST-03 minimum live observation across 4 Linux CLIs and scoped human clean-room `G3`/`G10` on `e0ef88c1`; deep qualification `Q2` and automated GitHub mission delivery `NOT TESTED`; frozen `2.0.0.dev1` internal baseline preserved at `9318309`). Source distribution only; PyPI publication and formal GitHub releases are deferred (`ST-05B`).
 
-## Product-first experimental Mini MVP sequence (proposed reconciliation 2026-12-13)
+## Product-first experimental Mini MVP sequence (2026-12-13)
 
-KUWAKEN is optimizing for practical, supervised self-dogfooding (**Build → Use → Observe → Improve**) before resuming general scientific research:
+KUWAKEN follows **Build → Use → Observe → Improve** before resuming general scientific research:
 
-1. **Experimental Core:** `M-LIFECYCLE-01A` → `M-CORE-MIN-01` (grant commit-point order, parent-dir `fsync`, `ClosureJournal` ordering, `AUD-04` closure guard) → explicitly documented manual fallback → reproducible offline runtime promotion with rollback → one disposable-project E2E qualification with one native provider.
-2. **Self-Dogfooding:** run low-risk, bounded, supervised missions using an accepted runtime against separate candidate workspaces (never self-authorizing, self-accepting, or self-promoting) and prioritize improvements from real observed friction.
-3. **Post-Experimental Hardening & Product DX (`DEFERRED` from initial Core, preserved):** full `M-SAFETY-01/02`, automated `M-LIFECYCLE-02` continuation, streamlined bootstrap DX, second-provider operational parity, and public packaging (`M06`).
-4. **Research & Scientific Qualification (`DEFERRED`, preserved):** `HARNESS-MATURITY-001`, `KUWAKEN-BENCHMARK-001`, `KB-PILOT-001`, `HY-11`–`HY-15`, and `Inspect AI`/`Harbor` proposals.
+1. **Experimental Core (Completed under `SUPERVISED / POLICY_ONLY`):** `S1` (`M-LIFECYCLE-01A`, `95066609`), `S2` (`M-CORE-MIN-01`, `cad4b42f`), reproducible offline runtime promotion with rollback (`cad4b42f`), and `S3` disposable-project E2E qualification (`PASS` with native `codex-cli 0.174.0`, local Git delivery, safe-stop, and read-only recovery; GitHub PR/CI mission automation `NOT_TESTED_IN_S3`). See [S3-EXPERIMENTAL-E2E-SUMMARY.md](qualification/S3-EXPERIMENTAL-E2E-SUMMARY.md).
+2. **Assisted Self-Dogfooding (Started):** `S4` (`SELF-DOGFOOD-001`, PR #144, merged `773b8bcf`) completed the first bounded self-dogfooding change using accepted runtime `cad4b42f` against an isolated workspace with partial KUWAKEN orchestration (never self-authorizing, self-accepting, or self-promoting).
+3. **OSS Presentation & Adoption Readiness (Active):** `OSS-READINESS-002` reconciles repository documentation, public evidence, and existing Astro website presentation without creating speculative features or promotional assets.
+4. **Post-Experimental Hardening & Product DX (`DEFERRED`, preserved):** full `M-SAFETY-01/02`, automated `M-LIFECYCLE-02` continuation, live GitHub mission delivery qualification, streamlined bootstrap DX (`uv tool install` / `kw`), second-provider operational parity, and public packaging (`M06`).
+5. **Research & Scientific Qualification (`DEFERRED`, preserved):** `HARNESS-MATURITY-001`, `KUWAKEN-BENCHMARK-001`, `KB-PILOT-001`, `HY-11`–`HY-15`, and `Inspect AI`/`Harbor` proposals.
 
 ## Available today
 
 - The Bound, Observe, Verify workflow with risk-based authorization tiers (`supervised` default, `delegated`, `standing`), policy-based acceptance guardrails, and the 8-point Minimum Sufficient Engineering standard.
-- The autonomous E2E lifecycle (`Intent -> Plan -> Implement -> Test -> Analyze -> Correct -> Verify -> Commit -> Push -> PR -> CI -> Guarded Merge -> Closure`) with bounded corrective iterations and resumable host-side closure.
-- A deterministic offline CLI for Git baselines, post-execution scope verification (`ai-sdlc-lite-result/1`, preserving `dev1`/`dev2` compatibility) and controlled local Git delivery.
-- An installable Skill, experimental experience and measurement records (`ai-sdlc-measurement/1`), and a deterministic test suite run on Linux in CI.
-- The [quickstart](QUICKSTART.md) and a disposable example with PASS and BLOCKED outcomes.
+- Core CI-scope verification (`S1`), crash-consistent grant/journal/replacement-ref guards (`S2`), and the deterministic offline CLI (`init`, `doctor [--repo]`, `baseline`, `result-template`, `verify`, `delivery --help`, local `delivery execute` and read-only `delivery recover`).
+- Disposable-project E2E qualification (`S3 PASS` under `SUPERVISED / POLICY_ONLY` with native `codex-cli 0.174.0` on a local bare origin) and first assisted self-dogfooding delivery (`S4`, partial orchestration).
+- An installable Skill, experimental experience and measurement records (`ai-sdlc-measurement/1`), and a deterministic Linux test suite (`1250/1250` tests in CI).
+- The [quickstart](QUICKSTART.md), disposable `PASS`/`BLOCKED` example, and [S3/S4 summary](qualification/S3-EXPERIMENTAL-E2E-SUMMARY.md).
 
 ## Internal experimental adoption
 

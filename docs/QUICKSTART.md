@@ -117,12 +117,13 @@ From the repository root, run `kuwaken init --repo . --target agents --check` or
 
 ```bash
 kuwaken doctor
+kuwaken doctor --repo /path/to/repo
 kuwaken status --repo /path/to/repo
 ```
 
-`doctor` and `status` are read-only and never execute repository Git hooks or filters.
+`doctor` and `status` are read-only and never execute repository Git hooks or filters. Pass `--repo PATH` to `doctor` to inspect a specific repository's Skill markers from any working directory; missing or non-directory paths fail closed with exit code `2`.
 
-Run `doctor` from the project directory to see canonical launchers found on PATH and matching project Skill markers. Native discovery and activation require separate evidence. Doctor identifies an `ai-sdlc-lite` Skill by project scope, name and SHA-256 and prints a backup command. Keep the backup outside the project before any owner-run retirement. To restore it, copy the saved directory back into its original Skill scope once that destination is clear. Package uninstall and managed KUWAKEN Skill uninstall preserve separate `ai-sdlc-lite` and unrelated Skills.
+Run `doctor` from the project directory (or with `--repo PATH`) to see canonical launchers found on PATH and matching project Skill markers. Native discovery and activation require separate evidence. Doctor identifies an `ai-sdlc-lite` Skill by project scope, name and SHA-256 and prints a backup command. Keep the backup outside the project before any owner-run retirement. To restore it, copy the saved directory back into its original Skill scope once that destination is clear. Package uninstall and managed KUWAKEN Skill uninstall preserve separate `ai-sdlc-lite` and unrelated Skills.
 
 ## 4. Run the Bounded Example
 
@@ -182,6 +183,8 @@ Only a complete `RECEIPT.md` marks preparation complete. Keep any partial direct
 | `UNKNOWN` | `3` | Unreadable or invalid input (used by `delivery` preflight; `verify` fails closed as `BLOCKED` exit `2`). |
 
 ## 7. Controlled Local Delivery
+
+Run `kuwaken delivery --help` (or `-h`) at any time for a read-only summary of delivery subcommands and flags without initiating any delivery operation.
 
 After verification passes, create a sealed delivery plan (`operations: ["commit"]`), verify it, and execute a local-only commit with an external journal and interactive terminal confirmation:
 

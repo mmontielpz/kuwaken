@@ -8,7 +8,7 @@ import Motion from './Motion.astro';
 import Outcome from './Outcome.astro';
 import Tabs from './Tabs.astro';
 import UseCases from './UseCases.astro';
-import { basePath, docsPages, page, repoUrl } from '../lib/links.mjs';
+import { basePath, doc, docsPages, page, repoUrl } from '../lib/links.mjs';
 import { codeBlock, pick, problem, version } from '../lib/canonical.mjs';
 
 const install = (n) => codeBlock('docs/QUICKSTART.md', '1. Install', n);
@@ -23,19 +23,25 @@ const lifecycle = [
 ---
 <div class="home not-content">
   <section class="hero" aria-labelledby="_top">
-    <p class="status"><span>Experimental</span> Alpha {version()} · MIT License · no release published</p>
-    <h1 id="_top">KUWAKEN. <em>Your AI. Your workflow. Our engineering foundation.</em></h1>
-    <p class="lead"><strong>Simple outside. Rigorous inside.</strong> A Lightweight Deterministic Agentic Engineering Orchestrator for reliable, verifiable software engineering with native AI coding CLIs.</p>
-    <p class="note">Works alongside Claude Code, Codex, Antigravity, and GitHub Copilot CLI — zero runtime dependencies, explicit human gates, and honest verification.</p>
-    <p class="actions">
-      <a class="button primary" href={page('getting-started')}>Get started</a>
-      <a class="button github" href={repoUrl}>
-        <img class="on-dark" src={`${basePath}/ecosystem/github-white.svg`} alt="" width="18" height="18" />
-        <img class="on-light" src={`${basePath}/ecosystem/github-black.svg`} alt="" width="18" height="18" />
-        GitHub
-      </a>
-      <a class="button" href="#try">Try the example</a>
-    </p>
+    <div class="hero-center">
+      <img class="hero-symbol on-dark" src={`${basePath}/brand/symbol-geo-on-dark.svg`} alt="" width="112" height="112" />
+      <img class="hero-symbol on-light" src={`${basePath}/brand/symbol-geo-on-light.svg`} alt="" width="112" height="112" />
+      <p class="status"><span>Experimental</span> Alpha {version()} · MIT · no release published</p>
+      <h1 id="_top">Engineering the <em>agentic era.</em></h1>
+      <p class="tagline">Your AI. Your workflow. Our engineering foundation.</p>
+      <p class="lead"><strong>Simple outside. Rigorous inside.</strong> KUWAKEN is a Lightweight Deterministic Agentic Engineering Orchestrator for native AI coding CLIs.</p>
+      <p class="actions">
+        <a class="button primary" href={page('getting-started')}>Get Started</a>
+        <a class="button github" href={repoUrl}>
+          <img class="on-dark" src={`${basePath}/ecosystem/github-white.svg`} alt="" width="18" height="18" />
+          <img class="on-light" src={`${basePath}/ecosystem/github-black.svg`} alt="" width="18" height="18" />
+          GitHub
+        </a>
+      </p>
+      <ul class="hero-pills" aria-label="Core architectural properties">
+        <li>Governed</li><li>Verifiable</li><li>Native</li><li>Lightweight</li>
+      </ul>
+    </div>
     <Demo />
     <Tabs />
   </section>
@@ -43,14 +49,14 @@ const lifecycle = [
   <section aria-labelledby="lifecycle" class="band" data-animate="sequence">
     <p class="eyebrow plan">How it works</p>
     <h2 id="lifecycle">Maximum reliable autonomy. You keep the decision.</h2>
-    <p class="intro">{problem()} KUWAKEN adds Bound–Observe–Verify (BOV), progressive engineering knowledge, risk-based autonomy, and deterministic post-execution verification around the coding agent you already use — without replacing it or acting as an OS sandbox.</p>
+    <p class="intro">{problem().replace(/\.\.$/, '.')} KUWAKEN adds Bound–Observe–Verify (BOV), progressive engineering knowledge, risk-based autonomy, and deterministic post-execution verification around the coding agent you already use — without replacing it or acting as an OS sandbox.</p>
     <BoundsDiagram />
     <ol class="lifecycle">
       {lifecycle.map(([name, text], i) => (
-        <li class={`phase phase-${i + 1}`}><h3>{name}</h3><p>{text}</p></li>
+        <li class={`phase phase-${i + 1}`}><span class="step-num" aria-hidden="true">0{i + 1}</span><h3>{name}</h3><p>{text}</p></li>
       ))}
     </ol>
-    <p class="note">Today, work is human-supervised (<code>POLICY_ONLY</code>). Current baseline: deterministic Linux Python 3.9 &amp; 3.14 test suite, 0 runtime dependencies, reproducible offline wheel builds, ST-03 minimum live observation across 4 Linux CLIs (deep qualification not run), and scoped human clean-room G3/G10 (<code>e0ef88c1</code>). <button type="button" data-replay hidden>Replay</button></p>
+    <p class="note">Today, work is human-supervised (<code>POLICY_ONLY</code>). Current baseline on Linux x86_64: Python 3.9 &amp; 3.14 deterministic CI, 0 runtime dependencies, reproducible offline wheels, ST-03 minimum live observation across 4 CLIs, scoped human clean-room G3/G10 (<code>e0ef88c1</code>), S3 disposable local-delivery E2E PASS (Codex 0.174.0; GitHub mission automation not tested), and first assisted self-dogfooding change (S4, partial orchestration). Deep qualification: not run. <button type="button" data-replay hidden>Replay</button></p>
   </section>
 
   <section aria-labelledby="use-cases" data-animate="reveal">
@@ -117,5 +123,23 @@ const lifecycle = [
       ))}
     </ul>
   </section>
+
+  <section aria-labelledby="support" class="band support-band" data-animate="reveal">
+    <div class="support-card">
+      <p class="eyebrow plan">Community</p>
+      <h2 id="support">Support KUWAKEN</h2>
+      <p class="intro">KUWAKEN is an independent open-source project in experimental alpha. Financial sponsorship is not yet enabled.</p>
+      <p class="note">You can help today by testing the <a href={page('getting-started')}>quickstart</a> on Linux, reporting friction in <a href={`${repoUrl}/issues`}>GitHub Issues</a>, reviewing <a href={doc('CONTRIBUTING.md')}>contribution guidelines</a>, or auditing <a href={doc('SECURITY.md')}>security boundaries</a>.</p>
+    </div>
+  </section>
 </div>
 <Motion />
+
+<style>
+  .support-band .note {
+    margin-top: 0.75rem;
+  }
+  .support-band a {
+    color: var(--sl-color-text-accent);
+  }
+</style>

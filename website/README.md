@@ -32,7 +32,7 @@ npx playwright install chromium firefox webkit    # once, before the browser che
 
 ## Brand files
 
-`public/brand/` holds the only published identity (open brackets around a verification mark) and is served as-is by the brand assets page. SVG files are the source; the favicon uses a check drawn for 16 and 32 pixels. After changing an SVG run `node scripts/brand-png.mjs` to render the PNG files and the social preview; the checks confirm their sizes, not that they match. Lettering is outlined from [Inter](https://github.com/rsms/inter) (SIL Open Font License 1.1). No trademark search has been done. Earlier concepts are in Git history.
+`public/brand/` holds the published identity, served as-is by the brand assets page. The primary identity (Brand V2) is the geometric stag beetle (`symbol-geo-*.svg`) and its wordmark (`wordmark-geo-*.svg`); the favicon is the same symbol. The Kuwa pixel art (`mascot/`, `symbol-*`, `wordmark-*`) is the secondary interactive mascot. SVG files are the source. After changing one run `node scripts/brand-png.mjs` to render the PNG files, the favicons and both social images; the checks confirm their sizes, not that they match. `scripts/generate_kuwa_assets.py` writes pixel art only and does not touch the favicons or social images. No trademark search has been done. Earlier concepts are in Git history.
 
 ## Motion
 
