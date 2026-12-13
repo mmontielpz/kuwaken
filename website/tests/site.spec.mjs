@@ -288,6 +288,7 @@ test('brand page: every download is served and colours copy', async ({ page, con
         `kuwaken-${kind}-${v}.svg`,
         `kuwaken-${kind}-${v}.png`,
       ])),
+    ...['symbol-geo', 'wordmark-geo'].flatMap((kind) => ['on-dark', 'on-light'].map((v) => `kuwaken-${kind}-${v}.svg`)),
     'kuwaken-favicon-16.png',
     'kuwaken-favicon-32.png',
     'kuwaken-favicon-180.png',
@@ -303,8 +304,8 @@ test('brand page: every download is served and colours copy', async ({ page, con
   }
   expect(await page.locator('.assets img').evaluateAll((all) => all.filter((i) => !i.complete || !i.naturalWidth).length)).toBe(0);
   // Regression guard (VIS-01): header wordmark uses theme-aware CSS variables so KUWA/KEN contrast in both dark & light themes.
-  const themedRects = await page.locator('.home-link svg rect[style*="--sl-color-white"], .home-link svg rect[style*="--site-accent"]').count();
-  expect(themedRects).toBeGreaterThan(10);
+  const themedShapes = await page.locator('.home-link svg [style*="--sl-color-white"], .home-link svg [style*="--site-accent"]').count();
+  expect(themedShapes).toBeGreaterThan(10);
   const download = page.waitForEvent('download');
   await page.locator('a[download="kuwaken-symbol-on-dark.svg"]').click();
   expect((await download).suggestedFilename()).toBe('kuwaken-symbol-on-dark.svg');

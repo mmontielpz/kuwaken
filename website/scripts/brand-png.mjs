@@ -27,13 +27,16 @@ for (const name of ['on-dark', 'on-light', 'black', 'white']) {
 for (const size of [16, 32, 180]) {
   const inner = size === 180 ? 132 : size;
   await render(`${brand}/favicon-${size}.png`, size, size,
-    `<div style="width:${size}px;height:${size}px;display:grid;place-items:center;background:#0B1017"><img src="${svg('favicon')}" width="${inner}" height="${inner}"></div>`, false);
+    `<div style="width:${size}px;height:${size}px;display:grid;place-items:center;background:#080F1C"><img src="${svg('favicon')}" width="${inner}" height="${inner}"></div>`, false);
 }
 const font = dataUri(`${root}/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2`, 'font/woff2');
-await render(`${root}/public/social-card.png`, 1200, 630, `<style>@font-face{font-family:I;src:url(${font});font-weight:100 900}
-  main{width:1200px;height:630px;box-sizing:border-box;padding:80px;display:flex;flex-direction:column;justify-content:space-between;background:#0B1017;font-family:I;color:#94A3B8}
-  h1{margin:0;font-size:80px;line-height:1.08;letter-spacing:-.045em;font-weight:600;color:#F1F5F9}h1 span{display:block;color:#94A3B8}p{margin:0;font-size:28px}</style>
-  <main><img src="${svg('wordmark-on-dark')}" height="56" style="align-self:flex-start"><h1>KUWAKEN — Agentic Engineering Framework.<span>Engineering the agentic era.</span></h1>
+// Open Graph card (1200x630) and GitHub repository social preview (1280x640) share one layout.
+for (const [file, width, height] of [[`${root}/public/social-card.png`, 1200, 630], [`${brand}/github-social-preview.png`, 1280, 640]]) {
+  await render(file, width, height, `<style>@font-face{font-family:I;src:url(${font});font-weight:100 900}
+  main{width:${width}px;height:${height}px;box-sizing:border-box;padding:80px;display:flex;flex-direction:column;justify-content:space-between;background:#080F1C;font-family:I;color:#8CA3BF}
+  h1{margin:0;font-size:80px;line-height:1.08;letter-spacing:-.045em;font-weight:600;color:#E6F4FF}h1 span{display:block;color:#8CA3BF}p{margin:0;font-size:28px}</style>
+  <main><img src="${svg('wordmark-geo-on-dark')}" height="56" style="align-self:flex-start"><h1>KUWAKEN — Agentic Engineering Framework.<span>Engineering the agentic era.</span></h1>
   <p>Maximum reliable autonomy. Minimum necessary human intervention.</p></main>`, false);
+}
 await browser.close();
 console.log('rendered');

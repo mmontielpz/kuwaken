@@ -113,8 +113,8 @@ const sign = (l) => (l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : l.s
 
 <style>
   .demo { margin: 0; }
-  .window { overflow: hidden; border: 1px solid var(--site-line); border-radius: 14px; background: var(--site-raised); box-shadow: var(--site-shadow); }
-  .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; padding: 0.75rem 1.25rem; border-bottom: 1px solid var(--sl-color-hairline); }
+  .window { overflow: hidden; border: 1px solid color-mix(in srgb, var(--kuwa-primary) 35%, var(--site-line)); border-radius: 16px; background: var(--site-raised); box-shadow: 0 1px 0 rgb(230 244 255 / 8%) inset, var(--site-shadow); }
+  .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; padding: 0.85rem 1.25rem; border-bottom: 1px solid var(--sl-color-hairline); background: color-mix(in srgb, var(--site-surface) 55%, var(--site-raised)); }
   .top p { margin: 0; color: var(--sl-color-gray-3); font-size: 0.8125rem; }
   .top strong { margin-right: 0.5rem; color: var(--sl-color-white); font-family: var(--sl-font-mono); font-weight: 600; }
   button { padding: 0.4rem 0.9rem; border: 1px solid var(--site-line); border-radius: 6px; background: transparent; color: var(--sl-color-white); font: inherit; font-size: var(--sl-text-sm); font-weight: 600; cursor: pointer; }

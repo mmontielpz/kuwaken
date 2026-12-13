@@ -11,11 +11,8 @@ Provenance:
 - Generates:
   * Master vector SVGs & PNGs: website/public/brand/symbol-{on-dark,on-light,black,white}.{svg,png}
   * Horizontal wordmarks:      website/public/brand/wordmark-{on-dark,on-light,black,white}.{svg,png}
-  * Favicons:                  website/public/brand/favicon.svg, favicon-{16,32,180}.png
   * Native pixel sprites:      website/public/brand/mascot/kuwa-{16,24,32,64}.{svg,png}
   * Optimized WebP hero:       website/public/brand/mascot/kuwa-hero.webp
-  * GitHub social preview:     website/public/brand/github-social-preview.png (1280x640)
-  * Open Graph social card:    website/public/social-card.png (1200x630)
   * Canonical design tokens:   website/public/brand/tokens.json, website/src/styles/tokens.css
 """
 
@@ -291,64 +288,6 @@ def build_wordmark(variant):
     return svg, img
 
 
-def draw_pixel_text(draw, text, x0, y0, scale, color):
-    # Extended tiny 5x7 font for social banners
-    extra = {
-        ' ': ['00000'] * 7,
-        'G': ['01110', '10001', '10000', '10111', '10001', '10001', '01110'],
-        'T': ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
-        'I': ['11111', '00100', '00100', '00100', '00100', '00100', '11111'],
-        'C': ['01110', '10001', '10000', '10000', '10000', '10001', '01110'],
-        'R': ['11110', '10001', '10001', '11110', '10100', '10010', '10001'],
-        'F': ['11111', '10000', '10000', '11110', '10000', '10000', '10000'],
-        'M': ['10001', '11011', '10101', '10001', '10001', '10001', '10001'],
-        'O': ['01110', '10001', '10001', '10001', '10001', '10001', '01110'],
-        'H': ['10001', '10001', '10001', '11111', '10001', '10001', '10001'],
-        'S': ['01111', '10000', '10000', '01110', '00001', '00001', '11110'],
-        'D': ['11110', '10001', '10001', '10001', '10001', '10001', '11110'],
-        'L': ['10000', '10000', '10000', '10000', '10000', '10000', '11111'],
-        'P': ['11110', '10001', '10001', '11110', '10000', '10000', '10000'],
-        'V': ['10001', '10001', '10001', '10001', '10001', '01010', '00100'],
-        '.': ['00000', '00000', '00000', '00000', '00000', '00110', '00110'],
-        '-': ['00000', '00000', '00000', '11111', '00000', '00000', '00000'],
-    }
-    font = {**FONT_5X7, **extra}
-    cx = x0
-    rgba = hex_to_rgba(color)
-    for ch in text.upper():
-        glyph = font.get(ch, extra[' '])
-        for gy, row in enumerate(glyph):
-            for gx, bit in enumerate(row):
-                if bit == '1':
-                    draw.rectangle(
-                        [cx + gx * scale, y0 + gy * scale, cx + (gx + 1) * scale - 1, y0 + (gy + 1) * scale - 1],
-                        fill=rgba,
-                    )
-        cx += 6 * scale
-
-
-def build_social_banner(width, height):
-    bg = Image.new('RGBA', (width, height), hex_to_rgba('#080F1C'))
-    draw = ImageDraw.Draw(bg)
-    # Subtle framed border + accent rule
-    draw.rectangle([24, 24, width - 25, height - 25], outline=hex_to_rgba('#263B55'), width=2)
-    draw.rectangle([24, 24, width - 25, 30], fill=hex_to_rgba('#0E4FD1'))
-
-    # Large crisp Kuwa mascot on left
-    icon_img = grid_to_image(mirror_grid(KUWA_32_HALF), PALETTES['on-dark'], 320)
-    bg.alpha_composite(icon_img, (96, (height - 320) // 2))
-
-    # Wordmark KUWA (titanium) + KEN (ice cyan)
-    tx = 468
-    ty = height // 2 - 96
-    draw_pixel_text(draw, 'KUWA', tx, ty, 13, '#E6F4FF')
-    draw_pixel_text(draw, 'KEN', tx + 4 * 6 * 13, ty, 13, '#18D4FF')
-    # Subtitle + tagline
-    draw_pixel_text(draw, 'AGENTIC ENGINEERING FRAMEWORK', tx, ty + 116, 4, '#8CA3BF')
-    draw_pixel_text(draw, 'ENGINEERING THE AGENTIC ERA.', tx, ty + 168, 4, '#E6F4FF')
-    return bg.convert('RGB')
-
-
 def main():
     BRAND_DIR.mkdir(parents=True, exist_ok=True)
     MASCOT_DIR.mkdir(parents=True, exist_ok=True)
@@ -369,21 +308,13 @@ def main():
         (BRAND_DIR / f'wordmark-{variant}.svg').write_text(w_svg, encoding='utf-8')
         w_img.save(BRAND_DIR / f'wordmark-{variant}.png', format='PNG', optimize=True)
 
-    # 2. Favicons
-    (BRAND_DIR / 'favicon.svg').write_text(grid_to_svg(g32, PALETTES['on-dark']), encoding='utf-8')
-    grid_to_image(g16, PALETTES['on-dark'], 16).save(BRAND_DIR / 'favicon-16.png', format='PNG', optimize=True)
-    grid_to_image(g32, PALETTES['on-dark'], 32).save(BRAND_DIR / 'favicon-32.png', format='PNG', optimize=True)
-    grid_to_image(g32, PALETTES['on-dark'], 180).save(BRAND_DIR / 'favicon-180.png', format='PNG', optimize=True)
+    # 2. Favicons and social images belong to Brand V2: website/scripts/brand-png.mjs renders them.
 
     # 3. Native transparent pixel-art sprites at 16, 24, 32, 64 + WebP hero
     for size, grid in ((16, g16), (24, g24), (32, g32), (64, g64)):
         (MASCOT_DIR / f'kuwa-{size}.svg').write_text(grid_to_svg(grid, PALETTES['on-dark']), encoding='utf-8')
         grid_to_image(grid, PALETTES['on-dark'], size).save(MASCOT_DIR / f'kuwa-{size}.png', format='PNG', optimize=True)
     grid_to_image(g32, PALETTES['on-dark'], 512).save(MASCOT_DIR / 'kuwa-hero.webp', format='WEBP', lossless=True)
-
-    # 4. Social banners: GitHub 1280x640 + Open Graph 1200x630
-    build_social_banner(1280, 640).save(BRAND_DIR / 'github-social-preview.png', format='PNG', optimize=True)
-    build_social_banner(1200, 630).save(ROOT / 'website' / 'public' / 'social-card.png', format='PNG', optimize=True)
 
     # 5. Canonical design tokens
     (BRAND_DIR / 'tokens.json').write_text(json.dumps(TOKENS, indent=2) + '\n', encoding='utf-8')

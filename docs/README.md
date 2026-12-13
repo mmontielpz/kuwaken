@@ -36,6 +36,7 @@ Start at the top and stop when you have what you need. Each topic has one canoni
 | Page | Use it to |
 |---|---|
 | [Qualification matrix](../QUALIFICATION_MATRIX.md) | The canonical status of providers, platforms and gates |
+| [S3 experimental E2E & S4 summary](qualification/S3-EXPERIMENTAL-E2E-SUMMARY.md) | Scoped S1–S4 Core qualification, local delivery E2E, assisted self-dogfooding, and untested boundaries |
 | [ST-03 multi-provider record](qualification/ST03-MULTI-PROVIDER-QUALIFICATION.md) | The dated live qualification observations |
 | [Release readiness](release/ST05-RELEASE-READINESS.md) | Open-source governance and what a release still needs |
 | [Roadmap](../ROADMAP.md) and [public roadmap](PUBLIC_ROADMAP.md) | Execution sequence and direction |

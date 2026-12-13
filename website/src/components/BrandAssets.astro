@@ -13,8 +13,12 @@ const variants = [
   { id: 'white', name: 'One color, white', plate: '#000000' },
 ];
 const marks = [
-  { id: 'symbol', title: 'Primary symbol', size: '512 px', height: 96 },
-  { id: 'wordmark', title: 'Horizontal wordmark', size: '256 px high', height: 40 },
+  { id: 'symbol', title: 'Kuwa pixel symbol (secondary)', size: '512 px', height: 96 },
+  { id: 'wordmark', title: 'Kuwa pixel wordmark (secondary)', size: '256 px high', height: 40 },
+];
+const primary = [
+  { id: 'symbol-geo', title: 'Primary symbol', height: 96 },
+  { id: 'wordmark-geo', title: 'Primary wordmark', height: 40 },
 ];
 const kuwaSprites = [
   { size: 16, label: '16×16 native' },
@@ -24,8 +28,26 @@ const kuwaSprites = [
 ];
 ---
 <div class="assets not-content">
+  {primary.map((mark) => (
+    <section aria-labelledby={mark.id}>
+      <h2 id={mark.id}>{mark.title}</h2>
+      <ul class="grid">
+        {variants.slice(0, 2).map((v) => (
+          <li>
+            <div class="plate" style={`background:${v.plate}`}>
+              <img src={file(`${mark.id}-${v.id}.svg`)} alt={`${mark.title}, ${v.name.toLowerCase()}`} height={mark.height} style={`height:${mark.height}px`} />
+            </div>
+            <p>{v.name}</p>
+            <p class="links"><a {...download(`${mark.id}-${v.id}.svg`)}>SVG<span class="sr-only"> of the {mark.title.toLowerCase()}, {v.name.toLowerCase()}</span></a></p>
+          </li>
+        ))}
+      </ul>
+    </section>
+  ))}
+
   <section aria-labelledby="mascot">
     <h2 id="mascot">Kuwa mascot (native pixel-art sprites)</h2>
+    <p>Kuwa is the secondary, interactive mascot for CLI, terminal and playful contexts. The geometric symbol and wordmark above are the primary identity.</p>
     <p>Original symmetrical robotic stag beetle ("Kuwa") authored from scratch on native pixel grids with transparent backgrounds and nearest-neighbor scaling.</p>
     <ul class="grid">
       {kuwaSprites.map((s) => (
@@ -93,7 +115,7 @@ const kuwaSprites = [
 
   <section aria-labelledby="typography">
     <h2 id="typography">Typography</h2>
-    <p><a href="https://github.com/rsms/inter">Inter</a> for text and headings; the wordmark lettering is outlined from it.</p>
+    <p><a href="https://github.com/rsms/inter">Inter</a> for text and headings.</p>
     <p><a href="https://github.com/JetBrains/JetBrainsMono">JetBrains Mono</a> for code and technical labels.</p>
     <p>Both typefaces are distributed by their authors under the SIL Open Font License 1.1.</p>
   </section>

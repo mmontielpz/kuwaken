@@ -8,6 +8,7 @@ const links = [
   ['Compatibility', page('compatibility')],
   ['Brand assets', `${basePath}/brand/`],
   ['Qualification', doc('QUALIFICATION_MATRIX.md')],
+  ['Contributing', doc('CONTRIBUTING.md')],
   ['Security', doc('SECURITY.md')],
   ['MIT License', doc('LICENSE')],
 ];
@@ -19,7 +20,7 @@ const { hasSidebar } = Astro.locals.starlightRoute;
     {links.map(([label, href]) => <li><a href={href}>{label}</a></li>)}
   </ul>
   <div class="base">
-    <p>Experimental Alpha {version()} · MIT License · Linux x86_64 observed (ST-03 + scoped G3/G10; deep qualification not run) · No release published · No benchmark has been run.</p>
+    <p>Experimental Alpha {version()} · MIT License · Linux x86_64 observed (ST-03, G3/G10, S3 local-delivery E2E PASS; GitHub mission automation &amp; deep qualification not run) · No release published · No benchmark has been run.</p>
     <ThemeSelect />
   </div>
 </div>
