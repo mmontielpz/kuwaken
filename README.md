@@ -4,23 +4,33 @@
 
 # KUWAKEN
 
-**Agentic Engineering Framework.** From product vision to verified engineering outcomes.
+**Lightweight Deterministic Agentic Engineering Orchestrator.**
 
 [![CI](https://github.com/mmontielpz/kuwaken/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mmontielpz/kuwaken/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)](https://github.com/mmontielpz/kuwaken/blob/main/pyproject.toml)
 
-> **More engineering. Less overhead.**
+> **Your AI. Your workflow. Our engineering foundation.**
 >
-> Engineering the agentic era. Maximum reliable autonomy. Minimum necessary human intervention. Build with AI agents. Engineer with confidence.
+> **Simple outside. Rigorous inside.**
 
 **[Website](https://mmontielpz.github.io/kuwaken/)** · **[Quickstart](docs/QUICKSTART.md)** · **[Architecture](https://github.com/mmontielpz/kuwaken/blob/main/ARCHITECTURE.md)** · **[Methodology](WORKFLOW.md)** · **[Documentation](https://github.com/mmontielpz/kuwaken/blob/main/docs/README.md)** · **[Roadmap](https://github.com/mmontielpz/kuwaken/blob/main/docs/PUBLIC_ROADMAP.md)**
 
-**Experimental alpha** (`2.0.0a1`) · MIT · source distribution only (no PyPI package or release tag yet) · tested on Linux `x86_64` only.
+**Experimental alpha** (`2.0.0a1`) · MIT · zero third-party runtime dependencies · source distribution only (no PyPI package or release tag yet) · observed on Linux `x86_64` only (macOS and Windows `NOT RUN`).
 
 AI coding agents can drift out of scope, silently edit tests or governance files, or claim completion without verifiable evidence.
 
-KUWAKEN keeps your own agent CLI and adds the missing engineering control around it. You agree the scope and checks before any edit (Gate 1). After the work, an offline verifier compares Git state, protected paths and evidence digests against that agreement. A human accepts one exact candidate SHA (Gate 2). It is a Python standard-library CLI plus an Agent Skill: no service, no database, and no direct model API calls (guided missions launch your own native Codex or Copilot CLI).
+KUWAKEN keeps your native AI coding CLI (`Claude Code`, `OpenAI Codex`, `Google Antigravity`, `GitHub Copilot CLI`) and adds deterministic engineering orchestration around it without replacing your agent loop or subscription authentication. You agree scope and checks before any edit (Gate 1). After bounded work, an offline verifier compares Git state, protected paths and evidence digests against that agreement. A human accepts one exact candidate SHA (Gate 2). KUWAKEN operates independently without optional downstream layers (such as deferred `KARASU`): standard-library Python CLI plus an Agent Skill, no service, no database, and no direct commercial model API calls.
+
+### Capability status
+
+| Capability | Status | Notes |
+|---|---|---|
+| Offline scope baseline, verifier & Skill bundle (`kuwaken init`, `baseline`, `verify`, `doctor`) | `AVAILABLE` (experimental) | Deterministic Linux Python 3.9 & 3.14 suite; zero runtime dependencies |
+| Supervised delivery missions (`kuwaken mission`) | `EXPERIMENTAL` | Covered by deterministic tests; Core lifecycle/safety remediation & live E2E pilot in progress |
+| Reproducible offline wheel build from Git checkout | `AVAILABLE` | Source checkout build below; no PyPI package published |
+| Provider-independent bootstrap DX (`uv tool install kuwaken`, `kw init`, `kw agy`) | `PLANNED` (`Mini MVP Product`) | Target UX; not implemented or published in `2.0.0a1` |
+| Deep multi-provider qualification (`Q2`) & empirical benchmarks | `NOT RUN` | See [QUALIFICATION_MATRIX.md](QUALIFICATION_MATRIX.md) and [BENCHMARK_PROTOCOL.md](https://github.com/mmontielpz/kuwaken/blob/main/BENCHMARK_PROTOCOL.md) |
 
 ## Quick Start
 
@@ -140,15 +150,15 @@ flowchart LR
 
 ## Compatibility and qualification
 
-Linux `x86_64` only; macOS and Windows are not tested. A minimum live qualification (ST-03, 2026-12-02, on an earlier baseline) observed the manual path (baseline, native agent edit, verify) with four native CLIs on a shared fixture: Claude Code `2.1.333`, Codex `0.172.0`, Antigravity `1.5.22` and GitHub Copilot CLI `1.0.117`. An independent human clean-room run (`e0ef88c1`) is recorded for Claude Code. These are scoped records, not a support guarantee for the current commit.
+Linux `x86_64` only; macOS and Windows are not tested. A minimum live observation (ST-03, 2026-12-02, on an earlier baseline) exercised the manual path (baseline, native agent edit, verify) with four native CLIs on a shared fixture: Claude Code `2.1.333`, Codex `0.172.0`, Antigravity `1.5.22` and GitHub Copilot CLI `1.0.117`. A scoped human clean-room run (`e0ef88c1`) is recorded for Claude Code. Per [QUALIFICATION_MATRIX.md](QUALIFICATION_MATRIX.md) Reporting Rule 3, **"Qualified"** requires a verified deep row (`NOT RUN` for all providers today); these are scoped observations, not a support guarantee for the current commit.
 
-The [qualification matrix](QUALIFICATION_MATRIX.md) is canonical and carries the open holds. Three matter most today: GitHub Copilot CLI is `PENDING_M05`, the historical ST-03 upgrade and rollback wheel lifecycle is `BLOCKED`, and independent isolation is `NOT VERIFIED`. A matrix row records an observation, not a promise of support; do not rely on a combination it does not list.
+The [qualification matrix](QUALIFICATION_MATRIX.md) is canonical and carries the open holds. Three matter most today: GitHub Copilot CLI is `PENDING_M05` (autonomous `HOLD`), the historical ST-03 upgrade and rollback wheel lifecycle is `BLOCKED`, and independent isolation is `NOT VERIFIED`. A matrix row records an observation, not a promise of support; do not rely on a combination it does not list.
 
 ## What KUWAKEN is not
 
-- Not a coding agent or an orchestrator. It works around your native agent CLI and makes no direct model API calls.
-- Not a sandbox. Verification detects violations after execution; preventing them is the native provider's job. [SECURITY.md](SECURITY.md).
-- Not a test runner or a production certification. Human Gate 2 review stays required.
+- Not an LLM agent loop, IDE, or replacement terminal shell. KUWAKEN orchestrates deterministic engineering boundaries around your native agent CLI and makes no direct commercial model API calls.
+- Not an adversarial OS sandbox. Local `POLICY_ONLY` verification detects cooperative and faulty-agent drift after execution; adversarial confinement belongs to native provider sandboxes, OS/container isolation, and remote GitHub branch rulesets. [SECURITY.md](SECURITY.md).
+- Not a test runner or a production certification. Human Gate 2 review stays required, and no benchmark has been run.
 
 Research hypotheses (cost, delegation, adaptive routing) are kept separate from demonstrated capabilities in the [research agenda](https://github.com/mmontielpz/kuwaken/blob/main/docs/research/RESEARCH_AGENDA.md). Direction: [VISION.md](https://github.com/mmontielpz/kuwaken/blob/main/VISION.md) and [ROADMAP.md](https://github.com/mmontielpz/kuwaken/blob/main/ROADMAP.md).
 

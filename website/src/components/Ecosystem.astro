@@ -13,13 +13,14 @@ const foundations = [
   { name: 'Git', fact: 'Records what changed', href: platforms, logos: [['git-icon.svg']] },
 ];
 const notes = {
-  'Linux qualified (G3/G10)': 'ST-03 PASS + independent human G3/G10 sign-off on Linux.',
-  'Linux qualified (ST-03)': 'ST-03 bounded live qualification PASS on Linux.',
+  'Observed (ST-03 + G3/G10)': 'ST-03 minimum live observation + scoped human G3/G10 (e0ef88c1) on Linux; deep qualification not run.',
+  'Observed (ST-03)': 'ST-03 minimum live observation on Linux; deep qualification not run.',
+  'Observed (ST-03 · PENDING_M05)': 'ST-03 minimum live observation + non-interactive smoke on Linux; PENDING_M05 / autonomous HOLD; deep qualification not run.',
   'Not tested': 'No record. Do not assume it works.',
 };
 ---
 <div class="ecosystem">
-  <h3 class="group">Coding agents <span>4 native Linux CLIs qualified in experimental alpha</span></h3>
+  <h3 class="group">Coding agents <span>4 native Linux CLIs observed in ST-03 experimental alpha (deep qualification not run)</span></h3>
   <ul class="agents">
     {agents().map((a) => (
       <li class={a.tone}>

@@ -7,9 +7,9 @@ import { doc } from '../lib/links.mjs';
 // Commands are lines of docs/QUICKSTART.md, read at build time.
 const initialize = codeBlock('docs/QUICKSTART.md', '2. Initialize a Target Repository', 0);
 const agents = [
-  { label: 'Codex', status: 'Linux qualified (ST-03).', evidence: 'Bounded live qualification PASS on Codex 0.172.0 within native --sandbox workspace-write (.git read-only).' },
-  { label: 'Antigravity (AGY)', status: 'Linux qualified (ST-03).', evidence: 'Bounded live qualification PASS on Antigravity/AGY 1.5.22 with canonical .agents/skills/kuwaken/.' },
-  { label: 'Copilot CLI', status: 'Linux qualified (ST-03).', evidence: 'Native copilot skill list discovery + bounded live qualification PASS on GitHub Copilot CLI 1.0.117.' },
+  { label: 'Codex', status: 'Observed (ST-03).', evidence: 'ST-03 minimum live observation on Codex 0.172.0 within native --sandbox workspace-write (.git read-only); deep qualification not run.' },
+  { label: 'Antigravity (AGY)', status: 'Observed (ST-03).', evidence: 'ST-03 minimum live observation on Antigravity/AGY 1.5.22 with canonical .agents/skills/kuwaken/; deep qualification not run.' },
+  { label: 'Copilot CLI', status: 'Observed (ST-03 · PENDING_M05).', evidence: 'Native copilot skill list discovery + ST-03 minimum live observation on GitHub Copilot CLI 1.0.117; PENDING_M05 / deep qualification not run.' },
   { label: 'Other agents', status: 'Not verified.', evidence: 'No tested integration. The Skill is plain Markdown that an agent can be asked to read.' },
 ];
 ---
@@ -17,7 +17,7 @@ const agents = [
   <p class="level">Run from inside your Git repository. Setup selects Skill targets from the supported executables it finds on PATH.</p>
   <Tabs>
     <TabItem label="Claude Code">
-      <p class="level"><strong>Linux qualified (ST-03 + human G3/G10).</strong> Bounded live qualification PASS + independent human sign-off on Claude Code 2.1.333.</p>
+      <p class="level"><strong>Observed (ST-03 + scoped G3/G10).</strong> ST-03 minimum live observation + scoped human clean-room sign-off (e0ef88c1) on Claude Code 2.1.333; deep qualification not run.</p>
       <CodeBlock code={initialize} />
     </TabItem>
     {agents.map((agent) => (
