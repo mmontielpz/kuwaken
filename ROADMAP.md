@@ -1,5 +1,26 @@
 # KUWAKEN: roadmap
 
+## Product-First Experimental Mini MVP Plan (proposed reconciliation 2026-12-13 — requires explicit owner authorization)
+
+Operational direction: **Build → Use → Observe → Improve**. KUWAKEN is preserved as a **Lightweight Deterministic Agentic Engineering Orchestrator**, independently operational without `KARASU`. All accepted milestones (`M00`–`M04-D`, `ST-00`–`ST-04`), capability IDs (`K-001`–`K-022`), accepted engineering guarantees, historical limitations, and deferred research proposals (`HARNESS-MATURITY-001`, `KUWAKEN-BENCHMARK-001`, `KB-PILOT-001`, `HY-11`–`HY-15`, `Inspect AI`/`Harbor`) remain preserved unchanged below. Nothing deferred is marked completed, and this section authorizes no implementation, merge, release, publication, or runtime promotion on its own.
+
+### Active vs. Deferred Workstreams
+
+| Workstream | Status | Focus |
+|---|---|---|
+| **Track A — Minimum Experimental Engineering Core** | `ACTIVE` (Highest Priority) | Correctness, governance, lifecycle, durable persistence, controlled delivery, disposable E2E qualification |
+| **Track B — Minimum Product Experience & Public Readiness** | `ACTIVE` (Independent Parallel) | Accurate README, honest website claims, existing branding, minimum quickstart & bootstrap |
+| **Track C — Research, Benchmarks & Advanced Optimization** | `DEFERRED` | Preserved artifacts (`HARNESS-MATURITY-001`, `KUWAKEN-BENCHMARK-001`, `KB-PILOT-001`, `HY-11`–`HY-15`, `Inspect AI`/`Harbor`); resumes after operational maturity and real usage |
+
+### Experimental Mini MVP Execution Sequence
+
+| Stage | Experimental Scope | Deferred / Post-Experimental (Preserved, Not Completed) |
+|---|---|---|
+| **Stage 1 — Experimental Core** | 1. `M-LIFECYCLE-01A` (`MISSION-CHECK-SCOPE-01`) · 2. `M-CORE-MIN-01` (grant commit-point order, parent-dir `fsync`, `ClosureJournal` ordering, `AUD-04` closure replacement-ref protection) · 3. Explicitly documented manual recovery fallback (`SUPERVISED / POLICY_ONLY`, single cooperating operator, read-only reconciliation, zero auto-replay) · 4. Reproducible offline runtime promotion with rollback · 5. One disposable-project E2E qualification with 1 native provider | Full `M-SAFETY-01` (`AUD-03`/`05`), full `M-SAFETY-02` (`AUD-06`/`12`, `(dev, ino)` lock hardening), `M-LIFECYCLE-02` (`DELIVERY-CONTINUATION-01` automated multi-attempt continuation) |
+| **Stage 2 — First Useful Self-Dogfooding** | Use the accepted promoted runtime against a separate candidate workspace for low-risk bounded supervised missions (a candidate never authorizes, accepts, installs, or promotes itself); record wall time, human interventions, retries, verification/delivery/recovery outcomes, and observable resources | Second-provider parity (`Q2`), streamlined CLI aliases (`kw init`/`kw agy`), public PyPI distribution (`M06`), broad refactoring |
+| **Stage 3 — Product Iteration & Hardening** | Prioritize full `M-SAFETY-01/02`, `M-LIFECYCLE-02`, provider bootstrap DX, and second-provider qualification from observed self-dogfooding friction | Full adversarial isolation, distributed execution, `KARASU` (`M07`) |
+| **Stage 4 — Research & Scientific Qualification** | `DEFERRED` — `HARNESS-MATURITY-001`, `KUWAKEN-BENCHMARK-001`, `KB-PILOT-001`, `HY-11`–`HY-15`, `Inspect AI`/`Harbor`, publication (`M08`–`M10`) | Explicitly NOT Mini MVP prerequisites |
+
 ## Canonical milestone sequence M00–M09 (owner-ratified 2026-12-03; aligned by KUWAKEN-STRATEGIC-ALIGNMENT-001)
 
 Planning record only: it authorizes no implementation, merge, release, publication or KARASU work, and each mission needs its own authorization. The canonical roadmap and capability backlog are kept outside the repository; this section mirrors their effective state through `M10` (synced 2026-12-04 after Mission A merge `852f8127`). Milestone identities, capability IDs, dependencies, accepted priorities and historical limitations are unchanged. Historical identifiers (`ST-00`–`ST-06`, `M-01`–`M-14`) below are preserved and never renamed.

@@ -1,8 +1,17 @@
 # KUWAKEN roadmap
 
-KUWAKEN is an experimental open-source Agentic Engineering Framework for reliable, efficient, and verifiable software engineering with AI coding agents. The [project roadmap](../ROADMAP.md) holds the canonical horizons, decisions, and sequence.
+KUWAKEN is an experimental open-source Lightweight Deterministic Agentic Engineering Orchestrator for reliable, verifiable software engineering with native AI coding CLIs (independently operational without optional downstream layers such as deferred KARASU). The [project roadmap](../ROADMAP.md) holds the canonical horizons, decisions, and sequence.
 
-**Status:** `2.0.0a1`, experimental alpha (`ST-03` multi-provider Linux qualification PASS and independent human `G3`/`G10` qualification `CLOSED_ACCEPTED`; frozen `2.0.0.dev1` internal baseline preserved at `9318309`). Source distribution only; PyPI publication and formal GitHub releases are deferred (`ST-05B`).
+**Status:** `2.0.0a1`, experimental alpha (ST-03 minimum live observation across 4 Linux CLIs and scoped human clean-room `G3`/`G10` on `e0ef88c1`; deep qualification `NOT RUN`; frozen `2.0.0.dev1` internal baseline preserved at `9318309`). Source distribution only; PyPI publication and formal GitHub releases are deferred (`ST-05B`).
+
+## Product-first experimental Mini MVP sequence (proposed reconciliation 2026-12-13)
+
+KUWAKEN is optimizing for practical, supervised self-dogfooding (**Build → Use → Observe → Improve**) before resuming general scientific research:
+
+1. **Experimental Core:** `M-LIFECYCLE-01A` → `M-CORE-MIN-01` (grant commit-point order, parent-dir `fsync`, `ClosureJournal` ordering, `AUD-04` closure guard) → explicitly documented manual fallback → reproducible offline runtime promotion with rollback → one disposable-project E2E qualification with one native provider.
+2. **Self-Dogfooding:** run low-risk, bounded, supervised missions using an accepted runtime against separate candidate workspaces (never self-authorizing, self-accepting, or self-promoting) and prioritize improvements from real observed friction.
+3. **Post-Experimental Hardening & Product DX (`DEFERRED` from initial Core, preserved):** full `M-SAFETY-01/02`, automated `M-LIFECYCLE-02` continuation, streamlined bootstrap DX, second-provider operational parity, and public packaging (`M06`).
+4. **Research & Scientific Qualification (`DEFERRED`, preserved):** `HARNESS-MATURITY-001`, `KUWAKEN-BENCHMARK-001`, `KB-PILOT-001`, `HY-11`–`HY-15`, and `Inspect AI`/`Harbor` proposals.
 
 ## Available today
 
