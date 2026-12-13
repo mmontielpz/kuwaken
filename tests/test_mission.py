@@ -462,6 +462,64 @@ class MissionTests(unittest.TestCase):
         with fx.redirect_stdout(fx.io.StringIO()), fx.redirect_stderr(fx.io.StringIO()):
             self.assertEqual(m.main(['grant']), 2)
 
+    def test_s2_grant_persistence_order_and_interruption_fail_closed(self):
+        """S2 (M-CORE-MIN-01): grant.json + dir fsync precedes mission.jsonl commit event; interruption leaves orphaned grant unexecutable."""
+        env_doc = self.envelope(expires_at=1700003600)
+        repo, grant, grant_path, journal_path = m.derive_grant(
+            self.repo, env_doc, self.directory, 'Test', lambda: 1700000000, m.BACKEND)
+
+        # Crash between grant.json creation and mission.jsonl journal creation (before journal exists):
+        with patch.object(m, 'MissionJournal', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                m.record_grant(repo, grant, grant_path, journal_path)
+        self.assertTrue(grant_path.is_file())
+        self.assertFalse(journal_path.exists())
+        # Orphaned grant.json NEVER establishes authorization:
+        with self.assertRaisesRegex(d.Rejected, '^GRANT_MISSING$'):
+            m.Mission(self.repo, self.directory, clock=lambda: 1700000000)
+
+        # Crash after journal header creation, before 'grant' event append:
+        self.fresh()
+        env_doc = self.envelope(expires_at=1700003600)
+        repo, grant, grant_path, journal_path = m.derive_grant(
+            self.repo, env_doc, self.directory, 'Test', lambda: 1700000000, m.BACKEND)
+        real_append = m.MissionJournal.append
+
+        def fail_on_grant(journal_self, event, **fields):
+            if event == 'grant':
+                raise KeyboardInterrupt
+            return real_append(journal_self, event, **fields)
+
+        with patch.object(m.MissionJournal, 'append', fail_on_grant):
+            with self.assertRaises(KeyboardInterrupt):
+                m.record_grant(repo, grant, grant_path, journal_path)
+        self.assertTrue(grant_path.is_file())
+        self.assertTrue(journal_path.is_file())
+        # Header-only journal without grant commit event fails closed:
+        with self.assertRaisesRegex(d.Rejected, '^GRANT_ALTERED$'):
+            m.Mission(self.repo, self.directory, clock=lambda: 1700000000)
+
+        # Healthy path verifies parent-directory fsync occurs after grant.json and after mission.jsonl commit:
+        self.fresh()
+        env_doc = self.envelope(expires_at=1700003600)
+        repo, grant, grant_path, journal_path = m.derive_grant(
+            self.repo, env_doc, self.directory, 'Test', lambda: 1700000000, m.BACKEND)
+        order = []
+        real_fsync_dir = getattr(m, '_fsync_dir', None)
+        self.assertIsNotNone(real_fsync_dir, '_fsync_dir helper required for durable commit ordering')
+
+        def track_dir(path):
+            order.append(('dir_fsync', Path(path), grant_path.exists(), journal_path.exists()))
+            return real_fsync_dir(path)
+
+        with patch.object(m, '_fsync_dir', side_effect=track_dir):
+            m.record_grant(repo, grant, grant_path, journal_path)
+        self.assertEqual(len(order), 2, order)
+        self.assertEqual((order[0][2], order[0][3]), (True, False), 'grant.json must be fsynced before mission.jsonl')
+        self.assertEqual((order[1][2], order[1][3]), (True, True), 'mission.jsonl commit must be followed by dir fsync')
+        with m.Mission(self.repo, self.directory, clock=lambda: 1700000000) as held:
+            self.assertEqual(held.grant['digest'], grant['digest'])
+
 
 if __name__ == '__main__':
     unittest.main()

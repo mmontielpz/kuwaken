@@ -161,15 +161,31 @@ def derive_grant(repo, envelope, directory, approver, clock, backend):
     return repo, grant, grant_path, journal_path
 
 
+def _fsync_dir(directory):
+    fd = os.open(str(directory), os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def record_grant(repo, grant, grant_path, journal_path):
+    """Persist grant.json + parent-dir fsync before appending the durable grant commit event to mission.jsonl.
+
+    Ordered commit-marker protocol (not an atomic multi-file transaction): an interruption after grant.json
+    creation and before the journal commit event leaves an uncommitted orphaned grant that Mission refuses
+    fail-closed (GRANT_MISSING / GRANT_ALTERED).
+    """
+    fd = os.open(str(grant_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'wb') as stream:
+        stream.write(d.canonical(grant) + b'\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+    _fsync_dir(grant_path.parent)
     with MissionJournal(journal_path, grant['repository'], repo) as journal:
         journal.append('grant', grant_sha256=grant['digest'], backend=grant['backend'], assurance=ASSURANCE,
                        expires_at=grant['expires_at'])
-        fd = os.open(str(grant_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(d.canonical(grant) + b'\n')
-            stream.flush()
-            os.fsync(stream.fileno())
+    _fsync_dir(journal_path.parent)
 
 
 def capture(repo, envelope, directory, approver, clock=time.time):
