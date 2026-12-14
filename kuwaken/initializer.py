@@ -11,15 +11,19 @@ import json
 import os
 from pathlib import Path
 from shutil import which
+import re
+import shlex
 import stat
 import sys
 
 from ._root import framework_root
 
 ROOT = framework_root()
-USAGE = ('usage: kuwaken init [--dry-run]\n'
-         '       kuwaken init --repo PATH [--target agents|claude-code] [--dry-run | --apply | --check | --upgrade [--dry-run] | --uninstall [--dry-run]]\n'
+USAGE = ('usage: kw init [--dry-run]\n'
+         '       kw init --repo PATH [--target agents|claude-code] [--dry-run | --apply | --check | --upgrade [--dry-run] | --uninstall [--dry-run]]\n'
          'Without --repo, initialize the current repository using providers on PATH; --dry-run previews.\n'
+         'It writes project-local Skill folders (.agents/skills/kuwaken, and .claude/skills/kuwaken with .mcp.json when\n'
+         'Claude Code is on PATH) and adds them to .git/info/exclude, so Git does not show them.\n'
          'With --repo and no action, preview the selected target (default: agents).\n'
          '--target claude-code selects .claude/skills/kuwaken; the bundle is identical.\n'
          'The claude-code target also creates a project-local .mcp.json when absent; an existing one is never edited.\n'         '--apply creates only the offline Skill bundle; --upgrade replaces an intact older managed bundle; add --dry-run to preview.\n'
@@ -376,18 +380,24 @@ MCP = Path('.mcp.json')
 # The journal's closed /1 reason set is frozen; MCP refusals map onto it while stderr keeps the specific code.
 JOURNAL_REASON = {'mcp_config_conflict': 'installation_content_conflict',
                   'mcp_config_invalid': 'validation_or_io_failure',
+                  'mcp_config_unsafe': 'validation_or_io_failure',
                   'mcp_interpreter_unknown': 'validation_or_io_failure'}
 
 
+MCP_MODULE = 'kuwaken.native_mcp'
+MCP_ARGS = ['-I', '-m', 'kuwaken.native_mcp']
+
+
 def _mcp_text(command):
-    entry = {'command': command, 'args': ['-I', '-m', 'kuwaken.native_mcp']}
+    entry = {'command': command, 'args': MCP_ARGS}
     return (json.dumps({'mcpServers': {'kuwaken': entry}}, indent=2) + '\n').encode('ascii')
 
 
-def _mcp_plan(fd, removing=False):
+def _mcp_plan(fd, removing=False, repo=None):
     """Classify the project-local MCP file. Owned means exactly the bytes this interpreter's init writes.
 
-    Installing refuses unsafe, invalid or conflicting files; removing never raises and only ever acts on 'owned'."""
+    Installing refuses unsafe files and whatever _mcp_mismatch refuses; removing never raises and only ever acts
+    on 'owned'."""
     try:
         data = _read(fd, MCP.name, MAX_MANIFEST)
     except FileNotFoundError:
@@ -395,22 +405,143 @@ def _mcp_plan(fd, removing=False):
             raise Refused('mcp_interpreter_unknown') from None
         return 'create'
     except (Refused, OSError):
-        if removing:
-            return 'preserved'
-        raise
-    if data == _mcp_text(sys.executable):
+        data = None
+    if data is not None and data == _mcp_text(sys.executable):
         return 'owned'
     if removing:
         return 'preserved'
-    try:
-        servers = json.loads(data).get('mcpServers', {})
-    except (ValueError, AttributeError):
-        raise Refused('mcp_config_invalid') from None
-    if not isinstance(servers, dict):
-        raise Refused('mcp_config_invalid')
-    if 'kuwaken' in servers:
-        raise Refused('mcp_config_conflict')
+    problem = _mcp_mismatch(fd)
+    if problem:
+        sys.stderr.write(_mcp_diagnostic(*problem, repo=repo) + '\n')
+        raise Refused(problem[0])
     return 'preserved'
+
+
+def _same_runtime(command):
+    """True when command is this interpreter in this environment. Virtual environments link to one interpreter
+    file, so the folder must be the same as well."""
+    try:
+        return (isinstance(command, str) and os.path.isabs(command)
+                and os.path.realpath(os.path.dirname(command)) == os.path.realpath(os.path.dirname(sys.executable))
+                and os.path.samefile(command, sys.executable))
+    except (OSError, ValueError):
+        return False
+
+
+def _names_module(item):
+    """`-m MODULE` as two items, or one item: `-mMODULE`, also behind other single-letter options (`-ImMODULE`)."""
+    if not isinstance(item, str) or not item.endswith(MCP_MODULE):
+        return False
+    option = item[:-len(MCP_MODULE)]
+    return not option or option.startswith('-') and option.endswith('m') and option[1:].isalpha()
+
+
+def _python_module(args):
+    """The module a Python command line runs with -m, or None. Whatever follows the module, script or -c code is an
+    argument of that program, not an option of Python."""
+    items = iter(args)
+    for item in items:
+        if not isinstance(item, str) or item in ('-', '--') or not item.startswith('-'):
+            return None
+        if item.startswith('--'):
+            if item == '--check-hash-based-pycs':
+                next(items, None)
+            continue
+        for index, letter in enumerate(item[1:], 1):
+            if letter in 'mcWX':  # takes the rest of this item, or else the next one
+                value = item[index + 1:] or next(items, None)
+                if letter == 'm':
+                    return value
+                if letter == 'c':
+                    return None
+                break
+    return None
+
+
+def _runs_server(entry):
+    args = entry.get('args') if isinstance(entry, dict) else None
+    if not isinstance(args, list):
+        return False
+    command = entry.get('command')
+    if isinstance(command, str) and re.fullmatch(r'python[0-9.]*w?(\.exe)?', os.path.basename(command)):
+        return _python_module(args) == MCP_MODULE
+    return any(map(_names_module, args))  # a wrapper may pass Python's options on
+
+
+def _mcp_mismatch(fd):
+    """None when .mcp.json is absent or starts no KUWAKEN server but this runtime's, else
+    (reason, configured command, whether the file holds nothing but KUWAKEN entries). The one verdict init and the
+    Claude launch share. Reads only. A server is ours if it is named kuwaken or runs the module, under any name; it
+    must use the arguments init writes. Other servers are not examined."""
+    try:
+        data = _read(fd, MCP.name, MAX_MANIFEST)
+    except FileNotFoundError:
+        return None
+    except (Refused, OSError):
+        return 'mcp_config_unsafe', None, False
+    try:
+        document = json.loads(data)
+        servers = document.get('mcpServers', {})
+        ours = [(name, entry) for name, entry in servers.items() if name == 'kuwaken' or _runs_server(entry)]
+    except (ValueError, AttributeError, TypeError, RecursionError):
+        return 'mcp_config_invalid', None, False
+    for _, entry in ours:
+        entry = entry if isinstance(entry, dict) else {}
+        if entry.get('args') != MCP_ARGS or not _same_runtime(entry.get('command')):
+            alone = set(document) == {'mcpServers'} and len(ours) == len(servers)
+            return 'mcp_config_conflict', entry.get('command'), alone
+    return None
+
+
+def _set_aside_command(repo):
+    """A command that keeps the current file under a name not yet used, then writes this runtime's. None without an
+    identified program. It never overwrites: the test fails if the name has been taken since."""
+    from .mission_run import _program
+
+    program = _program()
+    if program is None:
+        return None
+    saved, number = MCP.name + '.kuwaken-saved', 1
+    base = Path(repo) if repo is not None else Path('.')
+    while os.path.lexists(str(base / saved)):
+        number += 1
+        saved = '%s.kuwaken-saved-%d' % (MCP.name, number)
+    enter = 'cd %s && ' % shlex.quote(str(base))
+    return ('%stest ! -e %s && test ! -L %s && mv %s %s && %s init --repo . --target claude-code --apply'
+            % (enter, saved, saved, MCP.name, saved, program))
+
+
+def _mcp_diagnostic(reason, command, alone, repo=None):
+    """What was found and how to recover from that state. Nothing is ever deleted or overwritten."""
+    entry = json.dumps({'command': sys.executable, 'args': MCP_ARGS})
+    aside = _set_aside_command(repo)
+    kept = ('Keep the file: this sets it aside and writes a new one. The saved copy is an untracked file; move it out '
+            'of the repository before Gate 1.\n  %s' % aside if aside else
+            'No usable kw installation was identified, so no command is printed. See `kw doctor`.')
+    if reason == 'mcp_config_unsafe':
+        return ('%s: .mcp.json is not a regular file that can be read safely (a link, folder, special file, hard link '
+                'or oversized file), so its KUWAKEN MCP server cannot be checked.\nNothing was changed. %s'
+                % (reason, kept))
+    if reason == 'mcp_config_invalid':
+        return ('%s: .mcp.json is not a JSON object with an "mcpServers" object, so its KUWAKEN MCP server cannot be '
+                'checked.\nNothing was changed. Repair the file by hand, or: %s\nCopy any other servers you need from '
+                'the saved copy.' % (reason, kept))
+    found = ('%s: .mcp.json configures a KUWAKEN MCP server that does not run this runtime.\n'
+             '  configured: %s\n  expected:   %s, with arguments %s'
+             % (reason, json.dumps(command)[:400], json.dumps(sys.executable), json.dumps(MCP_ARGS)))
+    found += ('\nNothing was changed. In "mcpServers", replace every KUWAKEN entry with this one and keep the other '
+              'servers:\n  "kuwaken": %s\nThen run `kw init --repo . --target claude-code --check`.' % entry)
+    return found + ('\nThe file holds nothing else, so you may instead: ' + kept if alone else '')
+
+
+def mcp_problem(repo):
+    """The diagnostic for a repository whose configured KUWAKEN MCP server is not this runtime, else None."""
+    fd = os.open(str(repo), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        problem = _mcp_mismatch(fd)
+    finally:
+        os.close(fd)
+    return None if problem is None else _mcp_diagnostic(*problem, repo=repo)
 
 
 def _mcp_create(fd):
@@ -512,7 +643,7 @@ def _auto_initialize(preview):
                     if legacy:
                         raise Refused('legacy_installation_present')
                     plans[skill] = _existing(fd, content, hashes, installer, skill)
-                mcp = _mcp_plan(fd) if 'claude-code' in targets else None
+                mcp = _mcp_plan(fd, repo=root) if 'claude-code' in targets else None
                 if mcp == 'create' and not preview:
                     _mcp_create(fd)  # before any Git or Skill write: a late-appearing file leaves no residue
                     started = True
@@ -540,9 +671,9 @@ def _auto_initialize(preview):
                   'in docs/QUICKSTART.md.', file=sys.stderr)
         elif target:
             print('Inspect the %s target. From the repository root, preview migration of an intact older bundle with '
-                  'kuwaken init --repo . --target %s --upgrade --dry-run.' % (target, target), file=sys.stderr)
+                  'kw init --repo . --target %s --upgrade --dry-run.' % (target, target), file=sys.stderr)
         elif reason == 'invalid_git_root':
-            print('Run kuwaken init inside a Git working tree.', file=sys.stderr)
+            print('Run kw init inside a Git working tree.', file=sys.stderr)
         else:
             print('Check Git metadata, exclude.lock and destination permissions. See docs/QUICKSTART.md.', file=sys.stderr)
         return 1 if started else 2
@@ -632,6 +763,11 @@ def _execute(repo, mode, target):
                 _validate_git(anchor, fd, root)
                 removing = mode in ('uninstall', 'uninstall-preview')
                 skill, legacy = _installation_layout(fd, installer, target, uninstall=removing)
+                if target == 'claude-code' and mode in ('check', 'upgrade', 'upgrade-preview'):
+                    problem = _mcp_mismatch(fd)
+                    if problem:  # before any write: CHECK_OK or UNCHANGED would hide a stale runtime
+                        sys.stderr.write(_mcp_diagnostic(*problem, repo=root) + '\n')
+                        raise Refused(problem[0])
                 if legacy:
                     if removing:
                         print('AI-SDLC INIT 1')
@@ -668,7 +804,7 @@ def _execute(repo, mode, target):
                         return 0, {'ok': True, 'result': 'UPGRADED', 'file_count': len(content),
                                    'manifest_sha256': installer.digest(content[installer.MANIFEST])}
                     raise Refused('legacy_installation_present')
-                mcp = (_mcp_plan(fd, removing) if target == 'claude-code' and mode not in ('check', 'upgrade', 'upgrade-preview')
+                mcp = (_mcp_plan(fd, removing, root) if target == 'claude-code' and mode not in ('check', 'upgrade', 'upgrade-preview')
                        else None)
                 if removing:
                     print('AI-SDLC INIT 1')

@@ -35,7 +35,7 @@ class MicroCycleGuidanceTests(unittest.TestCase):
 
     def test_workflow_is_reachable_through_the_offline_cli(self):
         skill = installer.payload()['SKILL.md']
-        self.assertIn(b'ai-sdlc doctor', skill)
+        self.assertIn(b'kw doctor', skill)
         self.assertIn(b'WORKFLOW.md', skill)
         workflow = installer.reference_bytes('WORKFLOW.md')
         self.assertEqual(workflow, (ROOT / 'WORKFLOW.md').read_bytes())

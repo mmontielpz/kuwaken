@@ -89,13 +89,13 @@ test('keyboard: skip link, installation tabs and verification outcome', async ({
   const blocked = page.getByRole('radio', { name: 'Blocked' });
   await expect(blocked).toBeChecked();
   const outcome = page.getByRole('group', { name: 'Verification outcome' });
-  await expect(outcome).toContainText('$ kuwaken verify --repo repo');
+  await expect(outcome).toContainText('$ kw verify --repo repo');
   await expect(outcome).not.toContainText('ai-sdlc verify');
   await blocked.focus();
   await page.keyboard.press('ArrowRight');
   await expect(page.getByRole('radio', { name: 'Pass' })).toBeChecked();
   await expect(outcome.getByText('Status: PASS (computed: PASS, claimed: PASS)')).toBeVisible();
-  await expect(outcome).toContainText('$ kuwaken verify --repo repo');
+  await expect(outcome).toContainText('$ kw verify --repo repo');
   await expect(outcome).not.toContainText('ai-sdlc verify');
   await expect(outcome.getByText('Status: BLOCKED', { exact: false })).toBeHidden();
 });
@@ -173,7 +173,7 @@ test('copy buttons put the shown command on the clipboard', async ({ page, conte
   await page.keyboard.press('Enter');
   await expect(claude).toHaveText('Copied');
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
-    'kuwaken init');
+    'kw init');
   expect(await page.locator('.codeblock button[data-code]').count()).toBeGreaterThanOrEqual(7);
 });
 

@@ -192,7 +192,7 @@ class ClaudeTargetTests(unittest.TestCase):
 
 
     def test_skill_target_message_names_a_supported_command(self):
-        """The recovery guidance must be a command `kuwaken init` actually accepts, not a stale module name."""
+        """The recovery guidance must be a command `kw init` actually accepts, not a stale module name."""
         spec = importlib.util.spec_from_file_location('install_skill_w', ROOT / 'scripts/install_skill.py')
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
@@ -202,10 +202,10 @@ class ClaudeTargetTests(unittest.TestCase):
         self.assertEqual(code, 1)
         message = out.getvalue()
         self.assertNotIn('ai_sdlc', message)
-        match = re.search(r'`(kuwaken init [^`]+)`', message)
+        match = re.search(r'`(kw init [^`]+)`', message)
         self.assertIsNotNone(match, message)
         words = match.group(1).split()
-        self.assertEqual(words[:2], ['kuwaken', 'init'])
+        self.assertEqual(words[:2], ['kw', 'init'])
         self.assertEqual(words[-1], '--apply')
         words[words.index('PATH')] = str(self.repo)
         parsed = init._parse(words[2:])

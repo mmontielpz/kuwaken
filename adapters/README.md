@@ -22,8 +22,10 @@ and the [Godot adapter](https://github.com/mmontielpz/kuwaken/blob/main/adapters
 python3 -m kuwaken adapter list
 python3 -m kuwaken adapter validate [--config FILE --project DIR]
 python3 -m kuwaken adapter matrix [--json]
-kuwaken adapter profile --provider copilot [--repo PATH] [--mission DIR] [--evidence DIR] [--mode observe|implement] [--allow-kuwaken] [--format command|json]
+kw adapter profile --provider copilot [--repo PATH] [--mission DIR] [--evidence DIR] [--mode observe|implement] [--allow-kuwaken] --format json
 ```
+
+Profiles are diagnostics for every provider. They are not launch commands and grant nothing; `kw <provider>` performs admission again at dispatch.
 
 Exit 0 means every checked declaration is valid (or a profile was derived safely); exit 2 means at least one is invalid or the contract cannot be
 loaded. None of these `adapter` commands executes a provider, uses the network, writes a file, or modifies global provider configuration.
@@ -31,15 +33,18 @@ loaded. None of these `adapter` commands executes a provider, uses the network, 
 ## Native provider launch
 
 ```bash
-kuwaken copilot [--repo PATH] [--mission DIR] [--evidence DIR] [--allow-kuwaken] [--no-auto-update]
+kw copilot [--repo PATH] [--mission DIR] [--evidence DIR] [--allow-kuwaken] [--no-auto-update]
 ```
 
-`kuwaken copilot` reuses the same read-only General Adapter profile derivation (`derive_profile` in `kuwaken/adapters.py`) and launches the resolved native `copilot` CLI in an interactive terminal without touching `~/.copilot/`:
+`kw copilot` reuses the same read-only General Adapter profile derivation (`derive_profile` in `kuwaken/adapters.py`) and launches the resolved native `copilot` CLI in an interactive terminal without touching `~/.copilot/`:
 
 - **Absent grant:** defaults to `observe` (zero `write(...)` rules; never silently escalates permissions).
-- **Valid persisted Gate 1 grant:** selects `implement` (`POLICY_ONLY`, grant-bound `<digest>`) with `write(<abs-path>)` scoped strictly to `grant.json`'s `allowed_paths`, injecting non-authoritative `KUWAKEN_*` session context and placing the active `kuwaken` executable directory at index 0 of child `PATH`.
+- **`--mode observe`:** takes no authority from a grant. A grant that is present must still be unaltered, unexpired and bound to this checkout. The provider's own permissions stay authoritative; this is not a filesystem boundary.
+- **Valid persisted Gate 1 grant:** selects `implement` (`POLICY_ONLY`, grant-bound `<digest>`) with `write(<abs-path>)` scoped strictly to `grant.json`'s `allowed_paths`, injecting non-authoritative `KUWAKEN_*` session context and placing this installation's `kw` directory at index 0 of child `PATH`.
 - **Invalid/expired/altered/mismatched grant, unsafe path, missing executable, nested `KUWAKEN_SESSION=1`, or non-TTY:** fails closed (exit 2) without fallback.
-- **Opt-in `--allow-kuwaken`:** explicitly enables `shell(kuwaken:*)` and `shell(<kuwaken-bin>:*)` (both classified `POLICY_ONLY`, not read-only enforced).
+- **Grant checks:** as for the other providers in either mode, a present grant must be unexpired and bound to this checkout (branch, start commit, origin, its own `.git` folder) at admission and again just before launch.
+- **Environment:** the session inherits yours, including GitHub token variables, because Copilot signs in with GitHub. KUWAKEN removes none of them.
+- **Opt-in `--allow-kuwaken`:** explicitly enables `shell(kw:*)` and `shell(<path-to-kw>:*)` (both classified `POLICY_ONLY`, not read-only enforced).
 - **Opt-in `--no-auto-update`:** passes `--no-auto-update` for controlled qualification runs without permanently disabling CLI updates.
 - **Limits:** absence of `write(...)` rules and `--add-dir` path access are `POLICY_ONLY`, not strict read-only technical enforcement; interactive folder trust confirmation on a new directory is a native Copilot CLI limitation (not bypassed); `--sandbox` OS confinement is `NOT VERIFIED` where `slirp4netns` is absent; permission changes require starting a new native session while mission state persists; noninteractive (`-p`) dogfooding results remain distinct from interactive qualification. Future homogeneous providers (`codex`, `claude`, `agy`, `grok`, `opencode`) follow the same contract when qualified.
 
@@ -77,7 +82,7 @@ CODEX-004 and the equivalent gates for other providers).
 
 ## Native Codex launcher
 
-`kuwaken codex --repo PATH --mode observe` opens the native interactive CLI after a read-only configuration check. `--mode implement` requires a valid persisted Gate 1 grant bound to that checkout, branch and base. Without an explicit mode, an existing grant selects implement mode. The profile command's Codex JSON is diagnostic and does not authorize launch.
+`kw codex --repo PATH --mode observe` opens the native interactive CLI after a read-only configuration check. `--mode implement` requires a valid persisted Gate 1 grant bound to that checkout, branch and base. Without an explicit mode, an existing grant selects implement mode. In either mode a present grant is validated at dispatch. The profile command's JSON is diagnostic and does not authorize launch.
 
 The supported configuration subset is explicit native Codex 0.174.0 on Linux. KUWAKEN reads the effective configuration and requirements over one short-lived local stdio connection without opening a model thread. It passes no permission overrides. Observation requires native read-only settings. Implementation requires a named, non-inherited profile with literal absolute filesystem entries, `:minimal` read access, disabled command network access, and write entries within the exact grant or its authorized directories. Explicit worker evidence is a separate private directory and must have its own write entry. Broad workspace permissions, unknown policy, managed requirements outside this subset, and unverified paths stop before launch. Native tool rules and runtime enforcement remain authoritative. Fixture coverage does not establish runtime enforcement.
 

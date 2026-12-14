@@ -2,6 +2,7 @@
 
 Commands:
   verify | baseline | seal | codes   pass straight through to scripts/verify_scope.py (same stdout, stderr, exit codes)
+  verify --mission DIR               take the authorized scope from the mission grant, check the files, then verify
   doctor [--repo PATH | preflight [--declared L=V] [--path P]] read-only environment check or bounded capability preflight
   status [--repo PATH]                read-only description of a repository's HEAD and active task pointer
   adapter list|validate|matrix        read-only provider adapter declarations (declarative; nothing is executed)
@@ -9,7 +10,7 @@ Commands:
   measure new|import|validate|...    offline measurement records (EXPERIMENTAL; writes only a named new file)
 
 Boundaries (honest):
-  * This CLI wraps the verifier; it adds no verification logic. The verifier detects after the fact and
+  * Without --mission this CLI adds no verification logic. The verifier detects after the fact and
     prevents nothing. This CLI does not sandbox, authorize or stop an agent, and claims no native enforcement.
   * Passthrough never executes commands named in a result contract (the verifier does not either).
   * doctor and status write nothing and use no network. status never invokes Git, because Git configuration
@@ -22,9 +23,11 @@ Boundaries (honest):
     is never printed; look-alike letters from different scripts are not detected.
 """
 
+import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -55,11 +58,13 @@ SKILL_SCOPES = (
     ('project-github', ('.github', 'skills')),
 )
 USAGE = (
-    'usage: python3 -m kuwaken <command> [args]\n'
+    'usage: kw <command> [args]\n'
     '  verify|baseline|seal|codes   run scripts/verify_scope.py with the same arguments (verify supports --format summary|json)\n'
     '  doctor                       read-only environment and framework check\n'
     '  status [--repo PATH]         read-only HEAD and active-task report\n'
     '  codex                        launch native Codex with checked mission scope\n'
+    '  claude | agy                 launch Claude Code or Antigravity: observe, or implement under a grant\n'
+    '  copilot                      launch native Copilot CLI with mission context\n'
     '  adapter list|validate|matrix read-only provider adapter declarations (see adapters/README.md)\n'
     '  delivery plan|verify|report|execute|recover  delivery preflight, local commit, and observe-only recovery (docs/DELIVERY_CONTRACT.md)\n'
     '  mission prepare|grant|resume|accept|status  one mission from preparation through verified closure (docs/DELIVERY_EXECUTOR.md)\n'
@@ -70,7 +75,7 @@ USAGE = (
     '  --version                    print the installed CLI version\n'
 )
 DELIVERY_USAGE = (
-    'usage: kuwaken delivery <command> [args]\n'
+    'usage: kw delivery <command> [args]\n'
     '  plan --repo PATH --input REQUEST     create a delivery plan\n'
     '  verify --repo PATH --input PLAN      verify a delivery plan\n'
     '  report --repo PATH --input PLAN      report delivery readiness\n'
@@ -97,20 +102,20 @@ def _err(text):
 def _passthrough(command, rest):
     """Run the existing verifier unchanged; stdout and stderr are inherited, so nothing is rewritten."""
     if not sys.executable:
-        _err('kuwaken: BLOCKED: no Python interpreter path is available (sys.executable is empty).')
+        _err('kw: BLOCKED: no Python interpreter path is available (sys.executable is empty).')
         return 2
     if VERIFIER.is_symlink() or not VERIFIER.is_file():
-        _err(f'kuwaken: BLOCKED: verifier not found as a regular file: {VERIFIER}')
+        _err(f'kw: BLOCKED: verifier not found as a regular file: {VERIFIER}')
         return 2
     sys.stdout.flush()
     sys.stderr.flush()
     try:
         completed = subprocess.run([sys.executable, '-B', str(VERIFIER), command, *rest])
     except OSError as exc:
-        _err(f'kuwaken: BLOCKED: could not start the verifier: {exc.__class__.__name__}')
+        _err(f'kw: BLOCKED: could not start the verifier: {exc.__class__.__name__}')
         return 2
     if completed.returncode < 0:
-        _err(f'kuwaken: BLOCKED: verifier ended by signal {-completed.returncode}.')
+        _err(f'kw: BLOCKED: verifier ended by signal {-completed.returncode}.')
         return 2
     return completed.returncode
 
@@ -195,7 +200,7 @@ def _doctor(repo_path=None):
             except (OSError, RuntimeError, ValueError):
                 pass
         if target is None:
-            _err('kuwaken doctor: --repo must name an existing directory that can be resolved.')
+            _err('kw doctor: --repo must name an existing directory that can be resolved.')
             return 2
 
     failed = False
@@ -210,7 +215,7 @@ def _doctor(repo_path=None):
     else:
         failed = True
         row('python', 'FAIL', f'{version}; minimum {MIN_PYTHON[0]}.{MIN_PYTHON[1]}')
-        lines.append('action: activate Python 3.9 or newer and run `python -m kuwaken doctor`.')
+        lines.append('action: activate Python 3.9 or newer and run `kw doctor`.')
     git = _git_version()
     if git:
         row('git', 'OK', git)
@@ -218,6 +223,8 @@ def _doctor(repo_path=None):
         failed = True
         row('git', 'FAIL', 'not found or not runnable')
         lines.append('action: install or expose Git on PATH, then run `git --version`.')
+    launcher, reason = _resolve_launcher()
+    row('launcher', 'OK' if launcher else 'NOT_IDENTIFIED', launcher or reason)
     for name in REQUIRED_FILES:
         path = ROOT / name
         if path.is_symlink():
@@ -418,7 +425,7 @@ def _status(rest):
         if len(args) == 2 and args[0] == '--repo':
             repo = Path(args[1])
         else:
-            _err('usage: python3 -m kuwaken status [--repo PATH]')
+            _err('usage: kw status [--repo PATH]')
             return 2
     repo = repo.resolve()
     shown = str(repo) if _display_safe(str(repo)) else str(repo).encode('unicode_escape').decode('ascii')
@@ -465,7 +472,7 @@ def _status(rest):
 def _version_line():
     """Source-tree version in a checkout; installed distribution version in a wheel. Reads no repository."""
     from kuwaken import __version__
-    if (Path(__file__).resolve().parent.parent / 'scripts' / 'verify_scope.py').is_file():
+    if _source_tree():
         return 'kuwaken %s (source tree)' % __version__
     try:
         from importlib import metadata
@@ -479,24 +486,147 @@ def _version_line():
     return 'kuwaken %s (source tree)' % __version__
 
 
-def _resolve_kuwaken_bin():
-    invoked = sys.argv[0] if sys.argv else ''
-    if os.path.basename(invoked) in ('kuwaken', 'ai-sdlc', 'forgi'):
-        path = Path(os.path.abspath(invoked))
-        try:
-            if stat.S_ISREG(os.lstat(str(path)).st_mode):
-                return str(path)
-        except OSError:
-            pass
-    found = shutil.which('kuwaken')
-    if found:
-        path = Path(os.path.abspath(found))
-        try:
-            if stat.S_ISREG(os.lstat(str(path)).st_mode):
-                return str(path)
-        except OSError:
-            pass
+def _source_tree():
+    return (Path(__file__).resolve().parent.parent / 'scripts' / 'verify_scope.py').is_file()
+
+
+# A word of the `/bin/sh` launcher form that both `sh` and Python read as itself when it is not quoted.
+BARE_WORD = re.compile(r'[A-Za-z0-9_@%+=:,./-]+')
+QUOTED_APOSTROPHE = '\'"\'"\''  # how uv writes one apostrophe inside a single-quoted word
+
+
+def _named_interpreter(text):
+    """The path a console-script header names, or None unless the header is one of the exact forms pip and uv write
+    and the path means itself: `#!<path>` without white space and within the portable length, or the three-line
+    `/bin/sh` form with the path unquoted, double-quoted or single-quoted. Nothing is expanded or interpreted."""
+    lines = text.split('\n', 3)
+    if lines[0] != '#!/bin/sh':
+        word = lines[0][2:]
+        usable = lines[0].startswith('#!') and len(lines[0]) <= 127 and word.split() == [word]
+        return word if usable else None
+    before, after = "'''exec' ", ' "$0" "$@"'
+    if len(lines) < 3 or lines[2] != "' '''" or not lines[1].startswith(before) or not lines[1].endswith(after):
+        return None
+    word = lines[1][len(before):-len(after)]
+    if "'''" in word or '\\' in word:  # would end, or be rewritten by, the Python string these lines also are
+        return None
+    quote = word[:1]
+    if quote not in ('"', "'"):
+        return word if BARE_WORD.fullmatch(word) else None
+    if len(word) < 2 or word[-1] != quote:
+        return None
+    if quote == '"':
+        return None if any(c in word[1:-1] for c in '"$`') else word[1:-1]
+    path = word[1:-1].replace(QUOTED_APOSTROPHE, "'")
+    return path if "'%s'" % path.replace("'", QUOTED_APOSTROPHE) == word else None
+
+
+def _runs_interpreter(interpreter, executable):
+    """True when `interpreter` is `executable` in its own environment."""
+    try:
+        # Environments link to one interpreter file, so the folder must be the same as well.
+        return (os.path.isabs(interpreter)
+                and os.path.realpath(os.path.dirname(interpreter)) == os.path.realpath(os.path.dirname(executable))
+                and os.path.samefile(interpreter, executable))
+    except (OSError, ValueError):
+        return False
+
+
+def _recorded_sha256(package, path):
+    """The SHA-256 the installer recorded for `path` in the RECORD of the distribution that holds `package`, or None."""
+    from importlib import metadata
+
+    site = os.path.dirname(os.path.dirname(package))
+    try:
+        found = [item for item in metadata.distributions(path=[site])
+                 if (item.metadata['Name'] or '').lower() == 'kuwaken']
+        if len(found) != 1:
+            return None
+        for entry in found[0].files or ():
+            if os.path.realpath(str(entry.locate())) == os.path.realpath(path):
+                return entry.hash.value if entry.hash and entry.hash.mode == 'sha256' else None
+    except Exception:  # unreadable or malformed installer metadata: nothing can be identified
+        return None
     return None
+
+
+def _script_bytes(path, limit=1 << 16):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        data = os.read(fd, limit + 1)
+        return data if len(data) <= limit else None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _resolve_launcher(prefix=None, base_prefix=None, executable=None, package=None):
+    """(`<prefix>/bin/kw` of the running installation, None), or (None, reason). argv[0] and PATH are never
+    consulted. The script must be byte for byte the one the installer recorded, in a header form that runs this
+    interpreter. This identifies the installation; the account that runs it can rewrite script and record alike,
+    so it proves no integrity and is not a security boundary."""
+    prefix = sys.prefix if prefix is None else prefix
+    base_prefix = sys.base_prefix if base_prefix is None else base_prefix
+    executable = sys.executable if executable is None else executable
+    package = __file__ if package is None else package
+    if prefix == base_prefix:
+        return None, 'not running in a virtual environment'
+    if not executable or not os.path.isabs(executable):
+        return None, 'the interpreter path is not absolute'
+    if Path(os.path.realpath(prefix)) not in Path(os.path.realpath(package)).parents:
+        return None, 'the running package is outside this environment'
+    path = os.path.join(prefix, 'bin', 'kw')
+    if not os.path.isabs(path) or not _display_safe(path) or not path.isprintable() or os.pathsep in path:
+        return None, 'the launcher path cannot be used safely'
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None, 'bin/kw is missing'
+    if not stat.S_ISREG(info.st_mode):
+        return None, 'bin/kw is not a regular file'
+    if info.st_uid not in (os.geteuid(), 0) or info.st_mode & 0o022:
+        return None, 'bin/kw is writable by group or others, or owned by another user'
+    # What this user may actually execute, whichever of the owner, group or other bits grant it.
+    if not os.access(path, os.X_OK, effective_ids=os.access in os.supports_effective_ids):
+        return None, 'bin/kw is not executable'
+    data = _script_bytes(path)
+    text = '' if data is None else data.decode('utf-8', 'replace')
+    if not text.startswith('#!') or '\nfrom kuwaken.cli import main\n' not in text:
+        return None, 'bin/kw is not the KUWAKEN console script'
+    recorded = _recorded_sha256(package, path)
+    if recorded is None:
+        return None, 'unsupported layout: the installer recorded no checksum for bin/kw; install with `uv tool install`'
+    if base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode('ascii').rstrip('=') != recorded:
+        return None, 'bin/kw differs from the script the installer recorded; reinstall KUWAKEN'
+    interpreter = _named_interpreter(text)
+    if interpreter is None:
+        return None, ('bin/kw has an unsupported launcher form for this folder name; reinstall into a folder without '
+                      '$, backticks, backslashes or quotes, for example with `uv tool install`')
+    if not _runs_interpreter(interpreter, executable):
+        return None, 'bin/kw does not run the interpreter of this installation'
+    return path, None
+
+
+def _resolve_kuwaken_bin():
+    return _resolve_launcher()[0]
+
+
+def _require_grant_binding(repo, held):
+    """The checkout is still the one the grant was recorded for: branch, start commit, origin and own .git folder."""
+    from kuwaken import delivery, mission_run
+
+    branch = mission_run._branch(repo)
+    head = mission_run._line(repo, 'rev-parse', '--verify', 'HEAD')
+    origin = mission_run._line(repo, 'config', '--local', '--get', 'remote.origin.url')
+    delivery.require((repo / '.git').is_dir() and not (repo / '.git').is_symlink()
+                     and branch == held.grant['branch'] and head == held.base
+                     and origin.removesuffix('.git') == held.grant['repository'], 'GRANT_REPOSITORY_MISMATCH')
 
 
 def _resolve_profile(provider, args, allow_mode_and_format=False):
@@ -574,15 +704,15 @@ def _resolve_profile(provider, args, allow_mode_and_format=False):
         try:
             with mission.Mission(repo, mission_dir) as held:
                 grant_data = held.grant
-                if provider == 'codex':
-                    held._live()
-                    bound_branch = mission_run._branch(repo)
-                    bound_head = mission_run._line(repo, 'rev-parse', '--verify', 'HEAD')
-                    origin = mission_run._line(repo, 'config', '--local', '--get', 'remote.origin.url')
-                    delivery.require((repo / '.git').is_dir() and not (repo / '.git').is_symlink()
-                                     and bound_branch == grant_data['branch'] and bound_head == held.base
-                                     and origin.removesuffix('.git') == grant_data['repository'],
-                                     'GRANT_REPOSITORY_MISMATCH')
+                held._live()
+                _require_grant_binding(repo, held)
+                if provider in adapters.NATIVE_MODE_ARGS and mode_arg != 'observe':
+                    try:
+                        mission_run._verify_existing_baseline(mission_dir / 'baseline.json', held.base)
+                    except (delivery.Rejected, OSError, ValueError) as exc:
+                        return None, None, None, None, (
+                            'implement mode requires the mission baseline captured by `kw mission prepare` at the '
+                            'granted start commit (BASELINE: %s)' % exc)
         except (delivery.Rejected, OSError, ValueError, KeyError, TypeError) as exc:
             return None, None, None, None, 'invalid mission grant (%s); rejected without fallback' % exc
         if branch is not None and grant_data.get('branch') != branch:
@@ -612,8 +742,9 @@ def _resolve_profile(provider, args, allow_mode_and_format=False):
     )
     if err:
         return None, None, None, None, err
-    skill_present = (repo / '.agents' / 'skills' / 'kuwaken' / 'SKILL.md').is_file() and not (
-        repo / '.agents' / 'skills' / 'kuwaken' / 'SKILL.md').is_symlink()
+    skill_root = '.claude' if provider == 'claude' else '.agents'
+    skill_present = (repo / skill_root / 'skills' / 'kuwaken' / 'SKILL.md').is_file() and not (
+        repo / skill_root / 'skills' / 'kuwaken' / 'SKILL.md').is_symlink()
     return profile, repo, fmt, (skill_present, kuwaken_bin), None
 
 
@@ -688,6 +819,17 @@ def _session_env(profile, repo, kuwaken_bin):
     return env
 
 
+def _probe_version(provider, exe):
+    """Best-effort version line of a native CLI, run without the filtered credentials; UNKNOWN when unreadable."""
+    env = {k: v for k, v in os.environ.items() if k not in NATIVE_DROPPED_CREDENTIALS[provider]}
+    try:
+        out = subprocess.run([exe, '--version'], capture_output=True, text=True, timeout=20, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return 'UNKNOWN'
+    line = _first_line(out.stdout) if out.returncode == 0 else ''
+    return line if line and _display_safe(line) else 'UNKNOWN'
+
+
 def _probe_copilot_version(exe):
     """Best-effort read-only version probe without triggering auto-updates."""
     try:
@@ -711,40 +853,94 @@ def _cmd_adapter_profile(rest):
         flag = items.pop(0)
         if flag == '--provider' and items:
             if provider is not None:
-                _err('kuwaken adapter profile: --provider given twice')
+                _err('kw adapter profile: --provider given twice')
                 return 2
             provider = items.pop(0)
         else:
             filtered.append(flag)
     if not provider:
-        _err('kuwaken adapter profile: --provider is required')
+        _err('kw adapter profile: --provider is required')
         return 2
     profile, _, fmt, meta, err = _resolve_profile(provider, filtered, allow_mode_and_format=True)
     if err:
-        _err('kuwaken adapter profile: BLOCKED: %s' % err)
+        _err('kw adapter profile: BLOCKED: %s' % err)
         return 2
     skill_present, _ = meta
-    if provider == 'codex' and fmt != 'json':
-        _err('kuwaken adapter profile: Codex profiles are diagnostic only; use --format json or kuwaken codex')
+    if fmt != 'json':
+        # A printed native command would run later without any admission check and with the parent's credentials.
+        names = {'codex': 'Codex', 'claude': 'Claude', 'agy': 'AGY', 'copilot': 'Copilot'}
+        _err('kw adapter profile: %s profiles are diagnostic only; use --format json or kw %s' % (
+            names.get(provider, provider), provider))
         return 2
-    if fmt == 'json':
-        out = dict(profile, skill='PRESENT' if skill_present else 'NOT_SEEN')
-        _emit(json.dumps(out, sort_keys=True) + '\n')
-        return 0
-    _err('KUWAKEN adapter profile: provider=%s mode=%s assurance=%s grant=%s skill=%s' % (
-        profile['provider'], profile['mode'], profile['assurance'],
-        profile['grant_sha256'][:12] if profile['grant_sha256'] else 'none',
-        'PRESENT' if skill_present else 'NOT_SEEN'))
-    _err('Limitations: ' + '; '.join(profile['limitations']))
-    _emit(adapters.format_profile_command(provider, profile) + '\n')
+    out = dict(profile, skill='PRESENT' if skill_present else 'NOT_SEEN')
+    out['limitations'] = list(profile['limitations']) + [
+        'diagnostic only: not a launch command and no authority; admission is checked again only by kw ' + provider]
+    _emit(json.dumps(out, sort_keys=True) + '\n')
     return 0
+
+
+def _native_executable(provider):
+    """shutil.which, made absolute while the caller's directory is still current. The version probe and the session
+    run from the repository, where a relative PATH entry would name another file. Links are not resolved."""
+    found = shutil.which(provider)
+    return found if found is None or os.path.isabs(found) else os.path.join(os.getcwd(), found)
+
+
+GITHUB_CREDENTIALS = ('GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN')
+# Removed from the child only, per provider, so the native subscription login is what remains to be used.
+NATIVE_DROPPED_CREDENTIALS = {
+    'claude': ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', *GITHUB_CREDENTIALS),
+    'agy': ('GEMINI_API_KEY', 'GOOGLE_API_KEY', *GITHUB_CREDENTIALS),
+}
+
+
+def _require_launcher_now(provider, kuwaken_bin):
+    # Only the guided Copilot worker is given no launcher of its own.
+    from kuwaken import delivery
+
+    launcher = _resolve_kuwaken_bin()
+    delivery.require(launcher is not None and (kuwaken_bin == launcher or (provider == 'copilot' and kuwaken_bin is None)),
+                     'LAUNCHER_NOT_IDENTIFIED')
+
+
+def _grant_files(directory):
+    from kuwaken import delivery
+
+    return delivery.present(directory / 'grant.json') or delivery.present(directory / 'mission.jsonl')
+
+
+def _confirm_launch(provider, repo, profile, kuwaken_bin):
+    """Admission checks, in this order: read the live grant and its checkout binding, verify the launcher, compare
+    the expiry. The same for every provider and mode: a grant that is present must be valid even for a session that
+    takes no authority from it. Only implement mode receives the grant. The caller starts the native process next.
+    This is not atomic: anything can still change between a check and that start."""
+    from kuwaken import delivery, mission
+
+    if provider == 'claude':  # Claude Code starts the project's MCP servers, so ours must be this runtime
+        from kuwaken import initializer
+        problem = initializer.mcp_problem(repo)
+        delivery.require(problem is None, 'MCP_RUNTIME_MISMATCH: %s' % problem)
+    held = None
+    implement = profile['mode'] == 'implement'
+    directory = Path(profile['mission_dir']) if profile.get('mission_dir') else None
+    delivery.require(directory is None or not directory.is_symlink(), 'MISSION_DIRECTORY_UNSAFE')
+    if implement or (directory is not None and _grant_files(directory)):
+        with mission.Mission(repo, directory) as held:
+            delivery.require(not implement or held.grant['digest'] == profile['grant_sha256'], 'GRANT_BINDING_CHANGED')
+            _require_grant_binding(repo, held)
+    _require_launcher_now(provider, kuwaken_bin)
+    if held is not None:
+        held._live()
 
 
 def _native_invocation(provider, exe, repo, profile, kuwaken_bin, mode_args=()):
     from kuwaken import adapters, delivery, mission_run
 
     delivery.require(os.environ.get('KUWAKEN_SESSION') != '1', 'NESTED_NATIVE_LAUNCH')
+    _require_launcher_now(provider, kuwaken_bin)
     env = _session_env(profile, repo, kuwaken_bin)
+    for name in NATIVE_DROPPED_CREDENTIALS.get(provider, ()):
+        env.pop(name, None)
     if provider == 'codex':
         for name in ('GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN',
                      'OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN'):
@@ -762,60 +958,83 @@ def _native_invocation(provider, exe, repo, profile, kuwaken_bin, mode_args=()):
                 flags += ['--evidence', profile['evidence_dir']]
             current, _, _, _, error = _resolve_profile('codex', flags, allow_mode_and_format=True)
             delivery.require(error is None and current['grant_sha256'] == profile['grant_sha256'],
-                             'GRANT_BINDING_CHANGED')
+                             error or 'GRANT_BINDING_CHANGED')
+    if provider in adapters.NATIVE_MODE_ARGS and profile['mode'] == 'implement':
+        # The version probe takes time. Re-read the live grant, baseline and checkout before launch.
+        flags = ['--repo', str(repo), '--mission', profile['mission_dir'], '--mode', 'implement']
+        if profile['evidence_dir']:
+            flags += ['--evidence', profile['evidence_dir']]
+        current, _, _, _, error = _resolve_profile(provider, flags, allow_mode_and_format=True)
+        delivery.require(error is None and current['grant_sha256'] == profile['grant_sha256'],
+                         error or 'GRANT_BINDING_CHANGED')
     return [exe, *mode_args, *profile['args']], env
 
 
 def _cmd_native(provider, rest):
     from kuwaken import delivery
 
+    from kuwaken import adapters
+
     codex = provider == 'codex'
+    moded = codex or provider in adapters.NATIVE_MODE_ARGS
     if rest and rest[0] in ('-h', '--help', 'help'):
-        flags = '[--mode observe|implement]' if codex else '[--allow-kuwaken] [--no-auto-update]'
-        sys.stdout.write('usage: kuwaken %s [--repo PATH] [--mission DIR] [--evidence DIR] %s\n' %
+        flags = '[--mode observe|implement]' if moded else '[--allow-kuwaken] [--no-auto-update]'
+        sys.stdout.write('usage: kw %s [--repo PATH] [--mission DIR] [--evidence DIR] %s\n' %
                          (provider, flags))
         return 0
     if os.environ.get('KUWAKEN_SESSION') == '1':
-        _err('kuwaken %s: BLOCKED: already inside an active KUWAKEN session (KUWAKEN_SESSION=1); nested launch refused'
+        _err('kw %s: BLOCKED: already inside an active KUWAKEN session (KUWAKEN_SESSION=1); nested launch refused'
              % provider)
         return 2
-    if codex and any(arg in ('--format', '--allow-kuwaken') for arg in rest):
-        _err('kuwaken codex: BLOCKED: unsupported launch option')
+    if moded and any(arg in ('--format', '--allow-kuwaken', '--no-auto-update') for arg in rest):
+        _err('kw %s: BLOCKED: unsupported launch option' % provider)
         return 2
-    profile, repo, _, meta, err = _resolve_profile(provider, rest, allow_mode_and_format=codex)
+    profile, repo, _, meta, err = _resolve_profile(provider, rest, allow_mode_and_format=moded)
     if err:
-        _err('kuwaken %s: BLOCKED: %s' % (provider, err))
+        _err('kw %s: BLOCKED: %s' % (provider, err))
         return 2
     skill_present, kuwaken_bin = meta
-    exe = shutil.which(provider)
+    if not kuwaken_bin:
+        # A session expects to run `kw`; without a verified one it could run another program of that name.
+        _err('kw %s: BLOCKED: LAUNCHER_NOT_IDENTIFIED: %s. Run from an installed kw (see `kw doctor`).'
+             % (provider, _resolve_launcher()[1]))
+        return 2
+    exe = _native_executable(provider)
     if not exe:
-        _err('kuwaken %s: BLOCKED: native %s executable not found on PATH' % (provider, provider))
+        _err('kw %s: BLOCKED: native %s executable not found on PATH' % (provider, provider))
         return 2
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        _err('kuwaken %s: BLOCKED: interactive terminal required' % provider)
+        _err('kw %s: BLOCKED: interactive terminal required' % provider)
         return 2
-    version = '0.174.0' if codex else _probe_copilot_version(exe)
+    if codex:
+        version = '0.174.0'
+    elif provider in adapters.NATIVE_MODE_ARGS:
+        version = _probe_version(provider, exe)
+    else:
+        version = _probe_copilot_version(exe)
     try:
         argv, env = _native_invocation(provider, exe, repo, profile, kuwaken_bin)
-        _err('kuwaken %s: mode=%s assurance=%s grant=%s skill=%s version=%s' % (
+        _err('kw %s: mode=%s assurance=%s grant=%s skill=%s version=%s' % (
             provider, profile['mode'], profile['assurance'],
             profile['grant_sha256'][:12] if profile['grant_sha256'] else 'none',
             'PRESENT' if skill_present else 'NOT_SEEN', version))
+        _err('launcher=%s' % kuwaken_bin)
         _err('Limitations: ' + '; '.join(profile['limitations']))
         sys.stdout.flush()
         sys.stderr.flush()
         usage_before = _usage_fingerprint(profile.get('usage_file'))
+        _confirm_launch(provider, repo, profile, kuwaken_bin)
         completed = subprocess.run(argv, cwd=str(repo), env=env)
     except delivery.Rejected as exc:
-        _err('kuwaken %s: BLOCKED: %s' % (provider, exc))
+        _err('kw %s: BLOCKED: %s' % (provider, exc))
         return 2
     except OSError as exc:
-        _err('kuwaken %s: BLOCKED: could not launch %s: %s' % (provider, provider, exc.__class__.__name__))
+        _err('kw %s: BLOCKED: could not launch %s: %s' % (provider, provider, exc.__class__.__name__))
         return 2
     if profile.get('usage_file'):
-        _err('kuwaken %s: usage_artifact=%s' % (provider, _verify_usage_artifact(profile['usage_file'], usage_before)))
+        _err('kw %s: usage_artifact=%s' % (provider, _verify_usage_artifact(profile['usage_file'], usage_before)))
     if completed.returncode < 0:
-        _err('kuwaken %s: BLOCKED: %s ended by signal %d.' % (provider, provider, -completed.returncode))
+        _err('kw %s: BLOCKED: %s ended by signal %d.' % (provider, provider, -completed.returncode))
         return 2
     return completed.returncode
 
@@ -831,10 +1050,13 @@ def main(argv=None):
         return 0
     if command in ('-V', '--version', 'version'):
         if rest:
-            _err('usage: python3 -m kuwaken --version')
+            _err('usage: kw --version')
             return 2
         sys.stdout.write(_version_line() + '\n')
         return 0
+    if command == 'verify' and any(item == '--mission' or item.startswith('--mission=') for item in rest):
+        from kuwaken import mission_run
+        return mission_run.verify_main(rest)
     if command in PASSTHROUGH:
         return _passthrough(command, rest)
     if command == 'doctor':
@@ -850,7 +1072,7 @@ def main(argv=None):
         if len(rest) == 2 and rest[0] == '--repo':
             return _doctor(rest[1])
         if rest:
-            _err('usage: python3 -m kuwaken doctor [--repo PATH | preflight]')
+            _err('usage: kw doctor [--repo PATH | preflight]')
             return 2
         return _doctor()
     if command == 'status':
@@ -860,7 +1082,7 @@ def main(argv=None):
             return _cmd_adapter_profile(rest[1:])
         from kuwaken import adapters  # imported lazily so the other commands are unaffected
         return adapters.main(rest)
-    if command in ('copilot', 'codex'):
+    if command in ('copilot', 'codex', 'claude', 'agy'):
         return _cmd_native(command, rest)
     if command == 'delivery':
         if rest in (['-h'], ['--help']):
@@ -883,6 +1105,6 @@ def main(argv=None):
     if command == 'measure':
         from kuwaken import measurement  # lazy: no other command imports it
         return measurement.main(rest)
-    _err(f'kuwaken: unknown command {command!r}')
+    _err(f'kw: unknown command {command!r}')
     sys.stderr.write(USAGE)
     return 2

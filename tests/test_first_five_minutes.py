@@ -21,8 +21,7 @@ class FirstFiveMinutesTests(unittest.TestCase):
         self.assertIn('name = "kuwaken"', text)
         self.assertIn('requires-python = ">=3.9"', text)
         self.assertIn('dependencies = []', text)
-        self.assertIn('forgi = "kuwaken.cli:main"', text)
-        self.assertIn('ai-sdlc = "kuwaken.cli:main"', text)
+        self.assertIn('[project.scripts]\nkw = "kuwaken.cli:main"\n\n', text)
         self.assertIn('kuwaken._framework', text)
 
     def test_quickstart_and_example_files_exist(self):

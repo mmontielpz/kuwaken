@@ -41,7 +41,7 @@ use conservative literal prefixes and may reject otherwise valid scopes.
 ## Skill and delivery integration
 
 Reuse the canonical Skill and [technical delivery reference](../../../docs/qualification/CODEX-002-summary.md).
-Use the framework root printed by `kuwaken doctor` to find [templates/RESULT.md](../../../templates/RESULT.md). Mutable root
+Use the framework root printed by `kw doctor` to find [templates/RESULT.md](../../../templates/RESULT.md). Mutable root
 reports are not reusable sources. No private execution report is required.
 
 Installed references, manifest integrity and native agent discovery are separate.

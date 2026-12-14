@@ -72,7 +72,7 @@ Pilot evidence stays outside the repository, is classified, is indexed by digest
 
 ## What `baseline` and `verify` read
 
-- By default `kuwaken baseline` and `kuwaken verify` **do not read the content of files Git does not track** (untracked or ignored). `baseline` hashes the content of tracked paths that differ from `HEAD` (over 10 MiB is recorded as too large; for a tracked symlink the link target is recorded).
+- By default `kw baseline` and `kw verify` **do not read the content of files Git does not track** (untracked or ignored). `baseline` hashes the content of tracked paths that differ from `HEAD` (over 10 MiB is recorded as too large; for a tracked symlink the link target is recorded).
 - `--hash-untracked`, on `baseline` and again on `verify`, authorizes reading non-ignored untracked files that were dirty at baseline, and untracked evidence files inside the repository. Without it such a path cannot be shown unchanged and is treated as changed.
 - Ignored files are listed **by name**; their content is never compared, and each provably new name is judged against the protected paths. Above 200,000 the result is at most `PARTIAL`. A changed file inside an already-ignored dependency tree is not detected.
 - The baseline record and execution declarations are not authenticated, and nothing isolates the evidence from a worker running as the same user (see [RESULT_CONTRACT.md](RESULT_CONTRACT.md)).

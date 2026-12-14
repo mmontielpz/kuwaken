@@ -44,7 +44,7 @@ class AdaptiveMethodologyContractTests(unittest.TestCase):
             self.assertIn(label, rc)
         self.assertIn('Model output is never primary evidence.', rc)
         self.assertIn('Evidence precedes completion', rc)
-        self.assertIn('kuwaken result-template', rc)
+        self.assertIn('kw result-template', rc)
 
     def test_skill_reflects_adaptive_methodology_within_compact_footprint(self):
         skill_path = ROOT / '.agents/skills/kuwaken/SKILL.md'

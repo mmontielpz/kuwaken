@@ -27,5 +27,5 @@ Before Gate 2 acceptance, verify in **isolated temporary virtual environments an
 
 - Full regression suite + dedicated migration/preservation tests (`PASS`).
 - Isolated venv package lifecycle + rollback log and two-build identical SHA-256 hashes.
-- `forgi verify --require-live` (`PASS`) and green required CI (`ci-gate`).
+- `kw verify --require-live` (`PASS`) and green required CI (`ci-gate`).
 - *Historical dogfooding reference (not a qualified experiment):* `FORGI-IDENTITY-MIGRATION-001` (PR #66, merged `cce7b89a`).

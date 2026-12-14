@@ -162,7 +162,7 @@ and the remote HEAD are checked before staging. The mutation itself is still
 subject to native permissions and server policies.
 
 ```sh
-kuwaken delivery execute --native --repo /path/to/mission-checkout --input /path/to/plan.json --journal /path/to/private/journal.jsonl --author-name "Your Name" --author-email "you@example.com"
+kw delivery execute --native --repo /path/to/mission-checkout --input /path/to/plan.json --journal /path/to/private/journal.jsonl --author-name "Your Name" --author-email "you@example.com"
 ```
 
 The plan must bind a canonical HTTPS GitHub repository and a single non-default
@@ -220,7 +220,7 @@ durable journals.
 Before preparing a delivery, a session can ask whether it is able to deliver:
 
 ```sh
-kuwaken doctor preflight --delivery owner/name --evidence /path/to/private/directory
+kw doctor preflight --delivery owner/name --evidence /path/to/private/directory
 ```
 
 Run it from the mission checkout, in the session that would deliver. It is opt-in:
@@ -254,10 +254,10 @@ A grant is Gate 1 for delivery only. It cannot grant ready, merge, release or
 retirement, and no receipt or journal entry is acceptance.
 
 ```sh
-kuwaken mission grant --repo /path/to/checkout --envelope envelope.json \
+kw mission grant --repo /path/to/checkout --envelope envelope.json \
   --mission /private/mission-directory --approver 'Owner Name'
-kuwaken delivery execute --native ... --mission /private/mission-directory
-kuwaken mission status --repo /path/to/checkout --mission /private/mission-directory
+kw delivery execute --native ... --mission /private/mission-directory
+kw mission status --repo /path/to/checkout --mission /private/mission-directory
 ```
 
 For candidate and trunk CI observation, `NativeRemote.ci` requires an explicit valid candidate `sha` for every `CI_PASS` result (returning `CI_UNKNOWN` without one), checks PR-required checks via `gh pr checks --required --json name,bucket,link` and `gh pr view --json headRefOid,statusCheckRollup` (rejecting legacy `StatusContext` entries, incomplete PR coverage of branch-policy checks, or `details_url`-only matches), reads complete paginated branch rulesets (`rules/branches/<quoted_base>?per_page=100&page=N`, percent-encoding `<base>` and failing closed on missing/malformed `type`, missing `required_status_checks`, or truncated pagination) plus classic branch protection (`branches/<quoted_base>/protection/required_status_checks`, requiring explicit `checks` and `app_id` fields and failing closed on HTTP 403/500 or unverifiable protection policy), and unconditionally verifies all required checks on the exact candidate or merge SHA via `commits/<sha>/check-runs` with exact canonical `CheckRun` `html_url` + numeric `id` binding, duplicate-name rejection (`unique=True`), and mandatory GitHub `app` producer enforcement (`github-actions` `15368`, `github-advanced-security` `57789`, plus exact configured `integration_id`/`app_id`). Gate 2 acceptance snapshots the observed pre-merge `branch_check_policy` inside `kuwaken-acceptance/1` (preserving backward compatibility with legacy acceptance records without migrating or fabricating snapshots), and `Closure` enforces the union of accepted and live branch policies pre-merge and post-merge so policy removal cannot weaken acceptance. Known-unsafe native closure paths (such as `AUD-04` replacement-ref omission on closure and `AUD-05` `present()` permission swallowing) remain separate tracked findings and are not waived by this change.
@@ -327,7 +327,7 @@ When hosted delivery was completed by a separate native session, `mission
 reconcile` imports its evidence without repeating hosted mutations:
 
 ```sh
-kuwaken mission reconcile --repo /path/to/checkout --mission /private/mission \
+kw mission reconcile --repo /path/to/checkout --mission /private/mission \
   --delivery /private/hosted-delivery --authorization /private/authorization \
   --candidate FULL_SHA
 ```
@@ -353,13 +353,15 @@ bound security list also blocks imported closure. If the merge commit reports
 different security check names, add one `--trunk-security-check NAME` for each on
 the same `mission accept`; see [trunk security names](#trunk-security-names).
 
+**Verifying against the grant.** `kw verify --mission DIR` reads it: scope comes from the grant, every changed file must lie inside it, and the grant must be unexpired ([Quickstart](QUICKSTART.md#verify-against-your-grant)). Without `--mission`, a `PASS` does not show that the result's `allowed_paths` or `allowed_sensitive_paths` stay within the grant. Delivery and `mission accept` do not require that run. Guided verification applies the same scope and file comparison before delivery. `operations` cannot be empty, so no grant is implementation-only.
+
 ## Mission lifecycle
 
 ```sh
-kuwaken mission grant --mission-text 'One line' --allow src/ --check ci-gate   # Gate 1, trusted terminal
-kuwaken mission resume --message 'One line commit and title'                   # seal, deliver, read CI
-kuwaken mission resume                                                        # reconcile until Gate 2
-kuwaken mission accept                                                        # Gate 2, trusted terminal; closes
+kw mission grant --mission-text 'One line' --allow src/ --check ci-gate   # Gate 1, trusted terminal
+kw mission resume --message 'One line commit and title'                   # seal, deliver, read CI
+kw mission resume                                                        # reconcile until Gate 2
+kw mission accept                                                        # Gate 2, trusted terminal; closes
 ```
 
 `grant` derives the `kuwaken-grant/1` envelope from the checkout: `origin`, the
@@ -378,8 +380,8 @@ command for the owner's terminal. It derives and seals the plan
 from the changed files, drops only inherited `GIT_EDITOR` and `GIT_PAGER`, delivers
 under Gate 1 and reconciles CI. The result is one JSON line with `phase`, `reasons`
 and, where something remains, the exact `next` command. `HANDOFF` means this
-session lacks a capability: run `next` in a session that has it. `next` names the
-launcher that was invoked. A summary on stderr states outcome, verification,
+session lacks a capability: run `next` in a session that has it. `next` names this
+installation's own `kw`, not the name or path you typed. A summary on stderr states outcome, verification,
 limitations, decision and next command; after an interruption it names the
 exception class, whether acceptance persisted and which closure steps completed.
 The summary repeats journal declarations and is not a fresh remote observation.
@@ -393,7 +395,7 @@ the native delivery executor requires an ordinary Git directory. The source,
 existing branches and existing destinations are preserved.
 
 ```sh
-kuwaken mission resume --guided --repo /path/to/source --checkout /path/to/new-checkout \
+kw mission resume --guided --repo /path/to/source --checkout /path/to/new-checkout \
   --start-sha FULL_SHA --branch feat/example --base main --mission-text 'One line' \
   --allow src/example.py --check ci-gate --security-check CodeQL \
   --verify-command 'python3 -B -m unittest tests.test_example' --wait 900
@@ -461,7 +463,7 @@ Live self-dogfooding requires separate recorded evidence.
 
 ### Prepared checkout and Copilot provider
 
-`kuwaken mission prepare` creates, or idempotently verifies, an ordinary
+`kw mission prepare` creates, or idempotently verifies, an ordinary
 isolated checkout and a private pre-work `baseline.json` without granting
 authority. The source must be clean at `--start-sha` (default: its HEAD). It
 reports `checkout_state` and `baseline_state` as `CREATED` or `REUSED`, and
@@ -469,7 +471,7 @@ prints the `grant` command as `next`. Add `--provider copilot` to also check
 the native Copilot context (`AGENTS.md` and the KUWAKEN skill).
 
 ```sh
-kuwaken mission prepare --repo /path/to/source --checkout /path/to/new-checkout \
+kw mission prepare --repo /path/to/source --checkout /path/to/new-checkout \
   --branch feat/example --start-sha FULL_SHA --base main --provider copilot
 ```
 

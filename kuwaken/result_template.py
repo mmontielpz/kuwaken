@@ -291,14 +291,14 @@ def _prepare(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        prog='ai-sdlc result-template',
+        prog='kw result-template',
         description='Generate a fail-closed ai-sdlc-lite-result/1 starting template outside the repository.',
     )
     parser.add_argument('--repo', required=True, help='path to the target Git repository')
     output = parser.add_mutually_exclusive_group(required=True)
     output.add_argument('--out', help='NEW output file outside the repository (never overwrites)')
     output.add_argument('--prepare-dir', help='NEW evidence directory outside Git repositories (opt-in)')
-    parser.add_argument('--baseline-record', help='optional operator-supplied baseline record from `ai-sdlc baseline`')
+    parser.add_argument('--baseline-record', help='optional operator-supplied baseline record from `kw baseline`')
     parser.add_argument('--expected-baseline-sha256', help='required byte pin for a supplied baseline in preparation mode')
     for flag in ('--task-id', '--attempt-id', '--classification'):
         parser.add_argument(flag, help='required for --prepare-dir')
@@ -322,13 +322,13 @@ def main(argv=None):
                                 'result template (use --baseline-record to keep the ignored list out of it)')
         _vs.write_new(out, text)
     except _vs.Blocked as error:
-        sys.stderr.write(f'ai-sdlc result-template: BLOCKED: {error}\n')
+        sys.stderr.write(f'kw result-template: BLOCKED: {error}\n')
         return 2
     except OSError as error:
-        sys.stderr.write(f'ai-sdlc result-template: BLOCKED: cannot write --out: {error}\n')
+        sys.stderr.write(f'kw result-template: BLOCKED: cannot write --out: {error}\n')
         return 2
     except Exception as error:
-        sys.stderr.write(f'ai-sdlc result-template: BLOCKED: unexpected error: {type(error).__name__}: {error}\n')
+        sys.stderr.write(f'kw result-template: BLOCKED: unexpected error: {type(error).__name__}: {error}\n')
         return 2
     sys.stdout.write(f'wrote result template to {out}\n')
     if omitted:

@@ -789,7 +789,7 @@ class ProviderProfileAndLauncherTests(unittest.TestCase):
         self.evidence.mkdir(mode=0o700)
         self.fake_bin = self.base / 'bin'
         self.fake_bin.mkdir(mode=0o700)
-        self.kuwaken_bin = self.fake_bin / 'kuwaken'
+        self.kuwaken_bin = self.fake_bin / 'kw'
         self.kuwaken_bin.write_text('#!/bin/sh\n', encoding='utf-8')
         self.kuwaken_bin.chmod(0o755)
 
@@ -807,14 +807,20 @@ class ProviderProfileAndLauncherTests(unittest.TestCase):
         from kuwaken import cli
         out, err = io.StringIO(), io.StringIO()
         stdin = io.StringIO()
-        wmap = which_map if which_map is not None else {'copilot': '/usr/bin/copilot', 'kuwaken': str(self.kuwaken_bin)}
+        wmap = which_map if which_map is not None else {'copilot': '/usr/bin/copilot', 'kw': str(self.kuwaken_bin)}
         completed = run_result if run_result is not None else subprocess.CompletedProcess([], 0)
         run_mock = mock.MagicMock(return_value=completed, side_effect=run_side_effect)
+        real_run, git = subprocess.run, shutil.which('git')
+
+        def dispatch(command, *args, **kwargs):  # the grant's checkout binding reads git for every provider
+            return (real_run if str(command[0]) == git else run_mock)(command, *args, **kwargs)
+
         with mock.patch.dict(os.environ, {'XDG_STATE_HOME': str(self.state)}), \
                 mock.patch('sys.stdin', stdin), mock.patch.object(stdin, 'isatty', return_value=tty), \
                 mock.patch.object(out, 'isatty', return_value=tty), \
-                mock.patch.object(cli.shutil, 'which', side_effect=lambda name, **kw: wmap.get(name)), \
-                mock.patch.object(cli.subprocess, 'run', run_mock), \
+                mock.patch.object(cli.shutil, 'which', side_effect=lambda name, **kw: git if name == 'git' else wmap.get(name)), \
+                mock.patch.object(cli, '_resolve_kuwaken_bin', return_value=str(self.kuwaken_bin)), \
+                mock.patch.object(cli.subprocess, 'run', dispatch), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = cli.main(argv)
         return code, out.getvalue(), err.getvalue(), run_mock
@@ -847,7 +853,7 @@ class ProviderProfileAndLauncherTests(unittest.TestCase):
         self.assertIsNone(err)
         self.assertIn(str(self.fake_bin), opt['args'])
         self.assertIn('shell(%s:*)' % self.kuwaken_bin, opt['args'])
-        self.assertTrue(any('POLICY_ONLY' in note and 'kuwaken' in note for note in opt['limitations']))
+        self.assertTrue(any('POLICY_ONLY' in note and 'kw' in note for note in opt['limitations']))
 
     def test_copilot_context_is_required_without_changing_native_permission_args(self):
         agents_path = self.repo / 'AGENTS.md'
@@ -985,7 +991,7 @@ class ProviderProfileAndLauncherTests(unittest.TestCase):
 
     def test_codex_launcher_preserves_effective_policy_and_blocks_unclassified_policy(self):
         commands = ['codex', '--repo', str(self.repo), '--mode', 'observe']
-        native = {'codex': '/usr/bin/codex', 'kuwaken': str(self.kuwaken_bin)}
+        native = {'codex': '/usr/bin/codex', 'kw': str(self.kuwaken_bin)}
         with mock.patch('kuwaken.mission_run._codex_config', return_value=(
                 {'default_permissions': ':read-only', 'approval_policy': 'never'}, None)) as inspect:
             code, _, error, run_mock = self._run_cli_inproc(commands, which_map=native)
@@ -1205,13 +1211,13 @@ class ProviderProfileAndLauncherTests(unittest.TestCase):
         # PATH precedence: even when bin_dir already appears later behind a shadow binary, bin_dir moves to index 0
         shadow_dir = self.base / 'shadow'
         shadow_dir.mkdir(mode=0o700)
-        shadow_bin = shadow_dir / 'kuwaken'
+        shadow_bin = shadow_dir / 'kw'
         shadow_bin.write_text('#!/bin/sh\necho shadow\n', encoding='utf-8')
         shadow_bin.chmod(0o755)
         with mock.patch.dict(os.environ, {'PATH': str(shadow_dir) + os.pathsep + '/usr/bin' + os.pathsep + str(self.fake_bin)}):
             env = cli._session_env({'provider': 'copilot', 'mode': 'observe', 'authorized_paths': ['a.txt']},
                                    self.repo, str(self.kuwaken_bin))
-        self.assertEqual(shutil.which('kuwaken', path=env['PATH']), str(self.kuwaken_bin))
+        self.assertEqual(shutil.which('kw', path=env['PATH']), str(self.kuwaken_bin))
         self.assertEqual(env['PATH'].split(os.pathsep)[0], str(self.fake_bin))
         self.assertEqual(env['PATH'].split(os.pathsep).count(str(self.fake_bin)), 1)
         self.assertEqual(env['KUWAKEN_MISSION_SCOPE'], 'a.txt')
@@ -1221,7 +1227,7 @@ class ProviderProfileAndLauncherTests(unittest.TestCase):
                                                     kuwaken_bin=str(self.kuwaken_bin), allow_kuwaken=True)
         self.assertIsNone(err)
         self.assertNotIn('--no-auto-update', default_prof['args'])
-        self.assertIn('shell(kuwaken:*)', default_prof['args'])
+        self.assertIn('shell(kw:*)', default_prof['args'])
         self.assertIn('shell(%s:*)' % self.kuwaken_bin, default_prof['args'])
         self.assertTrue(any('interactive folder trust' in note for note in default_prof['limitations']))
 
@@ -1238,7 +1244,7 @@ class ProviderProfileAndLauncherTests(unittest.TestCase):
         # First call is _probe_copilot_version, second is actual launch
         launch_argv = run_mock.call_args_list[-1][0][0]
         self.assertIn('--no-auto-update', launch_argv)
-        self.assertIn('shell(kuwaken:*)', launch_argv)
+        self.assertIn('shell(kw:*)', launch_argv)
         self.assertIn('version=', err)
 
     def test_verify_runner_profile_binding_and_fail_closed_controls(self):
@@ -1331,6 +1337,523 @@ class ProviderProfileAndLauncherTests(unittest.TestCase):
         _, err = adapters.derive_profile('copilot', self.repo, mode='implement', grant=captured,
                                          mission_dir=repo_mission, verify_runner=repo_runner)
         self.assertIn('overlaps repository', err)
+
+
+class ClaudeAgyLauncherTests(unittest.TestCase):
+    setUp = ProviderProfileAndLauncherTests.setUp
+    _capture_grant = ProviderProfileAndLauncherTests._capture_grant
+    CREDENTIALS = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GH_TOKEN',
+                   'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN')
+
+    LAUNCHER = '/opt/kuwaken-venv/bin/kw'
+    FILTERED = {'claude': ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'), 'agy': ('GEMINI_API_KEY', 'GOOGLE_API_KEY')}
+
+    during_probe = None
+
+    def launch(self, argv, tty=True, extra=None, launcher=LAUNCHER):
+        from kuwaken import cli
+        real, launched = subprocess.run, []
+        self.probes = []
+
+        def run(command, *args, **kwargs):
+            if Path(str(command[0])).name in ('claude', 'agy'):
+                if '--version' in command:
+                    self.probes.append(kwargs.get('env'))
+                    if self.during_probe:
+                        self.during_probe()
+                    return subprocess.CompletedProcess(command, 0, '9.9.9\n', '')
+                launched.append((list(command), dict(kwargs['env'])))
+                self.parent_during_run = dict(os.environ)  # at launch, after the child environment was built
+                return subprocess.CompletedProcess(command, 0)
+            return real(command, *args, **kwargs)
+
+        out, err, stdin = io.StringIO(), io.StringIO(), io.StringIO()
+        found = {'claude': '/usr/bin/claude', 'agy': '/usr/bin/agy', 'git': shutil.which('git')}
+        environment = dict({name: 'SECRET-' + name for name in self.CREDENTIALS},
+                           XDG_STATE_HOME=str(self.state), CLAUDE_CODE_OAUTH_TOKEN='subscription')
+        environment.update(extra or {})
+        with mock.patch.dict(os.environ, environment), mock.patch('sys.stdin', stdin), \
+                mock.patch.object(stdin, 'isatty', return_value=tty), mock.patch.object(out, 'isatty', return_value=tty), \
+                mock.patch.object(cli.shutil, 'which', side_effect=lambda name, **kw: found.get(name)), \
+                mock.patch.object(cli, '_resolve_launcher',
+                                  return_value=(launcher, None if launcher else 'bin/kw is missing')), \
+                mock.patch.object(cli.subprocess, 'run', side_effect=run), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            os.environ.pop('KUWAKEN_SESSION', None)
+            os.environ.update(extra or {})
+            code = cli.main(argv)
+        return code, err.getvalue(), launched
+
+    def _mission(self, baseline=True):
+        from kuwaken import mission_run
+        with mock.patch.dict(os.environ, {'XDG_STATE_HOME': str(self.state)}):
+            directory = mission_run.default_directory(self.repo, 'feat/profile')
+            self.git_head = subprocess.check_output(['git', '-C', str(self.repo), 'rev-parse', 'HEAD'], text=True).strip()
+            subprocess.run(['git', '-C', str(self.repo), 'branch', '-f', 'master', 'HEAD'], check=True)
+        self._capture_grant()
+        if baseline:
+            mission_run._capture_staged_baseline(self.repo, directory, self.git_head,
+                                                 publish_to=directory / 'baseline.json')
+        return directory
+
+    def test_claude_is_not_launched_with_another_runtimes_mcp_server(self):
+        directory = self._mission()
+        old = self.state / 'previous' / 'bin'
+        old.mkdir(parents=True)
+        (old / 'python').symlink_to(sys.executable)
+        path = self.repo / '.mcp.json'
+        stale = json.dumps({'mcpServers': {'other': {'command': 'x'}, 'kuwaken': {
+            'command': str(old / 'python'), 'args': ['-I', '-m', 'kuwaken.native_mcp']}}})
+        named = json.dumps({'mcpServers': {'kuwaken': {'command': 'other'}}})  # not written by init, still not ours
+        for text in (stale, stale.replace(str(old), str(self.state / 'removed' / 'bin')), named, '{'):
+            path.write_text(text)
+            for mode in ('observe', 'implement'):
+                code, err, launched = self.launch(['claude', '--repo', str(self.repo), '--mode', mode])
+                self.assertEqual((code, launched), (2, []), (mode, err))
+                self.assertIn('MCP_RUNTIME_MISMATCH', err)
+                if text == stale:
+                    self.assertIn(json.dumps(str(old / 'python')), err)
+                    self.assertIn(json.dumps(sys.executable), err)
+                self.assertEqual(path.read_text(), text)  # nothing is rewritten
+        path.write_text(stale.replace(str(old / 'python'), sys.executable))
+        for mode in ('observe', 'implement'):
+            code, err, launched = self.launch(['claude', '--repo', str(self.repo), '--mode', mode])
+            self.assertEqual((code, len(launched)), (0, 1), err)
+        path.write_text(stale)  # another provider does not read Claude's project file
+        self.assertEqual(len(self.launch(['agy', '--repo', str(self.repo)])[2]), 1)
+        self.assertTrue((directory / 'grant.json').exists())
+
+    def test_observe_uses_plan_mode_and_filters_only_that_providers_credentials(self):
+        github = ('GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN')
+        for provider, args in (('claude', ['--permission-mode', 'plan']), ('agy', ['--mode', 'plan'])):
+            code, err, launched = self.launch([provider, '--repo', str(self.repo)])
+            self.assertEqual(code, 0, err)
+            (command, env), = launched
+            self.assertEqual(command, ['/usr/bin/' + provider, *args])
+            dropped = self.FILTERED[provider] + github
+            self.assertEqual([name for name in dropped if name in env], [])
+            for name in set(self.CREDENTIALS) - set(dropped):  # another provider's variables are not ours to remove
+                self.assertEqual(env[name], 'SECRET-' + name)
+            self.assertEqual(env['CLAUDE_CODE_OAUTH_TOKEN'], 'subscription')
+            self.assertEqual((env['KUWAKEN_SESSION'], env['KUWAKEN_MODE'], env['KUWAKEN_BIN']),
+                             ('1', 'observe', self.LAUNCHER))
+            self.assertNotIn('SECRET-', err)
+            self.assertIn('mode=observe', err)
+            self.assertIn('version=9.9.9', err)
+            self.assertIn('authentication mode is not verified', err)
+
+    def test_the_parent_environment_is_not_modified(self):
+        code, err, _ = self.launch(['claude', '--repo', str(self.repo)])
+        self.assertEqual(code, 0, err)
+        for name in self.CREDENTIALS:  # read while kw was running, before the test helper restores anything
+            self.assertEqual(self.parent_during_run[name], 'SECRET-' + name)
+
+    def test_the_version_probe_gets_the_filtered_environment_too(self):
+        for provider in ('claude', 'agy'):
+            self.launch([provider, '--repo', str(self.repo)])
+            probe, = self.probes
+            self.assertIsNotNone(probe, 'the probe inherited the whole parent environment')
+            self.assertEqual([name for name in self.FILTERED[provider] + ('GH_TOKEN', 'GITHUB_TOKEN') if name in probe], [])
+
+    def test_a_grant_that_expires_during_the_probe_stops_the_launch(self):
+        self._mission()
+        from kuwaken import delivery, mission
+        for provider in ('claude', 'agy'):
+            state = {'expired': False}
+
+            def live(held):
+                delivery.require(not state['expired'], 'GRANT_EXPIRED')
+
+            self.during_probe = lambda: state.update(expired=True)
+            with mock.patch.object(mission.Mission, '_live', live):
+                code, err, launched = self.launch([provider, '--repo', str(self.repo), '--mode', 'implement'])
+            self.assertEqual((code, launched), (2, []), err)
+            self.assertIn('GRANT_EXPIRED', err)
+
+    def test_the_launcher_is_verified_again_at_launch_time(self):
+        from kuwaken import cli, delivery
+        profile = {'provider': 'codex', 'mode': 'observe', 'authorized_paths': [], 'args': []}
+        for provider, held, current in (('codex', None, self.LAUNCHER), ('claude', self.LAUNCHER, None),
+                                        ('copilot', None, None), ('agy', '/other/bin/kw', self.LAUNCHER)):
+            with mock.patch.object(cli, '_resolve_kuwaken_bin', return_value=current), \
+                    mock.patch.dict(os.environ, {'KUWAKEN_SESSION': ''}):
+                with self.assertRaisesRegex(delivery.Rejected, 'LAUNCHER_NOT_IDENTIFIED'):
+                    cli._native_invocation(provider, '/usr/bin/x', self.repo, dict(profile, provider=provider), held)
+
+    def test_a_launcher_lost_after_the_earlier_checks_stops_every_provider(self):  # R2-01
+        from kuwaken import cli, mission_run
+        config = ({'default_permissions': ':read-only', 'approval_policy': 'never'}, None)
+        for provider in ('codex', 'claude', 'agy', 'copilot'):
+            for moment in ('configuration', 'last'):
+                if moment == 'configuration' and provider != 'codex':
+                    continue
+                state = {'launcher': self.LAUNCHER}
+                lose = lambda *a, **k: state.update(launcher=None)
+                out, err, stdin, started = io.StringIO(), io.StringIO(), io.StringIO(), []
+                real = subprocess.run
+
+                def run(command, *args, **kwargs):
+                    if str(command[0]).startswith('/usr/bin/') and Path(str(command[0])).name == provider:
+                        if '--version' not in command:
+                            started.append(command)
+                        return subprocess.CompletedProcess(command, 0, '1.0\n', '')
+                    return real(command, *args, **kwargs)
+
+                def inspect(*a, **k):
+                    if moment == 'configuration':
+                        lose()
+                    return config
+
+                found = {provider: '/usr/bin/' + provider, 'git': shutil.which('git')}
+                with mock.patch.dict(os.environ, {'XDG_STATE_HOME': str(self.state), 'KUWAKEN_SESSION': ''}), \
+                        mock.patch('sys.stdin', stdin), mock.patch.object(stdin, 'isatty', return_value=True), \
+                        mock.patch.object(out, 'isatty', return_value=True), \
+                        mock.patch.object(cli.shutil, 'which', side_effect=lambda name, **kw: found.get(name)), \
+                        mock.patch.object(cli, '_resolve_launcher', side_effect=lambda: (state['launcher'], 'gone')), \
+                        mock.patch.object(mission_run, '_codex_config', side_effect=inspect), \
+                        mock.patch.object(cli, '_usage_fingerprint', side_effect=lose if moment == 'last' else None), \
+                        mock.patch.object(cli.subprocess, 'run', side_effect=run), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = cli.main([provider, '--repo', str(self.repo)])
+                self.assertEqual((code, started), (2, []), (provider, moment, err.getvalue()))
+                self.assertIn('LAUNCHER_NOT_IDENTIFIED', err.getvalue())
+
+    def test_a_grant_that_expires_right_before_launch_stops_it(self):  # R2-02
+        self._mission()
+        from kuwaken import cli, delivery, mission
+        for provider in ('claude', 'agy'):
+            state = {'expired': False}
+
+            def live(held):
+                delivery.require(not state['expired'], 'GRANT_EXPIRED')
+
+            with mock.patch.object(mission.Mission, '_live', live), \
+                    mock.patch.object(cli, '_usage_fingerprint', side_effect=lambda *a: state.update(expired=True)):
+                code, err, launched = self.launch([provider, '--repo', str(self.repo), '--mode', 'implement'])
+            self.assertEqual((code, launched), (2, []), err)
+            self.assertIn('GRANT_EXPIRED', err)
+
+    def test_a_launcher_lost_while_the_grant_is_read_stops_the_launch(self):
+        self._mission()
+        from kuwaken import cli, mission, mission_run
+        enter = mission.Mission.__enter__
+        for provider in ('codex', 'claude', 'agy'):
+            state = {'launcher': self.LAUNCHER, 'armed': False}
+            out, err, stdin, started = io.StringIO(), io.StringIO(), io.StringIO(), []
+            real = subprocess.run
+
+            def run(command, *args, **kwargs):
+                if str(command[0]).startswith('/usr/bin/') and Path(str(command[0])).name == provider:
+                    if '--version' not in command:
+                        started.append(command)
+                    return subprocess.CompletedProcess(command, 0, '1.0\n', '')
+                return real(command, *args, **kwargs)
+
+            def reading(held):
+                value = enter(held)
+                if state['armed']:  # the last grant read, after every earlier check
+                    state['launcher'] = None
+                return value
+
+            found = {provider: '/usr/bin/' + provider, 'git': shutil.which('git')}
+            with mock.patch.dict(os.environ, {'XDG_STATE_HOME': str(self.state), 'KUWAKEN_SESSION': ''}), \
+                    mock.patch('sys.stdin', stdin), mock.patch.object(stdin, 'isatty', return_value=True), \
+                    mock.patch.object(out, 'isatty', return_value=True), \
+                    mock.patch.object(cli.shutil, 'which', side_effect=lambda name, **kw: found.get(name)), \
+                    mock.patch.object(cli, '_resolve_launcher', side_effect=lambda: (state['launcher'], 'gone')), \
+                    mock.patch.object(mission_run, '_codex_config', return_value=({}, None)), \
+                    mock.patch.object(adapters, 'codex_policy', return_value=None), \
+                    mock.patch.object(mission.Mission, '__enter__', reading), \
+                    mock.patch.object(cli, '_usage_fingerprint', side_effect=lambda *a: state.update(armed=True)), \
+                    mock.patch.object(cli.subprocess, 'run', side_effect=run), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cli.main([provider, '--repo', str(self.repo), '--mode', 'implement'])
+            self.assertEqual((code, started), (2, []), (provider, err.getvalue()))
+            self.assertIn('LAUNCHER_NOT_IDENTIFIED', err.getvalue(), provider)
+
+    PROVIDERS = ('claude', 'agy', 'codex', 'copilot')
+
+    def admit(self, provider, at=None, change=None, mode=True):
+        """One launch with every provider faked; `change` runs at `at`: now, probe, configuration or final."""
+        from kuwaken import cli, delivery, mission, mission_run
+        out, err, stdin, started = io.StringIO(), io.StringIO(), io.StringIO(), []
+        real = subprocess.run
+        state = {'expired': False}
+
+        def fire(moment):
+            if change and at == moment:
+                state['expired'] = change == 'expire'
+                if callable(change):
+                    change()
+
+        def live(held):
+            delivery.require(not state['expired'], 'GRANT_EXPIRED')
+
+        def run(command, *args, **kwargs):
+            if str(command[0]).startswith('/fake/'):
+                if '--version' in command:
+                    fire('probe')
+                else:
+                    started.append(command)
+                return subprocess.CompletedProcess(command, 0, '1.0\n', '')
+            return real(command, *args, **kwargs)
+
+        found = dict({name: '/fake/' + name for name in self.PROVIDERS}, git=shutil.which('git'))
+        argv = [provider, '--repo', str(self.repo)]
+        if mode and provider != 'copilot':
+            argv += ['--mode', 'implement' if mode is True else mode]
+        with mock.patch.dict(os.environ, {'XDG_STATE_HOME': str(self.state), 'KUWAKEN_SESSION': ''}), \
+                mock.patch('sys.stdin', stdin), mock.patch.object(stdin, 'isatty', return_value=True), \
+                mock.patch.object(out, 'isatty', return_value=True), \
+                mock.patch.object(cli.shutil, 'which', side_effect=lambda name, **kw: found.get(name)), \
+                mock.patch.object(cli, '_resolve_launcher', return_value=(self.LAUNCHER, None)), \
+                mock.patch.object(mission.Mission, '_live', live), \
+                mock.patch.object(mission_run, '_codex_config', side_effect=lambda *a: fire('configuration') or ({}, None)), \
+                mock.patch.object(adapters, 'codex_policy', return_value=None), \
+                mock.patch.object(cli, '_usage_fingerprint', side_effect=lambda *a: fire('final')), \
+                mock.patch.object(cli.subprocess, 'run', side_effect=run), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            fire('now')
+            code = cli.main(argv)
+        return code, err.getvalue(), started
+
+    def test_every_provider_refuses_an_expired_grant_at_every_stage(self):
+        self._mission()
+        for provider in self.PROVIDERS:
+            for at in ('now', 'configuration' if provider == 'codex' else 'probe', 'final'):
+                with self.subTest(provider=provider, at=at):
+                    code, err, started = self.admit(provider, at, 'expire')
+                    self.assertEqual((code, started), (2, []), err)
+                    self.assertIn('GRANT_EXPIRED', err)
+            with self.subTest(provider=provider, at='valid'):
+                code, err, started = self.admit(provider)
+                self.assertEqual((code, len(started)), (0, 1), err)
+
+    def test_observe_checks_a_present_grant_at_dispatch_and_carries_no_authority(self):
+        self._mission()
+        for provider in ('claude', 'agy', 'codex'):
+            for at in ('configuration' if provider == 'codex' else 'probe', 'final'):
+                with self.subTest(provider=provider, at=at):
+                    code, err, started = self.admit(provider, at, 'expire', mode='observe')
+                    self.assertEqual((code, started), (2, []), err)
+                    self.assertIn('GRANT_EXPIRED', err)
+            with self.subTest(provider=provider, at='valid'):
+                code, err, started = self.admit(provider, mode='observe')
+                self.assertEqual((code, len(started)), (0, 1), err)
+                self.assertIn('mode=observe', err)
+                self.assertIn('grant=none', err)
+
+    def test_copilot_profile_prints_no_runnable_command(self):
+        from kuwaken import cli
+        self._mission()
+
+        def profile(*more):
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, {'XDG_STATE_HOME': str(self.state)}), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cli.main(['adapter', 'profile', '--provider', 'copilot', '--repo', str(self.repo), *more])
+            return code, out.getvalue(), err.getvalue()
+
+        for more in ((), ('--format', 'command'), ('--mode', 'implement')):
+            with self.subTest(more):
+                code, out, err = profile(*more)
+                self.assertEqual((code, out), (2, ''), err)
+                self.assertIn('diagnostic only', err)
+        code, out, err = profile('--format', 'json')
+        self.assertEqual(code, 0, err)
+        self.assertTrue(any('not a launch command' in item for item in json.loads(out)['limitations']), out)
+
+    def test_no_profile_is_derived_from_an_expired_grant(self):
+        """A diagnostic profile has no dispatch check of its own: admission itself must refuse."""
+        from kuwaken import cli, delivery, mission
+        self._mission()
+
+        def live(held):
+            delivery.require(False, 'GRANT_EXPIRED')
+
+        for provider in self.PROVIDERS:
+            out, err = io.StringIO(), io.StringIO()
+            with self.subTest(provider), mock.patch.dict(os.environ, {'XDG_STATE_HOME': str(self.state)}), \
+                    mock.patch.object(mission.Mission, '_live', live), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cli.main(['adapter', 'profile', '--provider', provider, '--repo', str(self.repo), '--format', 'json'])
+                self.assertEqual((code, out.getvalue()), (2, ''), err.getvalue())
+                self.assertIn('GRANT_EXPIRED', err.getvalue())
+
+    def test_every_provider_refuses_a_grant_bound_to_another_checkout_state(self):
+        self._mission()
+
+        def git(*args):
+            subprocess.run(['git', '-C', str(self.repo), *args], check=True, capture_output=True)
+
+        for provider in self.PROVIDERS:
+            for at in ('now', 'probe'):
+                if at == 'probe' and provider == 'codex':
+                    at = 'configuration'
+                head = subprocess.check_output(['git', '-C', str(self.repo), 'rev-parse', 'HEAD'], text=True).strip()
+                with self.subTest(provider=provider, at=at):
+                    code, err, started = self.admit(provider, at, lambda: git('commit', '-q', '--allow-empty', '-m', 'moved'))
+                    git('reset', '-q', '--hard', head)
+                    self.assertEqual((code, started), (2, []), err)
+                    self.assertIn('GRANT_REPOSITORY_MISMATCH', err)
+
+    def test_every_provider_refuses_a_grant_removed_before_launch(self):
+        directory = self._mission()
+        for provider in self.PROVIDERS:
+            at = 'configuration' if provider == 'codex' else 'probe'
+            saved = {name: (directory / name).read_bytes() for name in ('grant.json', 'mission.jsonl')}
+
+            def remove():
+                for name in saved:
+                    (directory / name).unlink()
+
+            with self.subTest(provider=provider):
+                code, err, started = self.admit(provider, at, remove)
+                self.assertEqual((code, started), (2, []), err)
+            for name, data in saved.items():
+                (directory / name).write_bytes(data)
+                (directory / name).chmod(0o600)
+
+    def test_a_relative_path_entry_probes_and_starts_the_same_executable(self):
+        from kuwaken import cli
+        caller, seen = self.state / 'caller', self.state / 'seen'
+        for where, label in ((caller, 'CALLER'), (self.repo, 'REPOSITORY')):
+            tool = where / 'tools' / 'claude'
+            tool.parent.mkdir(parents=True)
+            tool.write_text('#!/bin/sh\necho %s "$@" >> %s\necho %s\n' % (label, seen, label))
+            tool.chmod(0o755)
+        exclude = self.repo / '.git' / 'info' / 'exclude'
+        exclude.write_text('/tools/\n')
+        out, err, stdin = io.StringIO(), io.StringIO(), io.StringIO()
+        previous = os.getcwd()
+        os.chdir(caller)
+        try:
+            with mock.patch.dict(os.environ, {'XDG_STATE_HOME': str(self.state), 'KUWAKEN_SESSION': '',
+                                              'PATH': 'tools' + os.pathsep + os.environ['PATH']}), \
+                    mock.patch('sys.stdin', stdin), mock.patch.object(stdin, 'isatty', return_value=True), \
+                    mock.patch.object(out, 'isatty', return_value=True), \
+                    mock.patch.object(cli, '_resolve_launcher', return_value=(self.LAUNCHER, None)), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cli.main(['claude', '--repo', str(self.repo), '--mode', 'observe'])
+        finally:
+            os.chdir(previous)
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertEqual([line.split()[0] for line in seen.read_text().splitlines()], ['CALLER', 'CALLER'])
+
+    def test_native_executables_are_made_absolute_without_following_links(self):
+        from kuwaken import cli
+        here = os.getcwd()
+        for found, expected in (('tools/claude', os.path.join(here, 'tools/claude')), ('claude', os.path.join(here, 'claude')),
+                                ('./claude', os.path.join(here, './claude')), ('/usr/bin/claude', '/usr/bin/claude'), (None, None)):
+            with mock.patch.object(cli.shutil, 'which', return_value=found):
+                self.assertEqual(cli._native_executable('claude'), expected, found)
+        link = self.state / 'claude'
+        link.symlink_to('/bin/sh')
+        with mock.patch.dict(os.environ, {'PATH': str(self.state)}):
+            self.assertEqual(cli._native_executable('claude'), str(link))
+
+    def test_claude_and_agy_profiles_are_diagnostic_only(self):
+        from kuwaken import cli
+        for provider in ('claude', 'agy'):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cli.main(['adapter', 'profile', '--provider', provider, '--repo', str(self.repo)])
+            self.assertEqual((code, out.getvalue()), (2, ''))
+            self.assertIn('--format json', err.getvalue())
+
+    def test_no_native_session_starts_without_an_identified_launcher(self):
+        for provider in ('claude', 'agy', 'codex', 'copilot'):
+            code, err, launched = self.launch([provider, '--repo', str(self.repo)], launcher=None)
+            self.assertEqual((code, launched), (2, []), provider)
+            self.assertIn('LAUNCHER_NOT_IDENTIFIED', err)
+        with mock.patch.dict(os.environ, {'XDG_STATE_HOME': str(self.state)}):
+            code, out, err = self.launch_profile()
+        self.assertEqual(code, 0, err)  # read-only diagnostics stay available
+
+    def launch_profile(self):
+        from kuwaken import cli
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(cli, '_resolve_launcher', return_value=(None, 'bin/kw is missing')), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(['adapter', 'profile', '--provider', 'claude', '--repo', str(self.repo), '--format', 'json'])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_guided_refuses_before_creating_anything_without_a_launcher(self):
+        from kuwaken import cli, mission_run
+        for provider in ('codex', 'copilot'):
+            with mock.patch.object(cli, '_resolve_launcher', return_value=(None, 'x')), \
+                    mock.patch.object(mission_run, '_guided_checkout') as checkout, \
+                    contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                mission_run.main(['resume', '--guided', '--provider', provider, '--start-sha', 'a' * 40, '--checkout',
+                                  str(self.base / 'new'), '--branch', 'feature/x', '--base', 'master',
+                                  '--mission-text', 't', '--allow', 'a.txt', '--check', 'ci-gate',
+                                  '--no-security-checks', '--verify-command', 'true'])
+            self.assertIn('LAUNCHER_NOT_IDENTIFIED', out.getvalue(), provider)
+            checkout.assert_not_called()
+
+    def test_guided_codex_refuses_before_capturing_a_grant_without_a_launcher(self):
+        from kuwaken import cli, mission_run
+        with mock.patch.object(cli, '_resolve_launcher', return_value=(None, 'x')), \
+                mock.patch.object(mission_run, 'grant') as grant, \
+                mock.patch.object(mission_run.shutil, 'which', return_value='/usr/bin/codex'):
+            with self.assertRaisesRegex(Exception, 'LAUNCHER_NOT_IDENTIFIED'):
+                mission_run._guided(self.repo, self.state / 'm', {
+                    '--provider': 'codex', '--security-check': [], '--trunk-security-check': [],
+                    '--verify-command': ['true']}, 1)
+            grant.assert_not_called()
+
+    def test_implement_keeps_native_prompting_and_never_skips_permissions(self):
+        directory = self._mission()
+        for provider in ('claude', 'agy'):
+            code, err, launched = self.launch([provider, '--repo', str(self.repo), '--mode', 'implement'])
+            self.assertEqual(code, 0, err)
+            (command, env), = launched
+            text = ' '.join(command)
+            for banned in ('dangerously', 'bypassPermissions', 'acceptEdits', 'accept-edits', 'dontAsk', ' auto',
+                           '--allowedTools', '--allowed-tools'):
+                self.assertNotIn(banned, text)
+            self.assertEqual(env['KUWAKEN_MISSION_DIR'], str(directory))
+            self.assertEqual(env['KUWAKEN_MISSION_SCOPE'], 'a.txt')
+        self.assertEqual(self.launch(['claude', '--repo', str(self.repo)])[2][0][0][1:4],
+                         ['--permission-mode', 'manual', '--disallowedTools'])
+        self.assertEqual(self.launch(['agy', '--repo', str(self.repo)])[2][0][0], ['/usr/bin/agy'])
+
+    def test_implement_refuses_without_grant_baseline_or_matching_checkout(self):
+        def refused(provider, needle):
+            code, err, launched = self.launch([provider, '--repo', str(self.repo), '--mode', 'implement'])
+            self.assertEqual((code, launched), (2, []), err)
+            self.assertIn(needle, err)
+
+        for provider in ('claude', 'agy'):
+            refused(provider, 'GRANT_MISSING')
+        directory = self._mission(baseline=False)
+        refused('claude', 'BASELINE')
+        from kuwaken import mission_run
+        baseline = directory / 'baseline.json'
+        mission_run._capture_staged_baseline(self.repo, directory, self.git_head, publish_to=baseline)
+        record = json.loads(baseline.read_text())
+        record['baseline_sha'] = 'f' * 40
+        baseline.write_text(json.dumps(record))
+        refused('agy', 'BASELINE')
+        baseline.unlink()
+        mission_run._capture_staged_baseline(self.repo, directory, self.git_head, publish_to=baseline)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'moved'], check=True)
+        refused('claude', 'GRANT_REPOSITORY_MISMATCH')
+
+    def test_nested_session_terminal_and_unsupported_options_are_refused(self):
+        for argv, tty, extra, needle in (
+                (['claude'], True, {'KUWAKEN_SESSION': '1'}, 'nested'),
+                (['agy'], False, None, 'terminal'),
+                (['claude', '--allow-kuwaken'], True, None, 'unsupported'),
+                (['agy', '--format', 'json'], True, None, 'unsupported')):
+            code, err, launched = self.launch(argv + ['--repo', str(self.repo)], tty=tty, extra=extra)
+            self.assertEqual((code, launched), (2, []), argv)
+            self.assertIn(needle, err)
+
+    def test_guided_execution_stays_limited_to_codex_and_copilot(self):
+        from kuwaken import mission_run
+        with self.assertRaisesRegex(Exception, 'USAGE'):
+            mission_run._guided(self.repo, self.state / 'm', {'--provider': 'claude'}, 1)
 
 
 if __name__ == '__main__':
