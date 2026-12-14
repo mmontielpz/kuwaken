@@ -338,7 +338,7 @@ const forbidden = [
   ['outdated qualification banner', /No agent is qualified|Not independently qualified|No support is scheduled|Smoke observed/],
   ['qualification overclaim before deep verification', /4 Linux CLI providers qualified|4 native Linux CLIs qualified|Linux x86_64 qualified|Linux qualified \(ST-03\)|Linux qualified \(G3\/G10\)/],
   ['unsupported PyPI install command', /\bpip install kuwaken\b/],
-  ['unqualified short command', /\bkw (init|verify|baseline|doctor)\b/],
+  ['retired command name', /(?<![-./\w])(?<!-m )kuwaken (init|verify|baseline|doctor)\b/],
 ];
 
 test('rendered HTML enforces canonical KUWAKEN identity, CLI commands, URLs, and README consistency', () => {
@@ -355,7 +355,7 @@ test('rendered HTML enforces canonical KUWAKEN identity, CLI commands, URLs, and
     assert.ok(readme.includes(phrase), `README missing: ${phrase}`);
   }
   const examples = textOf(pages.find((p) => p.file === join(dist, 'docs', 'examples', 'index.html')).html);
-  assert.ok(examples.includes('kuwaken verify --repo repo'), 'interactive outcome shows the current command');
+  assert.ok(examples.includes('kw verify --repo repo'), 'interactive outcome shows the current command');
 });
 
 // Negative controls: the bans above must reject each of these, or they prove nothing.
@@ -368,10 +368,10 @@ test('the claim bans reject unsupported statements', () => {
   for (const claim of rejected) assert.ok(unsupportedClaims.some((p) => p.test(claim)), `not rejected: ${claim}`);
   const forbiddenText = [
     'run forgi verify', 'install ai_sdlc_lite', 'FORGI is here', 'Linux x86_64 qualified', '4 native Linux CLIs qualified',
-    'pip install kuwaken', 'run kw verify', 'No agent is qualified', 'https://github.com/mmontielpz/ai-sdlc-lite',
+    'pip install kuwaken', 'run kuwaken verify', 'No agent is qualified', 'https://github.com/mmontielpz/ai-sdlc-lite',
   ];
   for (const claim of forbiddenText) assert.ok(forbidden.some(([, p]) => p.test(claim)), `not rejected: ${claim}`);
-  for (const honest of ['It is not a sandbox.', 'Deep qualification has not been run.', 'Keep your agent.']) {
+  for (const honest of ['run kw verify', 'python3 -m kuwaken init', 'It is not a sandbox.', 'Deep qualification has not been run.', 'Keep your agent.']) {
     assert.ok(![...unsupportedClaims, ...forbidden.map(([, p]) => p)].some((p) => p.test(honest)), `wrongly rejected: ${honest}`);
   }
 });

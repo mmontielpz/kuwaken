@@ -21,7 +21,7 @@ from kuwaken import experience_journal as jr
 
 ROOT = sup.ROOT
 BASELINE_USAGE = (
-    'usage: python3 -m kuwaken <command> [args]\n'
+    'usage: kw <command> [args]\n'
     '  verify|baseline|seal|codes   run scripts/verify_scope.py with the same arguments (verify supports --format summary|json)\n'
     '  doctor                       read-only environment and framework check\n'
     '  status [--repo PATH]         read-only HEAD and active-task report\n'
@@ -46,10 +46,13 @@ UNTOUCHED = {
     # Updated by FORGI-ADAPTIVE-METHODOLOGY-EVOLUTION-001 (owner-authorized): adaptable capabilities, refined MSE, and DECLARED/OBSERVED/DERIVED provenance; was 03af392f3105.
     # Updated by M04-C S2b (owner-authorized Gate 1 amendment): added the mission commands section; was 5be5bb4e9fee.
     # Updated by M05-C consolidated DX remediation (owner-authorized Gate 1): session context, root-probe and prompt-count guidance; was 376f7a599d6e.
-    '.agents/skills/kuwaken/SKILL.md': '236f29c38a87c6ce6b2ebe232a91758653e14f0043b0e00ec3def311e12c5199',
+    # DX-READY-001A: commands are now `kw` (previous 236f29c38a87).
+    # DX-READY-001A-R4: native approvals are not Gates (previous cdcf2e3c1adb).
+    '.agents/skills/kuwaken/SKILL.md': '58a2b7a8f73228aa6adcf3c746e9b6f5509789976eb759840ef74c933612720b',
     # Updated by FORGI-ENGINEERING-KNOWLEDGE-IMPLEMENTATION-001 (owner-authorized): native references/ bundle support in payload/manifest_files; was ffd9d76d8911.
     # Updated by Foundation Reset I2 final remediation (owner-authorized): the --skill-target guidance now names the supported `kuwaken init` command; was 680d893c7d66.
-    'scripts/install_skill.py': 'a3dbcd62484bde146b64dccd4952826877e5a76c281050dfb8b2da952450949f',
+    # DX-READY-001A: hint text names `kw` (previous a3dbcd62484b).
+    'scripts/install_skill.py': '0be7680d2704d1d03ce1e89aa49ec12af68f6a0fa6c6461d39051ae7b2ca5ffe',
 }
 
 
@@ -194,6 +197,10 @@ class CompatibilityAndPackaging(ExperienceCliCase):
         codex_lines = [line for line in lines if line.lstrip().startswith('codex ')]
         self.assertEqual(len(codex_lines), 1)
         added += codex_lines
+        # DX-READY-001A added one line for the Claude Code and Antigravity launchers and one for Copilot.
+        native_lines = [line for line in lines if line.lstrip().startswith(('claude ', 'copilot '))]
+        self.assertEqual(len(native_lines), 2)
+        added += native_lines
         self.assertEqual(''.join(line for line in lines if line not in added), BASELINE_USAGE)
         self.assertEqual(self.run_cli('--help')[1], cli.USAGE)
 
@@ -261,6 +268,17 @@ class CompatibilityAndPackaging(ExperienceCliCase):
     def test_verifier_and_skill_are_untouched(self):  # S-13, CP-02
         for relative, digest in UNTOUCHED.items():
             self.assertEqual(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest(), digest, relative)
+
+    def test_the_skill_does_not_let_native_approval_stand_for_a_gate(self):
+        skill = (ROOT / '.agents/skills/kuwaken/SKILL.md').read_text(encoding='utf-8')
+        native = (ROOT / '.agents/skills/kuwaken/references/native-interaction.md').read_text(encoding='utf-8')
+        for text in (skill, native):
+            self.assertIn('plan approval', text)
+            self.assertIn('mission accept' if text is native else 'no Gate', text)
+            self.assertIn('permission prompt', text)
+            self.assertIn('persisted grant', text)
+        self.assertIn('claim Gate 1 only with its persisted grant', skill)
+        self.assertIn('new baseline', native)
 
     def test_installed_layout_validates_without_a_source_checkout(self):  # clean install / packaging
         site = self.base / 'site-packages'

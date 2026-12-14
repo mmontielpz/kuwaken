@@ -4,6 +4,7 @@ from contextlib import redirect_stdout, redirect_stderr
 import io
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 import socket
@@ -74,13 +75,15 @@ class McpConfigTests(unittest.TestCase):
         self.assertTrue(out.endswith('RESULT: PREVIEW\n'))
         self.assertEqual(tree(self.repo), before)
 
-    def test_check_verifies_skill_only_and_ignores_the_mcp_file(self):
+    def test_check_reports_no_mcp_line_and_refuses_what_a_launch_would(self):
         self.invoke('--apply')
-        self.mcp.write_bytes(b'{not json')
         code, out, err = self.invoke('--check')
         self.assertEqual((code, err), (0, ''))
-        self.assertIn('RESULT: CHECK_OK', out)
         self.assertNotIn('MCP ', out)
+        self.mcp.write_bytes(b'{not json')
+        code, out, err = self.invoke('--check')
+        self.assertEqual(code, 2, out)
+        self.assertIn('reason=mcp_config_invalid', err)
 
     def test_preview_result_matches_apply_for_every_config_state(self):
         self.invoke('--apply')
@@ -152,7 +155,7 @@ class McpConfigTests(unittest.TestCase):
         before = tree(self.repo)
         code, _, err = self.invoke('--apply')
         self.assertEqual(code, 2)
-        self.assertIn('reason=unsafe_file', err)
+        self.assertIn('reason=mcp_config_unsafe', err)
         self.assertEqual(tree(self.repo), before)
         self.assertEqual(target.read_bytes(), OTHER)
 
@@ -196,9 +199,9 @@ class McpConfigTests(unittest.TestCase):
                 self.assertEqual((last['type'], last['data']['reason_code']), ('install.failed', journaled))
                 self.assertIn(journaled, ev.INIT_REASONS)  # the frozen /1 set, unchanged
 
-    def test_upgrade_never_installs_or_inspects_the_mcp_file(self):
+    def test_upgrade_never_installs_the_mcp_file(self):
         self.invoke('--apply')
-        self.mcp.write_bytes(b'{"mcpServers": {"kuwaken": {"command": "other"}}}\n')
+        self.mcp.write_bytes(OTHER)
         before = tree(self.repo)
         for args in (('--upgrade',), ('--upgrade', '--dry-run')):
             code, out, err = self.invoke(*args)
@@ -317,6 +320,201 @@ class McpConfigTests(unittest.TestCase):
 def git_status(repo):
     return subprocess.run(['git', '-C', str(repo), 'status', '--porcelain'],
                           capture_output=True, text=True, check=True).stdout
+
+
+class McpRuntimeProvenanceTests(unittest.TestCase):
+    """--check and --upgrade must notice a configured server that would not run the active runtime."""
+    setUp = McpConfigTests.setUp
+    run_main = McpConfigTests.run_main
+    invoke = McpConfigTests.invoke
+
+    def runtime(self, name):
+        """Another virtual environment's interpreter: the same Python file underneath, a different runtime."""
+        directory = Path(self.temp.name) / name / 'bin'
+        directory.mkdir(parents=True)
+        (directory / 'python').symlink_to(sys.executable)
+        return str(directory / 'python')
+
+    def configure(self, command, name='kuwaken', args=('-I', '-m', 'kuwaken.native_mcp'), others=True):
+        servers = {'other': {'command': 'x', 'env': {'KEEP': '1'}}} if others else {}
+        servers[name] = {'command': command, 'args': list(args)}
+        self.mcp.write_text(json.dumps({'mcpServers': servers}))
+
+    def installed(self):
+        code, _, err = self.invoke('--apply')
+        self.assertEqual((code, err), (0, ''))
+
+    def assert_refused(self, reason, configured=None):
+        for mode in (('--check',), ('--upgrade', '--dry-run'), ('--upgrade',)):
+            before = tree(self.repo)
+            code, out, err = self.invoke(*mode)
+            self.assertEqual(code, 2, (mode, out, err))
+            self.assertIn('reason=' + reason, err, mode)
+            self.assertNotIn('CHECK_OK', out)
+            self.assertNotIn('UNCHANGED', out)
+            if configured:
+                self.assertIn(json.dumps(configured), err, mode)
+                self.assertIn(json.dumps(sys.executable), err, mode)
+            self.assertEqual(tree(self.repo), before, mode)
+
+    def test_a_previous_runtime_that_is_still_installed_is_refused(self):
+        self.installed()
+        old = self.runtime('previous')
+        self.configure(old)
+        self.assert_refused('mcp_config_conflict', old)
+
+    def test_a_previous_runtime_that_is_gone_is_refused(self):
+        self.installed()
+        gone = str(Path(self.temp.name) / 'removed' / 'bin' / 'python')
+        self.configure(gone, others=False)
+        self.assert_refused('mcp_config_conflict', gone)
+
+    def test_a_server_under_another_name_or_shape_is_refused(self):
+        self.installed()
+        old = self.runtime('renamed')
+        self.configure(old, name='kw-gates')
+        self.assert_refused('mcp_config_conflict', old)
+        for command, args in (('python3', ('-I', '-m', 'kuwaken.native_mcp')), (sys.executable, ('-m', 'kuwaken.native_mcp'))):
+            self.configure(command, args=args)
+            self.assert_refused('mcp_config_conflict')
+
+    def test_the_active_runtime_passes_however_it_is_spelled(self):
+        self.installed()
+        self.assertEqual(self.invoke('--check')[0], 0)  # exactly what a fresh initialization wrote
+        link = Path(self.temp.name) / 'linked-bin'
+        link.symlink_to(Path(sys.executable).parent)
+        for command in (sys.executable, str(link / Path(sys.executable).name)):
+            self.configure(command)
+            before = tree(self.repo)
+            code, out, err = self.invoke('--check')
+            self.assertEqual((code, err), (0, ''), command)
+            self.assertIn('RESULT: CHECK_OK', out)
+            self.assertEqual(self.invoke('--upgrade')[0], 0)
+            self.assertEqual(tree(self.repo), before)
+
+    def everywhere(self):
+        """(mode -> the MCP reason it gave, or None) for every init mode that reads the file, and the launch check."""
+        verdicts = {}
+        for mode in (('--apply',), (), ('--check',), ('--upgrade',), ('--upgrade', '--dry-run')):
+            before = tree(self.repo)
+            code, out, err = self.invoke(*mode)
+            reason = re.search(r'reason=(\S+)', err)
+            if reason is None:
+                self.assertEqual(code, 0, (mode, err))  # a pass must be a pass, not some other failure
+            verdicts[' '.join(mode) or 'preview'] = reason and reason.group(1)
+            self.assertEqual(tree(self.repo), before, mode)
+        problem = init.mcp_problem(self.repo)
+        verdicts['launch'] = problem and problem.split('\n', 1)[0].split(': ', 1)[0]
+        return verdicts
+
+    def assertVerdict(self, reason):
+        verdicts = self.everywhere()
+        self.assertEqual(set(verdicts.values()), {reason}, verdicts)
+
+    def test_every_mode_gives_the_same_verdict(self):
+        self.installed()
+        old = self.runtime('previous')
+        module = 'kuwaken.native_mcp'
+        refused = [('renamed', old, args) for args in (('-I', '-m', module), ('-I', '-m' + module),
+                                                       ('-Im', module), ('-Im' + module,), ('-m' + module,),
+                                                       ('-X', 'dev', '-m', module))]
+        refused += [('renamed', '/removed/bin/python', ('-I', '-m' + module)),
+                    ('renamed', sys.executable, ('-I', '-m' + module)),  # equivalent, but not the form init writes
+                    ('renamed', 'uv', ('run', 'python', '-m', module)),
+                    ('kuwaken', 'other', ()), ('kuwaken', '/removed/bin/python', ('-I', '-m', module))]
+        for name, command, args in refused:
+            self.configure(command, name=name, args=args)
+            with self.subTest(name=name, command=command, args=args):
+                self.assertVerdict('mcp_config_conflict')
+        for data in (b'{not json', b'[]', b'{"mcpServers": []}'):
+            self.mcp.write_bytes(data)
+            with self.subTest(data=data):
+                self.assertVerdict('mcp_config_invalid')
+        foreign = [OTHER, b'{"mcpServers": {"x": {"command": "python", "args": ["-m", "kuwaken_other"]}}}']
+        foreign += [json.dumps({'mcpServers': {'x': {'command': 'python3', 'args': args}}}).encode()
+                    for args in (['-m', 'other.server', '-m' + module], ['-c', 'pass', '-m', module],
+                                 ['server.py', '-m', module])]
+        for data in foreign:
+            self.mcp.write_bytes(data)
+            with self.subTest(data=data):
+                self.assertVerdict(None)
+        self.configure(sys.executable)  # this runtime's server beside unrelated ones
+        self.assertVerdict(None)
+
+    def test_an_unsafe_object_has_one_reason_and_no_entry_advice(self):
+        self.installed()
+        kept = self.repo / 'kept.json'
+        os.rename(self.mcp, kept)
+        for label, make in (('link', lambda: os.symlink('kept.json', self.mcp)), ('directory', self.mcp.mkdir)):
+            make()
+            with self.subTest(label):
+                self.assertVerdict('mcp_config_unsafe')
+                _, _, err = self.invoke('--check')
+                self.assertNotIn('replace every KUWAKEN entry', err)
+                self.assertIn('not a regular file', err)
+            if label == 'link':
+                self.mcp.unlink()
+            else:
+                self.mcp.rmdir()
+
+    def test_printed_recovery_commands_run_and_keep_the_users_file(self):
+        self.installed()
+        module_root = str(ROOT)
+        for number, (label, content) in enumerate((('malformed', b'{not json'), ('link', None),
+                                                   ('stale only', b'stale'))):
+            if label == 'link':
+                self.mcp.rename(self.repo / 'target.json')
+                os.symlink('target.json', self.mcp)
+            elif label == 'stale only':
+                self.configure('/gone/python', others=False)
+                content = self.mcp.read_bytes()
+            else:
+                self.mcp.write_bytes(content)
+            with self.subTest(label):
+                _, _, err = self.invoke('--check')
+                commands = [line.strip() for line in err.splitlines() if line.strip().startswith('cd ')]
+                self.assertEqual(len(commands), 1, err)
+                done = subprocess.run(['/bin/sh', '-c', commands[0]], capture_output=True, text=True, timeout=120,
+                                      env=dict(os.environ, PYTHONPATH=module_root))
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(self.mcp.read_bytes(), self.expected)
+                kept = sorted(self.repo.glob('.mcp.json.kuwaken-saved*'))
+                self.assertEqual(len(kept), number + 1, kept)
+                if content is not None:
+                    self.assertIn(content, [p.read_bytes() for p in kept if not p.is_symlink()])
+                again = subprocess.run(['/bin/sh', '-c', commands[0]], capture_output=True, text=True, timeout=120,
+                                       env=dict(os.environ, PYTHONPATH=module_root))
+                self.assertNotEqual(again.returncode, 0)  # never overwrites a saved file
+                self.assertEqual(self.mcp.read_bytes(), self.expected)
+
+    def test_the_printed_entry_restores_the_server_and_keeps_the_others(self):
+        self.installed()
+        for name in ('kuwaken', 'renamed'):
+            self.configure(self.runtime('gone-' + name), name=name)
+            _, _, err = self.invoke('--check')
+            line = next(row for row in err.splitlines() if row.strip().startswith('"kuwaken": {'))
+            data = json.loads(self.mcp.read_text())
+            del data['mcpServers'][name]
+            data['mcpServers'].update(json.loads('{%s}' % line.strip()))
+            self.mcp.write_text(json.dumps(data))
+            code, _, err = self.invoke('--check')
+            self.assertEqual((code, err), (0, ''))
+            self.assertIsNone(init.mcp_problem(self.repo))
+            servers = json.loads(self.mcp.read_text())['mcpServers']
+            self.assertEqual(servers['kuwaken'], {'command': sys.executable, 'args': init.MCP_ARGS})
+            self.assertEqual(servers['other'], {'command': 'x', 'env': {'KEEP': '1'}})
+
+    def test_apply_keeps_its_conflict_behaviour_and_unrelated_servers_pass(self):
+        self.installed()
+        self.configure(self.runtime('previous'))
+        before = tree(self.repo)
+        code, _, err = self.invoke('--apply')
+        self.assertEqual(code, 2)
+        self.assertIn('reason=mcp_config_conflict', err)
+        self.assertEqual(tree(self.repo), before)
+        self.mcp.write_bytes(OTHER)
+        self.assertEqual(self.invoke('--check')[0], 0)
+        self.assertEqual(self.mcp.read_bytes(), OTHER)
 
 
 if __name__ == '__main__':

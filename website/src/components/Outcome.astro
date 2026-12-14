@@ -14,7 +14,7 @@ const excerpt = (output, prefixes) => {
   });
 };
 const command = (name) => [
-  ['$ kuwaken verify --repo repo \\', 'plain'], [`--result result.${name}.json \\`, 'option'],
+  ['$ kw verify --repo repo \\', 'plain'], [`--result result.${name}.json \\`, 'option'],
   ['--baseline-record baseline.json \\', 'option'], ['--format summary', 'option'],
 ];
 const panels = [

@@ -35,7 +35,15 @@ SCHEMA_ID = 'ai-sdlc-adapter/1'
 REPORT_SCHEMA = 'ai-sdlc-adapter-report/1'
 MATRIX_SCHEMA = 'ai-sdlc-adapter-matrix/1'
 PROFILE_SCHEMA = 'kuwaken-provider-profile/1'
-SUPPORTED_PROFILE_PROVIDERS = ('copilot', 'codex')
+SUPPORTED_PROFILE_PROVIDERS = ('copilot', 'codex', 'claude', 'agy')
+# Providers whose headless guided worker is implemented; the others are interactive launchers only.
+GUIDED_PROVIDERS = ('copilot', 'codex')
+# Native arguments per mode. Observe uses the provider's own plan mode; implement keeps native prompting.
+NATIVE_MODE_ARGS = {
+    'claude': {'observe': ('--permission-mode', 'plan'), 'implement': ('--permission-mode', 'manual')},
+    'agy': {'observe': ('--mode', 'plan'), 'implement': ()},
+}
+CLAUDE_DENIED = ('Bash(git push:*)', 'Bash(git commit:*)', 'Bash(gh pr:*)')
 SKILL_SOURCE = '.agents/skills/kuwaken/SKILL.md'
 COPILOT_CONTEXT_FILES = ('AGENTS.md', SKILL_SOURCE)
 MAX_BYTES = 65536
@@ -43,11 +51,11 @@ MAX_TEXT = 400
 MAX_DEPTH = 8
 UNSAFE_CATEGORIES = frozenset(('Cc', 'Cf', 'Cs', 'Co', 'Zl', 'Zp', 'Zs'))
 VERSION_RE = re.compile(r'^[0-9]+(\.[0-9]+){1,3}$')
-USAGE = ('usage: python3 -m kuwaken adapter <command>\n'
+USAGE = ('usage: kw adapter <command>\n'
          '  list                                 provider declarations and their state\n'
          '  validate [--config FILE --project DIR]   validate declarations (all three by default)\n'
          '  matrix [--json]                      capability matrix from the declarations\n'
-         '  profile --provider NAME [--repo PATH] [--mission DIR] [--evidence DIR]\n'
+         '  profile --provider copilot|codex|claude|agy [--repo PATH] [--mission DIR] [--evidence DIR]\n'
          '          [--mode observe|implement] [--allow-kuwaken] [--format command|json]\n')
 LEGEND = ('SUPPORTED = previously observed with recorded evidence; NOT_QUALIFIED = documented or configured, not exercised; '
           'UNKNOWN = insufficient evidence; UNSUPPORTED = evidence confirms absence.')
@@ -548,8 +556,8 @@ def derive_profile(provider, repo, mode='observe', allowed_paths=(), grant_sha25
     bin_path = None
     if allow_kuwaken:
         if not kuwaken_bin:
-            return None, '--allow-kuwaken requires a verified kuwaken executable path'
-        bin_path, err = _safe_abs_file(kuwaken_bin, 'kuwaken executable')
+            return None, '--allow-kuwaken requires a verified kw executable path'
+        bin_path, err = _safe_abs_file(kuwaken_bin, 'kw executable')
         if err:
             return None, err
     copilot_context = None
@@ -599,6 +607,31 @@ def derive_profile(provider, repo, mode='observe', allowed_paths=(), grant_sha25
             'authorized_paths': sorted(set(allowed_paths)) if mode == 'implement' else [],
             'usage_file': None, 'args': [],
             'limitations': ['native policy is checked at launch; runtime enforcement and usage UNKNOWN'],
+        }, None
+
+    if provider in NATIVE_MODE_ARGS:
+        if no_auto_update or guided_evidence_write or verify_runner is not None or allow_kuwaken:
+            return None, 'unsupported option for %s' % provider
+        args = list(NATIVE_MODE_ARGS[provider][mode])
+        if provider == 'claude' and mode == 'implement':
+            args += ['--disallowedTools', *CLAUDE_DENIED]
+        if ev_path is not None:
+            args += ['--add-dir', str(ev_path)]
+        return {
+            'contract': PROFILE_SCHEMA, 'provider': provider, 'mode': mode, 'assurance': 'POLICY_ONLY',
+            'grant_sha256': grant_sha256 if mode == 'implement' else None,
+            'allow_kuwaken': False, 'no_auto_update': False, 'repository': str(repo_path),
+            'mission_dir': str(mission_path) if mission_path else None,
+            'evidence_dir': str(ev_path) if ev_path else None,
+            'authorized_paths': sorted(set(allowed_paths)) if mode == 'implement' else [],
+            'usage_file': None, 'args': args,
+            'limitations': [
+                'assurance is POLICY_ONLY; no global provider configuration is read or modified',
+                'the provider applies its own permission prompts and settings; writes are not confined to the grant',
+                'KUWAKEN_* environment variables provide session context only and are not security boundaries',
+                'API key and GitHub token variables are removed from the child; the effective authentication mode is '
+                'not verified by KUWAKEN',
+            ],
         }, None
 
     guided_write_targets = []
@@ -662,7 +695,7 @@ def derive_profile(provider, repo, mode='observe', allowed_paths=(), grant_sha25
     for rule in ('shell(git status:*)', 'shell(git diff:*)', 'shell(git rev-parse:*)', 'shell(sha256sum:*)'):
         args += ['--allow-tool', rule]
     if bin_path is not None:
-        args += ['--allow-tool', 'shell(kuwaken:*)']
+        args += ['--allow-tool', 'shell(kw:*)']
         args += ['--allow-tool', 'shell(%s:*)' % bin_path]
     if verify_runner_path is not None:
         args += ['--allow-tool', 'shell(%s)' % verify_runner_path]
@@ -688,7 +721,7 @@ def derive_profile(provider, repo, mode='observe', allowed_paths=(), grant_sha25
         'seamless native authorization remains an outstanding DX requirement; gates stay POLICY_ONLY',
     ]
     if allow_kuwaken:
-        limitations.append('opt-in shell(kuwaken:*) and shell(<kuwaken-bin>:*) permit all kuwaken subcommands and are classified POLICY_ONLY')
+        limitations.append('opt-in shell(kw:*) and shell(<kw-bin>:*) permit all kw subcommands and are classified POLICY_ONLY')
     if verify_runner_path is not None:
         limitations.append(
             'verify-runner permission (shell(<mission>/verify-runner)) is POLICY_ONLY: mode 0500 is not an immutability '
@@ -805,7 +838,7 @@ def format_profile_command(executable, profile):
 
 def _usage_error(message=None):
     if message:
-        sys.stderr.write('kuwaken adapter: %s\n' % message)
+        sys.stderr.write('kw adapter: %s\n' % message)
     sys.stderr.write(USAGE)
     return 2
 
@@ -862,7 +895,7 @@ def _cmd_matrix(vocab, args):
     results = load_defaults(vocab)
     bad = [p for p, (report, _) in results.items() if report['state'] != 'ADAPTER_DECLARATION_VALID']
     if bad:
-        sys.stderr.write('kuwaken adapter: BLOCKED: invalid declaration(s): %s; run "adapter validate" for details.\n' % ', '.join(bad))
+        sys.stderr.write('kw adapter: BLOCKED: invalid declaration(s): %s; run "adapter validate" for details.\n' % ', '.join(bad))
         return 2
     _emit(render_matrix_json(vocab, results) if args else render_matrix(vocab, results))
     return 0
@@ -882,7 +915,7 @@ def main(argv):
         return _usage_error('list takes no arguments')
     vocab, error = load_vocabulary()
     if error:
-        sys.stderr.write('kuwaken adapter: BLOCKED: %s\n' % error)
+        sys.stderr.write('kw adapter: BLOCKED: %s\n' % error)
         return 2
     if command == 'list':
         return _cmd_list(vocab)

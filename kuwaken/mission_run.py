@@ -17,6 +17,7 @@ import signal
 import stat
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 import unicodedata
@@ -51,21 +52,22 @@ WAITING = ('AWAITING_CI', 'AWAITING_SECURITY_CHECKS', 'AWAITING_CHECKS', 'AWAITI
 GUIDED_BINDING = ' | KUWAKEN guided checks SHA256 '
 MAX_WAIT, POLL_SECONDS = 3600, 10
 USAGE = (
-    'usage: kuwaken mission prepare --checkout PATH --branch BRANCH [--repo PATH] [--start-sha SHA]\n'
-    '           [--base BRANCH] [--mission DIR] [--provider copilot|codex]\n'
-    '       kuwaken mission grant --mission-text TEXT --allow PATH [--allow PATH ...] --check NAME [--check NAME ...]\n'
+    'usage: kw mission prepare --checkout PATH --branch BRANCH [--repo PATH] [--start-sha SHA]\n'
+    '           [--base BRANCH] [--mission DIR] [--provider copilot|codex|claude|agy]\n'
+    '       kw mission grant --mission-text TEXT --allow PATH [--allow PATH ...] --check NAME [--check NAME ...]\n'
     '           [--repo PATH] [--mission DIR] [--base BRANCH] [--approver NAME] [--hours 1-168] [--attempts 1-2]\n'
-    '       kuwaken mission resume [--repo PATH] [--mission DIR] [--message LINE] [--body LINE] [--executor NAME]\n'
+    '       kw mission resume [--repo PATH] [--mission DIR] [--message LINE] [--body LINE] [--executor NAME]\n'
     '           [--wait SECONDS] [--mission-text TEXT --allow PATH --check NAME [--attempts 1-2]]\n'
-    '       kuwaken mission resume --guided --start-sha SHA --checkout NEW --branch BRANCH --base BRANCH\n'
+    '       kw mission resume --guided --start-sha SHA --checkout NEW --branch BRANCH --base BRANCH\n'
     '           --mission-text TEXT --allow PATH --check NAME (--security-check NAME | --no-security-checks)\n'
     '           [--trunk-security-check NAME ...] --verify-command TEXT [--provider codex|copilot]\n'
     '           [--repo PATH] [--wait SECONDS]\n'
-    '       kuwaken mission accept [--wait SECONDS] [--repo PATH] [--mission DIR] [--retire-branch] [--approver NAME] [--hours 1-168]\n'
+    '       kw mission accept [--wait SECONDS] [--repo PATH] [--mission DIR] [--retire-branch] [--approver NAME] [--hours 1-168]\n'
     '           [--security-check NAME ...] (required for imported delivery) [--trunk-security-check NAME ...]\n'
-    '       kuwaken mission reconcile --repo PATH --mission DIR --delivery DIR --authorization FILE --candidate SHA\n'
-    '       kuwaken mission grant --repo PATH --envelope FILE --mission DIR --approver NAME\n'
-    '       kuwaken mission status --repo PATH --mission DIR')
+    '       kw mission reconcile --repo PATH --mission DIR --delivery DIR --authorization FILE --candidate SHA\n'
+    '       kw mission grant --repo PATH --envelope FILE --mission DIR --approver NAME\n'
+    '       kw mission status --repo PATH --mission DIR')
+GRANT_VERIFICATION_CONTRACT = 'kuwaken-grant-verification/1'
 
 
 class ClosureJournal(Journal):
@@ -153,30 +155,135 @@ def default_directory(repo, branch):
     return Path(os.path.abspath(state)) / 'kuwaken' / 'missions' / key
 
 
+UNAVAILABLE_COMMAND = ('unavailable: this installation cannot be identified, so no command is printed. '
+                       'Use kw from a uv tool install')
+GUIDED_LAUNCHER_RECOVERY = ('No worker ran and nothing was delivered. Restore the installed kw (see kw doctor), then '
+                            'start a new guided run with a new --checkout path and a new Gate 1. A guided run cannot '
+                            'reuse this checkout or its grant.')
+
+
+def _isolated_import_works():
+    """True if `python -I` can import this package: it is installed in the interpreter's own site-packages. A user
+    site is invisible in isolated mode, wherever it is placed."""
+    paths = sysconfig.get_paths()
+    installed = {os.path.realpath(paths[key]) for key in ('purelib', 'platlib')}
+    return os.path.dirname(os.path.dirname(os.path.realpath(__file__))) in installed
+
+
 def _program():
-    """The launcher that was actually invoked, so a printed command runs without PATH changes."""
-    invoked = sys.argv[0] if sys.argv else ''
-    if os.path.basename(invoked) in ('kuwaken', 'ai-sdlc', 'forgi') and os.path.isfile(invoked):
-        return shlex.quote(os.path.abspath(invoked))
-    if invoked.endswith(os.path.join('kuwaken', '__main__.py')):
-        return shlex.quote(sys.executable) + ' -m kuwaken'
-    return 'kuwaken'
+    """How a printed next command starts: the identified kw launcher, else (unsupported layouts only) this
+    interpreter running the package, else nothing. argv[0] and PATH are never consulted."""
+    from .cli import _display_safe, _resolve_kuwaken_bin, _source_tree
+
+    launcher = _resolve_kuwaken_bin()
+    if launcher:
+        return shlex.quote(launcher)
+    python = sys.executable
+    if not python or not os.path.isabs(python) or not _display_safe(python) or not python.isprintable():
+        return None
+    if _source_tree():  # a checkout is not installed, so the command names where to import it from
+        return 'PYTHONPATH=%s %s -B -m kuwaken' % (
+            shlex.quote(str(Path(__file__).resolve().parents[1])), shlex.quote(python))
+    if os.environ.get('PYTHONHOME'):  # -I ignores it, so the printed command could import something else or nothing
+        return None
+    return shlex.quote(python) + ' -I -m kuwaken' if _isolated_import_works() else None
 
 
 def command(action, repo, directory):
-    return '%s mission %s --repo %s --mission %s' % (_program(), action, shlex.quote(str(repo)),
+    program = _program()
+    if program is None:
+        return UNAVAILABLE_COMMAND
+    return '%s mission %s --repo %s --mission %s' % (program, action, shlex.quote(str(repo)),
                                                      shlex.quote(str(directory)))
 
 
-def grant_command(repo, directory, text, allowed, checks, attempts=None):
+def grant_command(repo, directory, text, allowed, checks, attempts=None, base=None, approver=None, hours=None):
     """The complete Gate 1 command for the owner's terminal, from facts the caller supplied."""
+    if _program() is None:
+        return UNAVAILABLE_COMMAND
     parts = [command('grant', repo, directory), '--mission-text', shlex.quote(text)]
     for flag, values in (('--allow', allowed), ('--check', checks)):
         for value in values:
             parts += [flag, shlex.quote(value)]
-    if attempts is not None:
-        parts += ['--attempts', shlex.quote(attempts)]
+    for flag, value in (('--attempts', attempts), ('--base', base), ('--approver', approver), ('--hours', hours)):
+        if value is not None:
+            parts += [flag, shlex.quote(value)]
     return ' '.join(parts)
+
+
+def _untracked_recovery(repo, directory, facts):
+    """(a read-only command listing exactly what admission refuses, the steps that follow). Nothing is run here."""
+    git, quoted = 'git -C ' + shlex.quote(str(repo)), shlex.quote(str(repo))
+    listing = git + ' -c core.excludesFile=/dev/null ls-files --others --exclude-standard'
+    steps = [
+        'Untracked files are outside the grant. Delivery does not read your global ignore file, so plain `git status` '
+        'may not show them. Nothing was granted or excluded. Next lists them.',
+        'To see which rule hides one: %s check-ignore -v --no-index -- PATH' % git,
+        'Move each one out of the checkout to a place you choose, or, only for a file you created on purpose such as '
+        'native provider configuration, add its exact path to %s/.git/info/exclude (this repository only, never a whole '
+        'provider directory). KUWAKEN may not detect later changes to an excluded file; this is not a security '
+        'boundary.' % repo]
+    if _program() is None:
+        return listing, steps + ['No usable kw installation was identified, so no command is printed. See `kw doctor`, '
+                                 'then run Gate 1 again.']
+    if not d.present(directory / 'baseline.json'):
+        return listing, steps + ['Then run Gate 1 again:', 'Run: ' + grant_command(repo, directory, *facts)]
+    # A prepared mission's baseline predates the change above. Capture another in a new folder and grant in that one.
+    try:
+        tracked = _git(repo, 'status', '--porcelain', '--untracked-files=no', '-z')
+        others = [path for path in _git(repo, '-c', 'core.excludesFile=' + os.devnull, 'ls-files', '--others',
+                                        '--exclude-standard', '-z').split('\0') if path]
+    except (d.Rejected, ValueError):
+        tracked, others = 'unreadable', []
+    if tracked:
+        return listing, steps + [
+            'Tracked files in this checkout are modified, so a new baseline cannot be captured here and no command is '
+            'printed. Keep this checkout as it is, prepare a new one with `kw mission prepare`, and move your work '
+            'into it yourself.']
+    fresh = _unused_mission_directory(repo, directory)
+    prepare_words = [_program(), 'mission prepare --checkout', quoted]
+    with contextlib.suppress(d.Rejected):
+        prepare_words += ['--branch', shlex.quote(_branch(repo)),
+                          '--start-sha', _line(repo, 'rev-parse', '--verify', 'HEAD')]
+    if facts[4] is not None:
+        prepare_words += ['--base', shlex.quote(facts[4])]
+    prepare_words += ['--mission', shlex.quote(str(fresh))]
+    # Files inside the grant stay yours, but a baseline is only captured over a clean checkout: set them aside and back.
+    kept = [path for path in others if _covered(path.rstrip('/'), facts[1]) or _covered(path, facts[1])]
+    aside = fresh.with_name(fresh.name + '-aside')
+    out, back = [], []
+    if kept:
+        out.append('Run: mkdir -m 700 -p %s && mkdir -m 700 %s' % (shlex.quote(str(aside.parent)),
+                                                                   shlex.quote(str(aside))))
+    for path in kept:
+        here, there = repo / path.rstrip('/'), aside / path.rstrip('/')
+        source, target = shlex.quote(str(here)), shlex.quote(str(there))
+        out.append('Run: mkdir -p %s && test ! -e %s && test ! -L %s && mv %s %s' % (
+            shlex.quote(str(there.parent)), target, target, source, target))
+        back.append('Run: mkdir -p %s && test ! -e %s && test ! -L %s && mv %s %s' % (
+            shlex.quote(str(here.parent)), source, source, target, source))
+    return listing, steps + [
+        'This mission\'s baseline was captured before that change, so capture a new one. After the files above are '
+        'dealt with, run these commands in order from the clone this checkout was prepared from, which must still be '
+        'at the same commit:' + (' Your untracked files inside the grant are moved to %s and back; nothing is '
+                                 'overwritten or deleted.' % aside if kept else ''),
+        *out,
+        'Run: mkdir -m 700 -p ' + shlex.quote(str(fresh)),
+        'Run: ' + ' '.join(prepare_words),
+        *back,
+        'Run: ' + grant_command(repo, fresh, *facts)]
+
+
+def _unused_mission_directory(repo, directory):
+    """A private-folder name that does not exist yet. An explicit folder may not sit beside the default ones."""
+    parent = directory.parent
+    with contextlib.suppress(d.Rejected):
+        if parent == default_directory(repo, _branch(repo)).parent:
+            parent = parent.parent / 'recovery'
+    number = 2
+    while d.present(parent / ('%s-%d' % (directory.name, number))):
+        number += 1
+    return parent / ('%s-%d' % (directory.name, number))
 
 
 def _names(attempt):
@@ -1469,7 +1576,206 @@ def _verify_guided(repo, directory, gate1, context):
               and declaration.get('required_verification') == context['verification']
               and all(path in gate1['allowed_paths'] for path in declaration.get('allowed_sensitive_paths', [])),
               'GUIDED_RESULT_SCOPE_MISMATCH')
+    _require_declared_scope(declaration, gate1, 'GUIDED_RESULT_SCOPE_MISMATCH')
+    _require_reconciled(repo, gate1, declaration, baseline)
     _scope_command('verify', repo, directory, result=result, baseline_record=directory / 'baseline.json')
+
+
+# ---- grant-bound scope ----
+# The grant, not the result file, says what may change, and the files are compared here without Git configuration,
+# attributes, filters or index flags deciding what counts as a change.
+
+def _strings(value):
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _literal(path):
+    return path.isprintable() and not any(char in path for char in '*?\\')
+
+
+def _covered(path, allowed):
+    """Exact path, or anything below an entry that ends with '/'. Entries are never patterns."""
+    return any(path == item or (item.endswith('/') and path.startswith(item)) for item in allowed)
+
+
+def _require_declared_scope(declaration, gate1, code):
+    """The result file repeats the grant's scope and widens it nowhere."""
+    allowed = gate1['allowed_paths']
+    d.require(all(_literal(item) for item in allowed), 'GRANT_PATH_NOT_LITERAL')
+    declared, sensitive = declaration.get('allowed_paths'), declaration.get('allowed_sensitive_paths', [])
+    d.require(declaration.get('baseline_sha') == gate1['base_sha'] and _strings(declared)
+              and sorted(declared) == sorted(allowed) and _strings(sensitive)
+              and all(_literal(item) and _covered(item, allowed) for item in sensitive), code)
+    d.require(declaration.get('ignorable_paths', []) == [], 'RESULT_IGNORABLE_PATHS')
+
+
+def _tree(repo, revision):
+    entries = {}
+    for item in _git(repo, 'ls-tree', '-r', '-z', '--full-tree', revision).split('\0'):
+        if item:
+            head, path = item.split('\t', 1)
+            mode, _, oid = head.split()
+            entries[path] = (mode, oid)
+    return entries
+
+
+def _file_differs(repo, path, mode, oid):
+    """True unless the working file holds exactly the recorded bytes, kind and owner executable bit."""
+    current = repo
+    try:
+        for part in path.split('/')[:-1]:
+            current = current / part
+            if not stat.S_ISDIR(os.lstat(str(current)).st_mode):
+                return True
+        info = os.lstat(str(repo / path))
+        if mode == '120000':
+            if not stat.S_ISLNK(info.st_mode):
+                return True
+            data = os.fsencode(os.readlink(str(repo / path)))
+        else:
+            if not stat.S_ISREG(info.st_mode) or bool(info.st_mode & stat.S_IXUSR) != (mode == '100755'):
+                return True
+            data = (repo / path).read_bytes()
+    except FileNotFoundError:
+        return True
+    return hashlib.new('sha1' if len(oid) == 40 else 'sha256', b'blob %d\0' % len(data) + data).hexdigest() != oid
+
+
+def _changed_since(repo, base, ignored):
+    """Every path that differs from `base` in HEAD, the index or the files, and every untracked path not already
+    ignored when the baseline was captured. Line-ending or filter conversion counts as a difference."""
+    recorded = _tree(repo, base)
+    d.require(all(mode != '160000' for mode, _ in recorded.values()), 'GRANT_SUBMODULES_UNSUPPORTED')
+    changed, index = set(), {}
+    for item in _git(repo, 'ls-files', '-s', '-z').split('\0'):
+        if item:
+            head, path = item.split('\t', 1)
+            mode, oid, stage = head.split()
+            index[path] = (mode, oid)
+            if stage != '0':
+                changed.add(path)
+    for other in (_tree(repo, 'HEAD'), index):
+        changed.update(path for path in set(recorded) | set(other) if recorded.get(path) != other.get(path))
+    changed.update(path for path, entry in recorded.items() if _file_differs(repo, path, *entry))
+    # Enumerate every untracked file with ignoreCase off and no ignore filtering so newly ignored files
+    # (including case-variants under core.ignorecase=true or nested .gitignore rules) cannot hide.
+    untracked = _git(repo, '-c', 'core.ignoreCase=false', '-c', 'core.untrackedCache=false', 'ls-files', '-o', '-z')
+    changed.update(path for path in untracked.split('\0') if path and path not in ignored)
+    return sorted(changed)
+
+
+class _Unreconciled(d.Rejected):
+    def __init__(self, reasons, paths):
+        super().__init__(reasons[0])
+        self.reasons, self.paths = reasons, paths
+
+
+def _require_reconciled(repo, gate1, declaration, baseline):
+    """Every change since the granted start commit is inside the grant and named by the result."""
+    d.require(not baseline.get('baseline_ignored_truncated') and _strings(baseline.get('baseline_ignored_paths')),
+              'BASELINE_IGNORED_UNAVAILABLE')
+    changed = _changed_since(repo, gate1['base_sha'], set(baseline['baseline_ignored_paths']))
+    reported = declaration.get('modified_paths')
+    reported = set(reported) if _strings(reported) else set()
+    outside = [path for path in changed if not _covered(path, gate1['allowed_paths'])]
+    unreported = [path for path in changed if path not in reported]
+    reasons = ['CHANGE_OUTSIDE_GRANT'] * bool(outside) + ['CHANGE_NOT_REPORTED'] * bool(unreported)
+    if reasons:
+        raise _Unreconciled(reasons, sorted(set(outside + unreported)))
+    return changed
+
+
+def _require_live_binding(repo, held):
+    """The grant is unexpired and this is the checkout it was recorded for. Commits after the start are expected."""
+    held._live()
+    gate1 = held.grant
+    origin = _line(repo, 'config', '--local', '--get', 'remote.origin.url')
+    d.require((repo / '.git').is_dir() and not (repo / '.git').is_symlink()
+              and _line(repo, 'rev-parse', '--show-toplevel') == str(repo)
+              and _branch(repo) == gate1['branch'] and origin.removesuffix('.git') == gate1['repository'],
+              'GRANT_REPOSITORY_MISMATCH')
+    try:
+        _git(repo, 'merge-base', '--is-ancestor', gate1['base_sha'], 'HEAD')
+    except d.Rejected:
+        raise d.Rejected('GRANT_REPOSITORY_MISMATCH') from None
+
+
+def _grant_verification(repo, directory, result):
+    from .cli import VERIFIER
+
+    with m.Mission(repo, directory) as held:
+        _require_live_binding(repo, held)
+        gate1 = held.grant
+        d.require(all(_literal(item) for item in gate1['allowed_paths']), 'GRANT_PATH_NOT_LITERAL')
+        d.require(d.present(result), 'RESULT_MISSING')
+        d.safe_path(result)
+        d.require(stat.S_ISREG(result.lstat().st_mode) and repo not in result.parents, 'RESULT_UNSAFE')
+        declared_bytes = d.read(result)
+        declaration = d.load(result)
+        d.require(isinstance(declaration, dict), 'RESULT_UNSAFE')
+        record = directory / 'baseline.json'
+        d.require(d.present(record), 'BASELINE_MISSING')
+        baseline = _verify_existing_baseline(record, gate1['base_sha'])
+        _require_declared_scope(declaration, gate1, 'RESULT_SCOPE_MISMATCH')
+        changed = _require_reconciled(repo, gate1, declaration, baseline)
+        done = subprocess.run([sys.executable, '-I', '-B', str(VERIFIER), 'verify', '--repo', str(repo), '--result',
+                               str(result), '--baseline-record', str(record), '--format', 'json'],
+                              cwd=str(directory), stdin=subprocess.DEVNULL, capture_output=True, timeout=300,
+                              check=False)
+        report = json.loads(done.stdout.decode('utf-8'))
+        if done.returncode != 0 or report.get('status') != 'PASS':
+            failure = _Unreconciled(['VERIFIER_NOT_PASS'], [])
+            failure.verifier = report.get('failure_reasons', [])
+            raise failure
+        d.require(d.read(result) == declared_bytes, 'RESULT_CHANGED')
+        _require_live_binding(repo, held)
+        return dict(report, contract=GRANT_VERIFICATION_CONTRACT, reasons=[], changed_paths=changed,
+                    grant_sha256=gate1['digest'], head=_line(repo, 'rev-parse', '--verify', 'HEAD'),
+                    head_tree=_line(repo, 'rev-parse', '--verify', 'HEAD^{tree}'))
+
+
+def verify_main(argv):
+    """`kw verify --mission DIR`: PASS (exit 0) only when every check holds, otherwise BLOCKED (exit 2)."""
+    import argparse
+
+    parser = argparse.ArgumentParser(prog='kw verify', allow_abbrev=False,
+                                     description='Verify a change against the persisted mission grant.')
+    parser.add_argument('--repo', required=True)
+    parser.add_argument('--result', required=True)
+    parser.add_argument('--mission', required=True, help='mission folder holding grant.json and baseline.json')
+    parser.add_argument('--format', choices=('json', 'summary'), default='json')
+    parser.add_argument('--out', help='also write the JSON report to a NEW file outside the repository')
+    args = parser.parse_args(argv)
+    repo = None
+    try:
+        repo, directory = d.safe_path(args.repo), d.safe_path(args.mission)
+        report = _grant_verification(repo, directory, Path(os.path.abspath(args.result)))
+    except (d.Rejected, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        reasons = getattr(exc, 'reasons', [str(exc) if isinstance(exc, d.Rejected) else 'VERIFICATION_ERROR'])
+        report = dict(contract=GRANT_VERIFICATION_CONTRACT, status='BLOCKED', reasons=reasons,
+                      paths=getattr(exc, 'paths', []), verifier_failure_reasons=getattr(exc, 'verifier', []))
+    if args.out:
+        out = Path(os.path.realpath(args.out))
+        try:
+            if repo is None or repo == out or repo in out.parents:
+                raise OSError('the report must be outside the repository')
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
+            with os.fdopen(os.open(args.out, flags, 0o600), 'w', encoding='utf-8') as stream:
+                stream.write(json.dumps(report, indent=2, sort_keys=True) + '\n')
+        except OSError:
+            report = dict(contract=GRANT_VERIFICATION_CONTRACT, status='BLOCKED', reasons=['OUTPUT_UNSAFE'], paths=[])
+    if args.format == 'summary':
+        lines = ['Grant-bound verification: %s' % report['status']]
+        lines += ['reason: ' + reason for reason in report['reasons']]
+        lines += ['path: ' + ascii(path) for path in report.get('paths') or report.get('changed_paths', [])]
+        if report['status'] == 'PASS':
+            lines.append('head: ' + report['head'])
+            lines.append('head tree: ' + report['head_tree'])
+            lines.append('grant sha256: ' + report['grant_sha256'])
+        print('\n'.join(lines))
+    else:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    return 0 if report['status'] == 'PASS' else 2
 
 
 def _codex_config(exe, repo, env):
@@ -1892,9 +2198,10 @@ def run_verify_runner(expected_runner, expected_mission, expected_repo, expected
 
 def _run_guided_worker(repo, directory, captured, executable, verification, provider='codex'):
     from . import adapters
-    from .cli import _native_invocation, _resolve_profile, _usage_fingerprint
+    from .cli import _confirm_launch, _native_invocation, _resolve_profile, _usage_fingerprint
 
-    d.require(provider in adapters.SUPPORTED_PROFILE_PROVIDERS, 'USAGE')
+    d.require(provider in adapters.GUIDED_PROVIDERS, 'USAGE')
+    _require_launcher()  # it may have gone while the owner was at the Gate 1 prompt; record no worker then
     baseline, worker = directory / 'baseline.json', directory / 'worker'
     d.require(not d.present(worker), 'GUIDED_WORKER_ALREADY_RAN')
     if provider == 'copilot':
@@ -1954,6 +2261,7 @@ def _run_guided_worker(repo, directory, captured, executable, verification, prov
                                        ('--output-format', 'json', '-p', prompt))
         log_path = worker / 'copilot.jsonl'
 
+    _confirm_launch(provider, repo, profile, meta[1] if provider == 'codex' else None)
     started = time.monotonic()
     with os.fdopen(os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as log:
         with subprocess.Popen(argv, cwd=repo, env=env, stdin=subprocess.DEVNULL, stdout=log, start_new_session=True) as worker_process:
@@ -1990,16 +2298,24 @@ def _run_guided_worker(repo, directory, captured, executable, verification, prov
     d.require(exit_code == 0, 'GUIDED_WORKER_FAILED')
 
 
+def _require_launcher():
+    """The guided worker is a native session: refuse before any checkout or grant is created."""
+    from .cli import _resolve_kuwaken_bin
+    d.require(_resolve_kuwaken_bin() is not None, 'LAUNCHER_NOT_IDENTIFIED')
+
+
 def _guided(repo, directory, values, seconds):
     from . import adapters
+    from .cli import _native_executable
 
     provider = values.get('--provider', 'codex')
-    d.require(provider in adapters.SUPPORTED_PROFILE_PROVIDERS, 'USAGE')
+    d.require(provider in adapters.GUIDED_PROVIDERS, 'USAGE')
+    _require_launcher()
     checks = dict(security_checks=sorted(set(values['--security-check'])),
                   verification=list(dict.fromkeys(values['--verify-command'])))
     if values['--trunk-security-check']:
         checks['trunk_security_checks'] = sorted(set(values['--trunk-security-check']))
-    executable = shutil.which(provider)
+    executable = _native_executable(provider)
     d.require(executable is not None, 'CODEX_UNAVAILABLE' if provider == 'codex' else 'COPILOT_UNAVAILABLE')
     if provider == 'copilot':
         parsed_checks = _parse_verify_commands(checks['verification'])
@@ -2146,12 +2462,15 @@ def _lines(result, directory, failure):
         decision = 'Edit authorized paths and verify locally before running mission resume --message'
     lines.append('Decision:     %s' % (decision or 'none'))
     lines.append('Next:         %s' % (result.get('next') or 'none'))
+    steps = result.get('recovery') or []
+    for step in [steps] if isinstance(steps, str) else steps:
+        lines.append('Recovery:     %s' % step)
     return lines
 
 
 def render(result, directory, failure=None):
     try:
-        return '\n'.join(_printable(line) if line.startswith('Next:') else _printable(line)[:400]
+        return '\n'.join(_printable(line) if line.startswith(('Next:', 'Recovery:')) else _printable(line)[:400]
                          for line in _lines(result, directory, failure))
     except Exception:
         return 'KUWAKEN mission: summary unavailable; the JSON result is authoritative'
@@ -2206,7 +2525,8 @@ def main(argv):
                                          '--attempts'), ('--allow', '--check'))
             d.require('--mission-text' in values and values['--allow'], 'USAGE')
             given = (values.get('--mission-text'), values['--allow'], values['--check'])
-            facts = given + (values.get('--attempts'),) if all(given) else None
+            facts = given + tuple(values.get(flag) for flag in ('--attempts', '--base', '--approver', '--hours')) \
+                if all(given) else None
         elif action == 'reconcile':
             values = _options(argv[1:], ('--repo', '--mission', '--delivery', '--authorization', '--candidate'))
         elif action == 'resume':
@@ -2222,7 +2542,7 @@ def main(argv):
                                                             '--verify-command')), 'USAGE')
                 if '--provider' in values:
                     from . import adapters
-                    d.require(values['--provider'] in adapters.SUPPORTED_PROFILE_PROVIDERS, 'USAGE')
+                    d.require(values['--provider'] in adapters.GUIDED_PROVIDERS, 'USAGE')
                 d.require(all(d.text(value) for key in ('--security-check', '--trunk-security-check',
                                                         '--verify-command') for value in values[key]), 'USAGE')
                 d.require(bool(values['--security-check']) != bool(values.get('--no-security-checks')), 'USAGE')
@@ -2245,6 +2565,7 @@ def main(argv):
             if values.get('--provider', 'codex') == 'copilot':
                 _parse_verify_commands(values['--verify-command'])
             target = Path(values['--checkout']).expanduser().absolute()
+            _require_launcher()
             _guided_checkout(repo, target, values['--start-sha'], values['--branch'], values['--base'])
             repo = target
             directory = values.get('--mission')
@@ -2297,7 +2618,9 @@ def main(argv):
         if action == 'grant':
             unsafe = {'UNSAFE_PATH', 'JOURNAL_INSIDE_REPOSITORY', 'JOURNAL_OUTSIDE_REPOSITORIES_REQUIRED',
                       'NATIVE_PRIVATE_JOURNAL_REQUIRED'}
-            if not (unsafe & set(result['reasons'])) and d.present(directory / 'grant.json'):
+            if facts and result['reasons'] == ['UNTRACKED_OUTSIDE_SCOPE']:
+                result['next'], result['recovery'] = _untracked_recovery(repo, directory, facts)
+            elif not (unsafe & set(result['reasons'])) and d.present(directory / 'grant.json'):
                 result['next'] = command('resume', repo, directory)
             elif facts:
                 target = directory
@@ -2305,6 +2628,9 @@ def main(argv):
                     with contextlib.suppress(d.Rejected):
                         target = default_directory(repo, _branch(repo))
                 result['next'] = grant_command(repo, target, *facts)
+        elif guided and result['reasons'] == ['LAUNCHER_NOT_IDENTIFIED']:
+            if d.present(directory / 'grant.json'):  # no command is valid from here: state the prerequisite
+                result['recovery'] = GUIDED_LAUNCHER_RECOVERY
         elif not guided or d.present(directory / 'context.json'):
             pending_accept = action == 'accept' or guided and result['reasons'] == ['APPROVAL_REQUIRED']
             again = 'accept' if pending_accept and not d.present(directory / 'acceptance.json') else 'resume'

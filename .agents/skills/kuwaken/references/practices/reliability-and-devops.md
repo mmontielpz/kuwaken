@@ -25,4 +25,4 @@ Track and minimize **Change Fail Rate**, **Deployment Rework Rate**, **Lead Time
 
 - Two-build SHA-256 comparison log for distribution artifacts.
 - Isolated environment install/upgrade/rollback logs.
-- Green required CI checks (including `ci-gate`) on the exact candidate SHA, plus experience/measurement capture via `forgi experience` and `forgi measure`.
+- Green required CI checks (including `ci-gate`) on the exact candidate SHA, plus experience/measurement capture via `kw experience` and `kw measure`.

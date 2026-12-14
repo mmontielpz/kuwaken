@@ -1,6 +1,7 @@
 """Distribution checks: the wheel must carry everything `init` needs, and the CLI must be discoverable."""
 
 import ast
+import base64
 import hashlib
 import importlib.util
 import json
@@ -9,6 +10,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -104,6 +106,24 @@ def installed_product_checks(python, cli, scratch):
     check.assertEqual(list(evidence.iterdir()), [])
 
 
+def stand_in_wheel(folder):
+    """A wheel of the checkout's modules, written without a build backend. The installer generates `kw` from it."""
+    info = 'kuwaken-2.0.0a1.dist-info/'
+    files = {'kuwaken/' + p.name: p.read_bytes() for p in sorted((ROOT / 'kuwaken').glob('*.py'))}
+    files[info + 'METADATA'] = b'Metadata-Version: 2.1\nName: kuwaken\nVersion: 2.0.0a1\n'
+    files[info + 'WHEEL'] = b'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n'
+    files[info + 'entry_points.txt'] = b'[console_scripts]\nkw = kuwaken.cli:main\n'
+    record = ''.join('%s,sha256=%s,%d\n' % (
+        name, base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip('='), len(data))
+        for name, data in files.items())
+    files[info + 'RECORD'] = (record + info + 'RECORD,,\n').encode()
+    wheel = folder / 'kuwaken-2.0.0a1-py3-none-any.whl'
+    with zipfile.ZipFile(wheel, 'w') as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    return wheel
+
+
 def install_reviewed_wheel(python, wheel, expected_digest, env, destination):
     if sha256(wheel) != expected_digest:
         raise ValueError('unexpected wheel SHA-256: %s' % wheel.name)
@@ -155,7 +175,9 @@ def verify_release_artifacts(output, reference_source, expected_wheel_digest):
         virtualenv = Path(tmp) / 'venv'
         venv.EnvBuilder(with_pip=True).create(virtualenv)
         python = virtualenv / 'bin/python'
-        cli = virtualenv / 'bin/kuwaken'
+        cli = virtualenv / 'bin/kw'
+        current_cli = {}
+        foreign = virtualenv / 'bin/kuwaken-unrelated'
         package = Path(subprocess.check_output([str(python), '-I', '-c',
                        'import sysconfig; print(sysconfig.get_path("purelib"))'], text=True).strip()) / 'kuwaken'
 
@@ -172,6 +194,8 @@ def verify_release_artifacts(output, reference_source, expected_wheel_digest):
 
         def skill_files():
             return {p.relative_to(skill).as_posix(): sha256(p) for p in skill.rglob('*') if p.is_file()}
+
+        foreign.write_text('not ours\n', encoding='utf-8')
 
         def install(artifact, source):
             # The reference is a locally built test fixture, not the authenticated ST-03 wheel. It predates the
@@ -190,11 +214,18 @@ def verify_release_artifacts(output, reference_source, expected_wheel_digest):
             check.assertEqual({p.relative_to(installed).as_posix() for p in installed.rglob('*') if p.is_file()},
                               set(expected_resources))
             check.assertEqual(sha256(installed / 'scripts/verify_scope.py'), FROZEN_VERIFIER)
-            for name in ('kuwaken', 'ai-sdlc', 'forgi'):
+            # Each artifact exposes exactly its own entry points; upgrade removes the old ones and rollback restores.
+            table = (source / 'pyproject.toml').read_text(encoding='utf-8').split('[project.scripts]\n', 1)[1]
+            declared = [row.split('=')[0].strip() for row in table.split('\n[', 1)[0].split('\n') if '=' in row]
+            for name in ('kw', 'kuwaken', 'ai-sdlc', 'forgi'):
+                check.assertEqual(cli.with_name(name).exists(), name in declared, name)
+            for name in declared:
                 subprocess.run([str(cli.with_name(name)), '--version'], env=env, cwd=project, check=True)
+            check.assertEqual(foreign.read_text(), 'not ours\n', 'an unrelated executable changed')
+            current_cli['path'] = cli.with_name('kw' if 'kw' in declared else declared[0])
 
         def init(action):
-            subprocess.run([str(cli), 'init', *target, action], env=env, cwd=project, check=True)
+            subprocess.run([str(current_cli['path']), 'init', *target, action], env=env, cwd=project, check=True)
 
         def bundled(source):
             manifest = json.loads((source / 'distribution-manifest.json').read_text())['project']
@@ -214,7 +245,7 @@ def verify_release_artifacts(output, reference_source, expected_wheel_digest):
             install(artifact, source)
             if changed:
                 before = skill_files()
-                refused = subprocess.run([str(cli), 'init', *target, '--check'], env=env, cwd=project,
+                refused = subprocess.run([str(current_cli['path']), 'init', *target, '--check'], env=env, cwd=project,
                                          capture_output=True, text=True)
                 check.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
                 check.assertIn('reason=' + conflict, refused.stdout + refused.stderr)
@@ -231,7 +262,7 @@ def verify_release_artifacts(output, reference_source, expected_wheel_digest):
         record['files'][sorted(record['files'])[0]] = 'f' * 64
         manifest.write_text(json.dumps(record), encoding='utf-8')
         before = skill_files()
-        refused = subprocess.run([str(cli), 'init', *target, '--check'], env=env, cwd=project,
+        refused = subprocess.run([str(current_cli['path']), 'init', *target, '--check'], env=env, cwd=project,
                                  capture_output=True, text=True)
         check.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
         check.assertIn('reason=installation_version_conflict', refused.stdout + refused.stderr)
@@ -240,8 +271,8 @@ def verify_release_artifacts(output, reference_source, expected_wheel_digest):
         manifest.write_bytes(original)
         init('--check')
 
-        installed_product_checks(python, cli, tempfile.mkdtemp(dir=tmp))
-        subprocess.run([str(cli), 'init', *target, '--uninstall'], env=env, cwd=project, check=True)
+        installed_product_checks(python, current_cli['path'], tempfile.mkdtemp(dir=tmp))
+        subprocess.run([str(current_cli['path']), 'init', *target, '--uninstall'], env=env, cwd=project, check=True)
         subprocess.run([str(python), '-I', '-B', '-m', 'pip', '--isolated', '--disable-pip-version-check',
                         'uninstall', '--yes', 'kuwaken'], env=env, cwd=project, check=True)
         check.assertFalse(cli.exists())
@@ -321,17 +352,102 @@ class VersionAndSkillTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertTrue(done.stdout.startswith(f'kuwaken {kuwaken.__version__} '), done.stdout)
 
-    def test_forgi_distribution_and_dual_cli_entrypoints(self):
+    def test_distribution_keeps_its_name_and_exposes_only_kw(self):
         pyproject = (ROOT / 'pyproject.toml').read_text(encoding='utf-8')
         self.assertIn('name = "kuwaken"', pyproject)
-        self.assertIn('forgi = "kuwaken.cli:main"', pyproject)
-        self.assertIn('ai-sdlc = "kuwaken.cli:main"', pyproject)
+        self.assertIn('[project.scripts]\nkw = "kuwaken.cli:main"\n\n', pyproject)
 
     def test_skill_names_the_cli_and_forbids_self_install(self):
         skill = (ROOT / installer.SKILL / 'SKILL.md').read_text(encoding='utf-8')
-        for needle in ('ai-sdlc doctor', 'matching offline wheel', 'Do not install packages',
+        for needle in ('kw doctor', 'matching offline wheel', 'Do not install packages',
                        'result-template', 'init --repo . --check'):
             self.assertIn(needle, skill)
+
+    def test_real_installers_layouts_are_accepted_only_when_they_run(self):
+        """Real pip and uv console scripts, executed by the real shell and kernel. Accepted implies runnable."""
+        with tempfile.TemporaryDirectory(prefix='kuwaken-launch-') as tmp:
+            tmp = Path(tmp).resolve()
+            wheel = stand_in_wheel(tmp)
+            env = {k: v for k, v in os.environ.items() if not k.startswith(('PIP_', 'PYTHON', 'UV_'))}
+            env.update(HOME=str(tmp / 'home'), PYTHONDONTWRITEBYTECODE='1')
+            long = 'l' * 200
+
+            def run(args, **kwargs):
+                return subprocess.run([str(a) for a in args], cwd=str(tmp), capture_output=True, text=True,
+                                      timeout=120, env=dict(env, **kwargs.pop('extra', {})))
+
+            def verdict(python, **kwargs):
+                done = run([python, '-I', '-c', 'from kuwaken import cli; print(cli._resolve_launcher()[1] or "OK")'],
+                           **kwargs)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                return done.stdout.strip()
+
+            def runs(launcher):
+                try:
+                    done = run([launcher, '--version'])
+                except OSError:
+                    return False
+                return done.returncode == 0 and done.stdout.startswith('kuwaken ')
+
+            def pip_environment(folder):
+                venv.EnvBuilder(with_pip=True).create(folder)
+                done = run([folder / 'bin/python', '-I', '-m', 'pip', 'install', '--no-index', '--no-deps',
+                            '--isolated', '--disable-pip-version-check', wheel])
+                self.assertEqual(done.returncode, 0, done.stderr[-600:])
+                return folder
+
+            def check(python, launcher, expected):
+                got = verdict(python)
+                if expected == 'accept':
+                    self.assertEqual(got, 'OK')
+                    self.assertTrue(runs(launcher), launcher.read_text()[:300])
+                else:
+                    self.assertIn(expected, got)
+
+            form = 'unsupported launcher form'
+            pip = {'plain': 'accept', 'a b': 'accept', 'd$KW': 'accept', 'd$KW x': form, "it's": 'accept',
+                   "it's x": 'accept', 'b\\s x': form, 'tick`x y': form, long: 'accept', long[:180] + '$KW': form,
+                   '(p)' + long[:180]: form}
+            for number, (name, expected) in enumerate(pip.items()):
+                with self.subTest(installer='pip', layout=name[:20] + str(len(name))):
+                    where = pip_environment(tmp / 'pip' / str(number) / name / 'env')
+                    check(where / 'bin/python', where / 'bin/kw', expected)
+            if shutil.which('uv'):
+                uv = {'plain': 'accept', 'a b': 'accept', 'd$KW x': 'accept', "it's x": 'accept', 'b\\s x': form,
+                      long: 'accept', long[:180] + '$KW': 'accept'}
+                for number, (name, expected) in enumerate(uv.items()):
+                    with self.subTest(installer='uv', layout=name[:20] + str(len(name))):
+                        folder = tmp / 'uv' / str(number) / name
+                        done = run(['uv', 'tool', 'install', '--offline', '--python', sys.executable, wheel],
+                                   extra={'UV_TOOL_DIR': str(folder / 'tools'), 'UV_TOOL_BIN_DIR': str(folder / 'bin'),
+                                          'UV_CACHE_DIR': str(tmp / 'uvcache'), 'UV_PYTHON_DOWNLOADS': 'never'})
+                        self.assertEqual(done.returncode, 0, done.stderr[-600:])
+                        where = folder / 'tools' / 'kuwaken'
+                        check(where / 'bin/python', where / 'bin/kw', expected)
+
+            where = pip_environment(tmp / 'owned' / 'env')
+            launcher, python = where / 'bin/kw', where / 'bin/python'
+            original = launcher.read_bytes()
+            body = original.split(b'\n', 1)[1]
+            other = pip_environment(tmp / 'other' / 'env')
+            changed = 'differs from the script the installer recorded'
+            for label, data in {'copied from another installation': (other / 'bin/kw').read_bytes(),
+                                'edited body': original + b'print(1)\n',
+                                'foreign body': original.split(b'\n', 1)[0] + b'\nfrom kuwaken.cli import main\n',
+                                'missing interpreter': b'#!/missing/python\n' + body,
+                                'wrong interpreter': b'#!' + bytes(other / 'bin/python') + b'\n' + body}.items():
+                with self.subTest(label):
+                    launcher.write_bytes(data)
+                    expected = 'does not run' if label == 'missing interpreter' else changed
+                    got = verdict(python)
+                    self.assertNotEqual(got, 'OK')
+                    self.assertTrue(expected in got or changed in got, got)
+            launcher.write_bytes(original)
+            self.assertEqual(verdict(python), 'OK')
+            record, = where.glob('lib/python*/site-packages/kuwaken-*.dist-info/RECORD')
+            record.write_text(''.join(line if '/kw,' not in line else line.split(',')[0] + ',,\n'
+                                      for line in record.read_text().splitlines(True)))
+            self.assertIn('unsupported layout', verdict(python))
 
     def test_quickstart_documents_offline_wheel_install(self):
         guide = (ROOT / 'docs' / 'QUICKSTART.md').read_text(encoding='utf-8')
@@ -366,6 +482,15 @@ class VersionAndSkillTests(unittest.TestCase):
             self.assertNotEqual(install(documented.split(' --hash=')[0]).returncode, 0)
             accepted = install(documented.replace('<recorded-digest>', sha256(wheel)))
             self.assertEqual(accepted.returncode, 0, accepted.stderr[-600:])
+
+    def test_documented_grant_check_is_the_command_not_a_manual_comparison(self):
+        guide = (ROOT / 'docs' / 'QUICKSTART.md').read_text(encoding='utf-8')
+        self.assertNotIn('Compare the change with your grant', guide)
+        self.assertNotIn('entries are outside the grant', guide)
+        self.assertRegex(guide, r'kw verify --repo \S+ --result \S+ --mission ')
+        self.assertIn('uv tool install', guide)
+        self.assertIn('choose a new folder', guide)  # the pip environment must not already exist
+        self.assertNotIn('grep -qx', guide)
 
     def test_quickstart_documents_the_same_version_skill_remedy(self):
         guide = (ROOT / 'docs' / 'QUICKSTART.md').read_text(encoding='utf-8')
@@ -501,10 +626,32 @@ class InstalledProductTests(unittest.TestCase):
             virtualenv = tmp / 'venv'
             venv.EnvBuilder(with_pip=True).create(virtualenv)
             install_reviewed_wheel(virtualenv / 'bin/python', wheel, sha256(wheel), env, tmp)
+            # Launcher permissions come from the installing umask; the resolver accepts only what it can see is safe.
+            for mask in (0o022, 0o002, 0o077):
+                scoped = tmp / ('umask%03o' % mask)
+                previous = os.umask(mask)
+                try:
+                    venv.EnvBuilder(with_pip=True).create(scoped)
+                    install_reviewed_wheel(scoped / 'bin/python', wheel, sha256(wheel), env, tmp)
+                finally:
+                    os.umask(previous)
+                mode = stat.S_IMODE((scoped / 'bin/kw').lstat().st_mode)
+                self.assertEqual(bool(mode & 0o022), mask == 0o002, 'umask %03o gave mode %o' % (mask, mode))
+                linked = tmp / ('links%03o' % mask)  # the shape `uv tool` uses: a bin directory of symlinks
+                linked.mkdir()
+                (linked / 'kw').symlink_to(scoped / 'bin/kw')
+                for invoked in (scoped / 'bin/kw', linked / 'kw'):
+                    report = subprocess.run([str(invoked), 'doctor'], cwd=tmp, env=env, capture_output=True,
+                                            text=True, check=True).stdout
+                    row, = [line for line in report.splitlines() if line.startswith('launcher:')]
+                    expected = ('launcher: NOT_IDENTIFIED (bin/kw is writable by group or others, or owned by another '
+                                'user)' if mask == 0o002 else 'launcher: OK (%s)' % (scoped / 'bin/kw'))
+                    self.assertEqual(row, expected)
+
             shutil.rmtree(source)
             shutil.rmtree(unpacked)
-            installed_product_checks(virtualenv / 'bin/python', virtualenv / 'bin/kuwaken', tmp)
-            installed_mcp_checks(virtualenv / 'bin/python', virtualenv / 'bin/kuwaken', tmp, env)
+            installed_product_checks(virtualenv / 'bin/python', virtualenv / 'bin/kw', tmp)
+            installed_mcp_checks(virtualenv / 'bin/python', virtualenv / 'bin/kw', tmp, env)
             # The lifecycle runs from the installed package; only the test doubles are copied beside it.
             doubles = tmp / 'doubles'
             doubles.mkdir()
@@ -586,7 +733,7 @@ class RepositoryPublicIdentityTest(unittest.TestCase):
         self.assertIn('2.0.0a1', security)
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')
         self.assertIn('https://mmontielpz.github.io/kuwaken/', readme)
-        self.assertIn('kuwaken verify --repo', readme)
+        self.assertIn('kw verify --repo', readme)
 
 
 if __name__ == '__main__':

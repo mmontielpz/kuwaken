@@ -1024,7 +1024,7 @@ def import_fragment(record, fragment):
 # ---------------------------------------------------------------------------------------------
 
 USAGE = (
-    'usage: ai-sdlc measure <command>   EXPERIMENTAL offline measurement records (docs/MEASUREMENT_CONTRACT.md)\n'
+    'usage: kw measure <command>   EXPERIMENTAL offline measurement records (docs/MEASUREMENT_CONTRACT.md)\n'
     '  new --task-id ID --attempt-id ID --classification synthetic|public-oss|internal|private --out F\n'
     '  import --record F --fragment F --out F\n'
     '  validate RECORD...\n'
@@ -1040,7 +1040,7 @@ class _Parser(argparse.ArgumentParser):
 
 
 def _parser():
-    parser = _Parser(prog='ai-sdlc measure', add_help=False, allow_abbrev=False)
+    parser = _Parser(prog='kw measure', add_help=False, allow_abbrev=False)
     commands = parser.add_subparsers(dest='command', parser_class=_Parser)
     commands.required = True
     new = commands.add_parser('new', add_help=False, allow_abbrev=False)

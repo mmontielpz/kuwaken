@@ -24,9 +24,9 @@ ENVELOPE = ('contract gate tier mission repository base_sha branch pr_base allow
             'required_checks expires_at attempt_limit minimum_assurance')
 CAPTURE = 'backend assurance approver captured_at mission_directory'
 SOURCES = ('local-journal', 'local-git', 'remote-readback')
-USAGE = ('usage: kuwaken mission prepare|grant|resume|accept (see docs/DELIVERY_EXECUTOR.md)\n'
-         '       kuwaken mission grant --repo PATH --envelope FILE --mission DIR --approver NAME\n'
-         '       kuwaken mission status --repo PATH --mission DIR')
+USAGE = ('usage: kw mission prepare|grant|resume|accept (see docs/DELIVERY_EXECUTOR.md)\n'
+         '       kw mission grant --repo PATH --envelope FILE --mission DIR --approver NAME\n'
+         '       kw mission status --repo PATH --mission DIR')
 
 
 def validate_envelope(value):

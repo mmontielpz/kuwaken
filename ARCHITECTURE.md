@@ -167,7 +167,7 @@ A core KUWAKEN capability (OD-52): it sequences authorized missions through fixe
 | Diagram claim | Source |
 |---|---|
 | The CLI makes no direct model API calls and wraps the verifier | `kuwaken/cli.py` module docstring; [docs/QUICKSTART.md](docs/QUICKSTART.md) |
-| The verifier detects after the fact and never executes declared checks | `kuwaken verify` output (`limitations`); [RESULT_CONTRACT.md](RESULT_CONTRACT.md) |
+| The verifier detects after the fact and never executes declared checks | `kw verify` output (`limitations`); [RESULT_CONTRACT.md](RESULT_CONTRACT.md) |
 | `init` writes the offline Skill bundle and, in automatic mode, local Git `info/exclude` rules | `kuwaken/initializer.py`; [docs/QUICKSTART.md](docs/QUICKSTART.md) |
 | `mission prepare`, `grant`, `resume`, `accept`, `status` | `kuwaken/cli.py` usage; `kuwaken/mission_run.py`; [docs/DELIVERY_EXECUTOR.md](docs/DELIVERY_EXECUTOR.md#mission-lifecycle) |
 | One native Codex or Copilot invocation with a private worker directory | [docs/DELIVERY_EXECUTOR.md](docs/DELIVERY_EXECUTOR.md#guided-supervised-mission) |

@@ -16,9 +16,7 @@ Homepage = "https://mmontielpz.github.io/kuwaken/"
 Repository = "https://github.com/mmontielpz/kuwaken"
 
 [project.scripts]
-kuwaken = "kuwaken.cli:main"
-forgi = "kuwaken.cli:main"
-ai-sdlc = "kuwaken.cli:main"
+kw = "kuwaken.cli:main"
 
 [tool.setuptools]
 include-package-data = false

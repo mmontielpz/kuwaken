@@ -36,7 +36,7 @@ If a `copilot` executable is on your `PATH`, two native tests run it; remove it 
 If you installed the project Skill in this checkout, verify its integrity explicitly before you rely on it and before handoff, with the CLI from an installed wheel:
 
 ```bash
-kuwaken init --repo . --target claude-code --check
+kw init --repo . --target claude-code --check
 ```
 
 It must report `CHECK_OK`; it compares the installed files with the bundle of that wheel. It does not show that an agent loads or follows them.

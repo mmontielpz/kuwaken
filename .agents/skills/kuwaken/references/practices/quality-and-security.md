@@ -14,7 +14,7 @@
 | Risk Level | Required Quality & Security Controls |
 | :--- | :--- |
 | **Low** (docs, read-only audit, localized fix) | Targeted tests/linters, link checks, zero secret exposure, `git diff --check` |
-| **Medium** (feature, CLI, API, UI) | Unit + negative/edge-case tests, input/path validation, full regression suite, `forgi verify` |
+| **Medium** (feature, CLI, API, UI) | Unit + negative/edge-case tests, input/path validation, full regression suite, `kw verify` |
 | **High** (auth, installer, migration, CI, governance) | Adversarial boundary tests (symlinks, traversal, conflicts, edits), CodeQL/SAST, SHA-pinned CI actions, explicit human Gate 2 |
 
 ## Common Failure Modes
@@ -26,6 +26,6 @@
 
 ## Minimum Sufficient Evidence
 
-- Exact commands, exit codes, and external SHA-256-pinned log paths (`forgi verify --require-live`).
+- Exact commands, exit codes, and external SHA-256-pinned log paths (`kw verify --require-live`).
 - Explicit skip-policy verification (no unapproved test skips).
 - Clear separation of observed facts from unverified items (`UNKNOWN` / `NOT_CHECKED`).

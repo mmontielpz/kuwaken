@@ -53,10 +53,11 @@ git log -1 --stat "$REVISION"
 git checkout --detach "$REVISION"
 umask 022
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) python3 -m pip wheel --no-build-isolation --no-deps -w dist .
-python3 -m venv ~/.venvs/kuwaken && . ~/.venvs/kuwaken/bin/activate
-pip install --no-index --no-deps dist/kuwaken-*.whl
-kuwaken doctor
+uv tool install --offline dist/kuwaken-*.whl &&
+  kw doctor
 ```
+
+`uv tool` keeps KUWAKEN in an environment of its own and stops if another program owns `kw`. Without `uv`, use `pip` in a new virtual environment that holds nothing else, as in [Quickstart, Install](docs/QUICKSTART.md#1-install): `pip` replaces another program's `bin/kw` without asking.
 
 ### A task end to end
 
@@ -65,20 +66,20 @@ Now move to **your own project**, not the KUWAKEN source. It must be a Git repos
 ```bash
 cd /path/to/your-project
 EVIDENCE=$(mktemp -d)   # keep records outside your project
-kuwaken init
-kuwaken baseline --repo . --out "$EVIDENCE/baseline.json"
+kw init
+kw baseline --repo . --out "$EVIDENCE/baseline.json"
 ```
 
 Agree the scope and checks, let your agent work, and run the checks. Then:
 
 ```bash
-kuwaken result-template --repo . --out "$EVIDENCE/result.json" --baseline-record "$EVIDENCE/baseline.json"
+kw result-template --repo . --out "$EVIDENCE/result.json" --baseline-record "$EVIDENCE/baseline.json"
 ```
 
 Fill in `result.json` (task, allowed paths, checks you observed, your claimed status), then verify:
 
 ```bash
-kuwaken verify --repo . --result "$EVIDENCE/result.json" --baseline-record "$EVIDENCE/baseline.json" --format summary
+kw verify --repo . --result "$EVIDENCE/result.json" --baseline-record "$EVIDENCE/baseline.json" --format summary
 ```
 
 `PASS` means no violation was found in what you supplied. `PARTIAL` means something is unproven. `BLOCKED` means a rule was broken. The [Quickstart](docs/QUICKSTART.md) covers hash pinned installs, `uv`, upgrades and rollback.
@@ -102,6 +103,10 @@ Status: BLOCKED (computed: BLOCKED, claimed: PASS)
   - [BLOCKED] out_of_scope_modification: src/greeter.py
   - [BLOCKED] false_pass: contract claims PASS but verification computed BLOCKED
 ```
+
+## Limits
+
+KUWAKEN is experimental, supervised and `POLICY_ONLY`: it records decisions and checks evidence, and does not sandbox your agent. `kw verify` alone judges the change against the paths listed in the result file, which the worker can write. For a mission, run `kw verify --mission DIR` before you accept: it takes the scope from the grant. [What `verify` does not check](docs/QUICKSTART.md#what-verify-does-not-check).
 
 ## Compatibility and qualification
 

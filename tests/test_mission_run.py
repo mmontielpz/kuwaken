@@ -4,10 +4,12 @@ import copy
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 import unittest
@@ -182,6 +184,11 @@ class LifecycleTests(unittest.TestCase):
     git = fx.NativeCLITests.git
 
     def setUp(self):
+        from kuwaken import cli
+        if cli._resolve_launcher()[0] is None:  # a source tree has no launcher; native sessions refuse without one
+            resolver = patch.object(cli, '_resolve_kuwaken_bin', return_value='/opt/kw-fixture/bin/kw')
+            resolver.start()
+            self.addCleanup(resolver.stop)
         fx.NativeCLITests.setUp(self)
         os.environ['XDG_STATE_HOME'] = str(Path(self.tmp.name) / 'state')
         self.git('config', 'user.name', fx.IDENTITY[0])
@@ -213,6 +220,167 @@ class LifecycleTests(unittest.TestCase):
 
     def here(self, action, *more, **kwargs):
         return self.invoke(action, '--repo', str(self.repo), *more, **kwargs)
+
+    def test_grant_recovery_keeps_the_owner_options(self):
+        options = ('--mission-text', 'Change a', '--allow', 'a.txt', '--check', 'ci-gate', '--base', 'master',
+                   '--approver', 'Owner One', '--hours', '5', '--attempts', '2')
+        code, result, _ = self.here('grant', *options, answer='no\n', tty=True)
+        self.assertEqual(result['reasons'], ['APPROVAL_REQUIRED'])
+        words = shlex.split(result['next'])
+        for flag, value in (('--base', 'master'), ('--approver', 'Owner One'), ('--hours', '5'), ('--attempts', '2')):
+            self.assertEqual(words[words.index(flag) + 1], value, result['next'])
+        code, result, _ = self.invoke(*words[words.index('mission') + 1:], answer='YES\n', tty=True)
+        self.assertEqual((code, result['phase']), (0, 'GATE_1_GRANTED'), result)
+
+    def test_a_hidden_untracked_file_is_explained_and_the_recovery_works(self):
+        from kuwaken import cli
+        repo, state = str(self.repo), Path(os.environ['XDG_STATE_HOME'])
+        self.git('restore', '--', 'a.txt')
+        ignore = Path(os.environ['HOME']) / '.config' / 'git' / 'ignore'
+        ignore.parent.mkdir(parents=True)
+        ignore.write_text('**/.claude/settings.local.json\n')
+
+        def baseline(name):
+            path = state / name
+            path.mkdir(mode=0o700, parents=True)
+            with fx.redirect_stdout(fx.io.StringIO()), fx.redirect_stderr(fx.io.StringIO()):
+                self.assertEqual(run.m.main(['prepare', '--repo', repo, '--checkout', str(target), '--branch',
+                                             'feat/recovery', '--mission', str(path)]), 0)
+            return path
+
+        def verify(mission, changed=()):
+            record, result_path = str(mission / 'baseline.json'), state / (mission.name + '.json')
+            with fx.redirect_stdout(fx.io.StringIO()), fx.redirect_stderr(fx.io.StringIO()):
+                self.assertEqual(cli.main(['result-template', '--repo', str(target), '--out', str(result_path),
+                                           '--baseline-record', record]), 0)
+            (state / 'check.log').write_text('ok\n')
+            report = json.loads(result_path.read_text())
+            report.update(task_id='recovery', allowed_paths=['a.txt'], modified_paths=list(changed), claimed_status='PASS',
+                          execution_state='complete',
+                          verification=[{'command': 'true', 'exit_code': 0, 'evidence': 'check.log'}])
+            result_path.write_text(json.dumps(report))
+            done = subprocess.run([sys.executable, '-B', '-m', 'kuwaken', 'verify', '--repo', str(target), '--result',
+                                   str(result_path), '--baseline-record', record, '--format', 'summary'],
+                                  env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1]), PYTHONDONTWRITEBYTECODE='1'),
+                                  capture_output=True, text=True)
+            return done.returncode, done.stdout
+
+        target = Path(self.tmp.name) / 'recovery'
+        old = baseline('first')
+        hidden = target / '.claude' / 'settings.local.json'
+        hidden.parent.mkdir()
+        hidden.write_text('{}\n')
+        call = ('grant', '--repo', str(target), '--mission', str(old), '--mission-text', 'Change a', '--allow', 'a.txt',
+                '--check', 'ci-gate', '--base', 'master', '--approver', 'Owner One', '--hours', '5')
+        code, result, _ = self.invoke(*call, answer='YES\n', tty=True)
+        self.assertEqual((code, result['reasons']), (2, ['UNTRACKED_OUTSIDE_SCOPE']), result)
+        self.assertNotIn(' mission grant ', result['next'])  # an unchanged retry is not the next step
+        listed = subprocess.check_output(shlex.split(result['next']), text=True)
+        self.assertEqual(listed, '.claude/settings.local.json\n')
+        advice = '\n'.join(result['recovery'])
+        for text in ('global ignore', 'check-ignore -v --no-index', 'info/exclude', 'may not detect later changes'):
+            self.assertIn(text, advice)
+        self.assertIn('Recovery:', self.summary)
+        self.assertEqual(self.invoke(*call, answer='YES\n', tty=True)[1]['reasons'], ['UNTRACKED_OUTSIDE_SCOPE'])
+
+        exclude = target / '.git' / 'info' / 'exclude'
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text('/.claude/settings.local.json\n')
+        self.assertIn('ignored_path_unapproved', verify(old)[1])  # the old baseline is not enough
+
+        printed = [shlex.split(line[len('Run: '):]) for line in result['recovery'] if line.startswith('Run: ')]
+        program = shlex.split(run._program())
+        self.assertEqual(printed[0][0], 'mkdir')
+        self.assertEqual([words[len(program):][:2] for words in printed[1:]], [['mission', 'prepare'], ['mission', 'grant']])
+        new = Path(printed[0][-1])
+        self.assertNotEqual(new, old)
+        self.assertEqual(printed[1][printed[1].index('--mission') + 1], str(new))
+        grant = printed[2]
+        self.assertEqual(grant[grant.index('--mission') + 1], str(new))
+        for flag, value in (('--base', 'master'), ('--approver', 'Owner One'), ('--hours', '5')):
+            self.assertEqual(grant[grant.index(flag) + 1], value)
+
+        def replay(words):  # exactly the printed words; only the program that runs them is this source tree
+            if words[0] == 'mkdir':
+                return subprocess.run(words).returncode
+            self.assertEqual(words[:len(program)], program)
+            previous = os.getcwd()
+            os.chdir(repo)  # "from the clone this checkout was prepared from"
+            try:
+                return self.invoke(*words[len(program) + 1:], answer='YES\n', tty=True)[0]
+            finally:
+                os.chdir(previous)
+
+        self.assertEqual([replay(words) for words in printed], [0, 0, 0])
+        (target / 'a.txt').write_text('changed\n')
+        code, summary = verify(new, ['a.txt'])
+        self.assertEqual((code, summary.splitlines()[0].split(' (')[0]), (0, 'Status: PASS'), summary)
+        self.assertTrue((new / 'grant.json').exists())
+        self.assertFalse((old / 'grant.json').exists())
+
+    def test_recovery_with_an_allowed_untracked_file_runs_as_printed_and_keeps_it(self):
+        repo = self.repo
+        target, old = Path(self.tmp.name) / 'clone', Path(self.tmp.name) / 'old mission'
+        self.git('restore', '--', 'a.txt')
+        old.mkdir(mode=0o700)
+        out = fx.io.StringIO()
+        with fx.redirect_stdout(out), fx.redirect_stderr(fx.io.StringIO()):
+            self.assertEqual(m.main(['prepare', '--repo', str(repo), '--checkout', str(target), '--branch', 'feat/r',
+                                     '--base', 'master', '--mission', str(old)]), 0, out.getvalue())
+        (target / 'sub').mkdir()
+        (target / 'sub' / 'kept file.txt').write_text('mine\n')
+        (target / 'stray.cfg').write_text('x\n')
+        call = ('grant', '--repo', str(target), '--mission', str(old), '--mission-text', 'Change', '--allow', 'sub/',
+                '--check', 'ci-gate', '--base', 'master')
+        result = self.invoke(*call, answer='YES\n', tty=True)[1]
+        self.assertEqual(result['reasons'], ['UNTRACKED_OUTSIDE_SCOPE'])
+        (target / '.git' / 'info').mkdir(exist_ok=True)
+        (target / '.git' / 'info' / 'exclude').write_text('/stray.cfg\n')
+        program = shlex.split(run._program())
+
+        def replay(line):
+            words = shlex.split(line)
+            if words[:len(program)] != program:
+                return subprocess.run(['/bin/sh', '-c', line]).returncode
+            previous = os.getcwd()
+            os.chdir(repo)
+            try:
+                return self.invoke(*words[len(program) + 1:], answer='YES\n', tty=True)[0]
+            finally:
+                os.chdir(previous)
+
+        lines = [line[len('Run: '):] for line in result['recovery'] if line.startswith('Run: ')]
+        self.assertEqual([replay(line) for line in lines], [0] * len(lines), lines)
+        self.assertEqual((target / 'sub' / 'kept file.txt').read_text(), 'mine\n')
+
+    def test_recovery_prints_no_command_it_knows_will_fail(self):
+        directory = Path(self.tmp.name) / 'prepared'
+        directory.mkdir(mode=0o700)
+        (directory / 'baseline.json').write_text('{}')
+        facts = ('t', ['a.txt'], ['ci-gate'], None, None, None, None)
+        (self.repo / 'a.txt').write_text('modified tracked file\n')
+        for label, patches in (('tracked changes', {}), ('no usable kw', {'_program': lambda: None})):
+            with self.subTest(label), contextlib.ExitStack() as stack:
+                for name, value in patches.items():
+                    stack.enter_context(patch.object(run, name, value))
+                _, steps = run._untracked_recovery(self.repo, directory, facts)
+                self.assertEqual([s for s in steps if s.startswith('Run: ')], [], steps)
+                self.assertNotIn('unavailable:', ' '.join(steps))
+
+    def test_untracked_recovery_without_a_prepared_baseline_keeps_the_mission_folder(self):
+        (self.repo / 'stray.txt').write_text('x\n')
+        folder = Path(self.tmp.name) / 'unprepared'
+        folder.mkdir(mode=0o700)
+        code, result, _ = self.here('grant', '--mission', str(folder), '--mission-text', 'Change a', '--allow', 'a.txt',
+                                    '--check', 'ci-gate', '--base', 'master', answer='YES\n', tty=True)
+        self.assertEqual(result['reasons'], ['UNTRACKED_OUTSIDE_SCOPE'], result)
+        printed = [shlex.split(line[len('Run: '):]) for line in result['recovery'] if line.startswith('Run: ')]
+        self.assertEqual(len(printed), 1)
+        self.assertEqual(printed[0][printed[0].index('--mission') + 1], str(folder))
+        (self.repo / 'stray.txt').unlink()
+        words = printed[0][len(shlex.split(run._program())) + 1:]
+        code, result, _ = self.invoke(*words, answer='YES\n', tty=True)
+        self.assertEqual((code, result['phase']), (0, 'GATE_1_GRANTED'), result)
 
     def grant(self, *more):
         code, result, _ = self.here('grant', '--mission-text', 'Change a', '--allow', 'a.txt', '--check', 'ci-gate',
@@ -1725,18 +1893,158 @@ class LifecycleTests(unittest.TestCase):
                                     '--check', 'ci-gate', '--attempts', '2')
         self.assertEqual(result['reasons'], ['GRANT_MISSING'])
         argv = shlex.split(result['next'])
+        argv = argv[argv.index('mission') - 1:]  # the launcher prefix differs between a wheel and a source tree
         self.assertEqual(argv[1:3], ['mission', 'grant'])
         self.assertEqual(argv[argv.index('--mission-text') + 1], "Fix the owner's bug")
         self.assertEqual(argv[-2:], ['--attempts', '2'])
         self.assertIn('Decision:     Gate 1', self.summary)
 
-    def test_next_uses_the_launcher_that_was_invoked(self):
-        launcher = Path(self.tmp.name) / 'kuwaken'
-        launcher.write_text('')
-        with patch.object(sys, 'argv', [str(launcher)]):
-            self.assertEqual(shlex.split(run.command('resume', self.repo, self.directory))[0], str(launcher))
-        with patch.object(sys, 'argv', ['/x/unittest']):
-            self.assertTrue(run.command('resume', self.repo, self.directory).startswith('kuwaken mission resume '))
+    def test_next_uses_the_identified_kw_launcher_and_never_the_invocation(self):
+        from kuwaken import cli
+        launcher = '/opt/venv dir/bin/kw'
+        with patch.object(cli, '_resolve_kuwaken_bin', return_value=launcher), patch.object(sys, 'argv', ['/x/k']):
+            self.assertEqual(shlex.split(run.command('resume', self.repo, self.directory))[:3],
+                             [launcher, 'mission', 'resume'])
+
+    def test_next_for_a_user_site_install_prints_no_command_that_cannot_run(self):
+        from kuwaken import cli
+        with patch.object(cli, '_resolve_kuwaken_bin', return_value=None), \
+                patch.object(cli, '_source_tree', return_value=False), \
+                patch.object(run, '__file__', '/home/u/.local/lib/python3/site-packages/kuwaken/cli.py'):
+            self.assertNotIn('mission resume', run.command('resume', self.repo, self.directory))
+
+    def test_next_names_an_interpreter_only_where_isolated_mode_can_import_the_package(self):  # R2-04
+        from kuwaken import cli
+        purelib = sysconfig.get_paths()['purelib']
+        with patch.object(cli, '_resolve_kuwaken_bin', return_value=None), \
+                patch.object(cli, '_source_tree', return_value=False):
+            # A user site placed under the interpreter prefix is still invisible to `python -I`.
+            user = os.path.join(sys.prefix, 'userbase/lib/python3/site-packages/kuwaken/cli.py')
+            with patch.object(run, '__file__', user):
+                self.assertNotIn('mission resume', run.command('resume', self.repo, self.directory))
+            with patch.object(run, '__file__', os.path.join(purelib, 'kuwaken/cli.py')):
+                self.assertIn(' -I -m kuwaken mission resume ', run.command('resume', self.repo, self.directory))
+
+    def lost_launcher(self, when):
+        """One guided Codex run whose launcher disappears: at the Gate 1 prompt, or during the last grant read."""
+        from kuwaken import cli
+        target = Path(self.tmp.name) / 'guided'
+        self.git('restore', '--', 'a.txt')
+        self.git('branch', '-m', 'master')
+        self.host.repo = target
+        base = self.git('rev-parse', 'HEAD').strip()
+        state = {'armed': False, 'lost': False, 'restored': False}
+        build, enter = cli._native_invocation, m.Mission.__enter__
+
+        def launcher():
+            recorded = (run.default_directory(target, 'feature/test') / 'grant.json').exists()
+            gone = state['lost'] or (when == 'prompt' and recorded and not state['restored'])
+            return None if gone else '/opt/kw-fixture/bin/kw'
+
+        def invocation(*args, **kwargs):
+            value = build(*args, **kwargs)
+            state['armed'] = True
+            return value
+
+        def reading(held):
+            value = enter(held)
+            if when == 'grant read' and state['armed']:
+                state['lost'] = True
+            return value
+
+        started, which, real_popen = [], shutil.which, subprocess.Popen
+
+        class Recording(real_popen):
+            def __init__(self, argv, *args, **kwargs):
+                if str(argv[0]).endswith('fake/codex'):
+                    started.append(argv)
+                    raise OSError('the native process must not start')
+                super().__init__(argv, *args, **kwargs)
+
+        call = ('resume', '--guided', '--start-sha', base, '--checkout', str(target), '--branch', 'feature/test',
+                '--base', 'master', '--mission-text', 'Change a', '--allow', 'a.txt', '--check', 'ci-gate',
+                '--security-check', 'CodeQL', '--verify-command', 'fixture-check', '--wait', '1')
+        patches = [patch.object(run.shutil, 'which', side_effect=lambda tool: 'fake/codex' if tool == 'codex' else which(tool)),
+                   patch.object(cli, '_resolve_kuwaken_bin', side_effect=launcher),
+                   patch.object(cli, '_native_invocation', side_effect=invocation),
+                   patch.object(m.Mission, '__enter__', reading),
+                   patch.object(run, '_codex_config', return_value=({}, None)),
+                   patch('kuwaken.adapters.codex_policy', return_value=None),
+                   patch.object(subprocess, 'Popen', Recording)]
+        for item in patches:
+            item.start()
+        try:
+            code, result, prompts = self.here(*call, answer='YES\n', tty=True)
+            summary, directory = self.summary, run.default_directory(target, 'feature/test')
+            captured = d.load(directory / 'grant.json')
+            journal = (directory / 'mission.jsonl').read_bytes()
+            state.update(lost=False, armed=False, restored=True)
+            restored = cli._resolve_kuwaken_bin()
+            retry = self.here(*call, answer='YES\n', tty=True)  # launcher restored, same checkout
+            resumed = self.invoke('resume', '--repo', str(target), '--mission', str(directory), '--message', 'Change a', tty=True)[:2]
+            early = list(started)
+            state['armed'] = False
+            when, again = None, Path(self.tmp.name) / 'guided-again'
+            self.host.repo = again
+            fresh = self.here(*[str(again) if word == str(target) else word for word in call], answer='YES\n', tty=True)
+        finally:
+            for item in reversed(patches):
+                item.stop()
+
+        self.assertEqual((code, result['phase'], result['reasons']), (2, 'BLOCKED', ['LAUNCHER_NOT_IDENTIFIED']), result)
+        self.assertEqual(early, [])                                     # no native session
+        self.assertFalse((directory / 'codex.jsonl').exists() or (directory / 'worker' / 'codex.jsonl').exists())
+        self.assertEqual([p.name for p in directory.rglob('*') if 'guided-worker' in p.name], [])
+        self.assertEqual(self.host.mutations, [])                       # no delivery action
+        self.assertEqual(subprocess.check_output(['git', '-C', str(target), 'status', '--porcelain'], text=True), '')
+        self.assertEqual(subprocess.check_output(['git', '-C', str(target), 'rev-parse', 'HEAD'], text=True).strip(), base)
+        shown = json.loads(prompts[prompts.index('{'):prompts.rindex('}') + 1])
+        self.assertEqual(shown, captured)                               # recorded exactly what the owner was shown
+        self.assertEqual(d.load(directory / 'grant.json'), captured)    # neither replaced nor extended afterwards
+        self.assertEqual((directory / 'mission.jsonl').read_bytes(), journal)
+        self.assertEqual(restored, '/opt/kw-fixture/bin/kw')
+        self.assertEqual(retry[1]['reasons'], ['GUIDED_CHECKOUT_EXISTS_OR_UNSAFE'], retry[1])  # no reuse of the checkout
+        self.assertEqual(resumed[1]['reasons'], ['GUIDED_RESULT_MISSING'], resumed[1])  # and no result to deliver
+        self.assertEqual(early, [])
+        # a new checkout, as the recovery says, reaches the native launch with an absolute executable
+        self.assertEqual([argv[0] for argv in started], [os.path.join(os.getcwd(), 'fake/codex')], fresh[1])
+        with self.assertRaisesRegex(d.Rejected, 'GRANT_EXPIRED'):
+            with m.Mission(target, directory, clock=lambda: captured['expires_at']) as held:
+                held._live()
+        self.assertNotIn('next', result)                                # no command is valid here
+        self.assertIn('new --checkout', result['recovery'])
+        for text in ('LAUNCHER_NOT_IDENTIFIED', 'Next:         none', 'Recovery:     No worker ran'):
+            self.assertIn(text, summary)
+        return directory
+
+    def test_launcher_lost_at_the_gate_one_prompt_starts_and_records_nothing(self):
+        self.assertFalse((self.lost_launcher('prompt') / 'worker').exists())
+
+    def test_launcher_lost_during_the_last_grant_read_starts_nothing(self):
+        self.lost_launcher('grant read')
+
+    def test_no_command_is_printed_when_pythonhome_would_break_it(self):
+        from kuwaken import cli
+        purelib = os.path.join(sysconfig.get_paths()['purelib'], 'kuwaken/cli.py')
+        with patch.object(cli, '_resolve_kuwaken_bin', return_value=None), \
+                patch.object(cli, '_source_tree', return_value=False), patch.object(run, '__file__', purelib), \
+                patch.dict(os.environ, {'PYTHONHOME': '/elsewhere'}):
+            self.assertNotIn('mission resume', run.command('resume', self.repo, self.directory))
+
+    def test_next_without_a_launcher_never_names_a_bare_program(self):
+        from kuwaken import cli
+        with patch.object(cli, '_resolve_kuwaken_bin', return_value=None):
+            parts = shlex.split(run.command('resume', self.repo, self.directory))
+            checkout = str(Path(run.__file__).resolve().parents[1])  # the source tree the command imports from
+            self.assertEqual(parts[:5], ['PYTHONPATH=' + checkout, sys.executable, '-B', '-m', 'kuwaken'])
+            elsewhere = subprocess.run(['/bin/sh', '-c', run._program() + ' --version'], cwd=self.tmp.name,
+                                       capture_output=True, text=True, timeout=60)
+            self.assertEqual(elsewhere.returncode, 0, elsewhere.stderr)
+            for unsafe in ('', 'venv/bin/python', '/opt/a\tb/python'):
+                with patch.object(sys, 'executable', unsafe):
+                    text = run.command('resume', self.repo, self.directory)
+                self.assertNotIn('mission resume', text)
+                self.assertIsNone(re.search(r'[#<>|;&$`]', text), text)
 
     def test_every_phase_states_outcome_limits_decision_and_next_on_stderr(self):
         self.here('resume')
@@ -1791,6 +2099,7 @@ class LifecycleTests(unittest.TestCase):
                                      '--check', 'ci-gate', '--attempts', '2')
         self.assertEqual((code, missing['reasons']), (2, ['GRANT_MISSING']))
         argv = shlex.split(missing['next'])
+        argv = argv[argv.index('mission') - 1:]  # the launcher prefix differs between a wheel and a source tree
         self.assertEqual(argv[1:3], ['mission', 'grant'])
         self.assertIn('--mission', argv)
         self.assertEqual(argv[argv.index('--mission') + 1], str(self.directory))
@@ -1844,13 +2153,14 @@ class LifecycleTests(unittest.TestCase):
                            '--mission-text', 'Change a', '--allow', 'a.txt', '--check', 'ci-gate',
                            '--base', 'master', tty=False)
         self.assertEqual(res['phase'], 'HANDOFF')
-        self.assertEqual(res['next'], run.grant_command(self.repo, self.directory, 'Change a', ['a.txt'], ['ci-gate']))
+        same = run.grant_command(self.repo, self.directory, 'Change a', ['a.txt'], ['ci-gate'], base='master')
+        self.assertEqual(res['next'], same)  # the owner's --base is kept
         self.assertIn('Next:         ' + res['next'], self.summary)
         # Declined capture returns the runnable grant command.
         res = self.blocked('APPROVAL_REQUIRED', 'grant', '--mission', str(self.directory),
                            '--mission-text', 'Change a', '--allow', 'a.txt', '--check', 'ci-gate',
                            '--base', 'master', answer='no\n', tty=True)
-        self.assertEqual(res['next'], run.grant_command(self.repo, self.directory, 'Change a', ['a.txt'], ['ci-gate']))
+        self.assertEqual(res['next'], same)
         # Duplicate grant after capture directs to resume.
         self.grant('--mission', str(self.directory))
         res = self.blocked('GRANT_EXISTS', 'grant', '--mission', str(self.directory),
@@ -2226,6 +2536,53 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual((ev['provider'], ev['worker_commands'], ev['runtime_denials']), ('copilot', 1, 1))
         self.assertEqual(ev['reported_usage']['dollar_cost'], 'UNKNOWN')
         self.assertEqual(ev['native_approval_prompts'], 'UNKNOWN')
+
+    def test_guided_copilot_starts_nothing_when_the_grant_stops_being_valid_during_preparation(self):
+        self.git('restore', '--', 'a.txt')
+        self.git('branch', '-m', 'master')
+        self._add_context_to_repo()
+        base = self.git('rev-parse', 'HEAD').strip()
+        from kuwaken import cli
+        which, real_popen, build = shutil.which, subprocess.Popen, run._create_verify_runner
+        for moment, reason in (('runner', 'GRANT_EXPIRED'), ('last', 'GRANT_EXPIRED'),
+                               ('moved', 'GRANT_REPOSITORY_MISMATCH')):
+            target = Path(self.tmp.name) / ('guided-' + moment)
+            self.host.repo = target
+            self.host.base_tip = base
+            state, started = {'expired': False}, []
+
+            def live(held):
+                d.require(not state['expired'], 'GRANT_EXPIRED')
+
+            def runner(repo, *args):
+                value = build(repo, *args)
+                if moment == 'runner':
+                    state['expired'] = True
+                if moment == 'moved':
+                    subprocess.run(['git', '-C', str(repo), 'commit', '-q', '--allow-empty', '-m', 'moved'], check=True)
+                return value
+
+            def fingerprint(*args):
+                if moment == 'last':
+                    state['expired'] = True
+
+            def popen(argv, *args, **kwargs):
+                if argv and argv[0] == '/fake/copilot':
+                    started.append(argv)
+                    raise OSError('the native process must not start')
+                return real_popen(argv, *args, **kwargs)
+
+            with self.subTest(moment), patch.object(m.Mission, '_live', live), \
+                    patch.object(run.shutil, 'which', side_effect=lambda t, **kw: '/fake/copilot' if t == 'copilot' else which(t, **kw)), \
+                    patch.object(run, '_create_verify_runner', runner), \
+                    patch.object(cli, '_usage_fingerprint', fingerprint), \
+                    patch.object(run.subprocess, 'Popen', popen):
+                code, result, _ = self.here(
+                    'resume', '--guided', '--provider', 'copilot', '--start-sha', base, '--checkout', str(target),
+                    '--branch', 'feature/test', '--base', 'master', '--mission-text', 'Change a', '--allow', 'a.txt',
+                    '--check', 'ci-gate', '--no-security-checks', '--verify-command', 'git diff --check', '--wait', '1',
+                    answer='YES\n', tty=True)
+                self.assertEqual((code, result['reasons'], started), (2, [reason], []), result)
 
     def test_guided_copilot_blocks_missing_context_second_worker_and_invalid_artifacts(self):
         # Missing Copilot context blocks before Gate 1 capture and never launches a worker.
@@ -2867,6 +3224,439 @@ class ReconciliationTests(unittest.TestCase):
         with self.assertRaisesRegex(d.Rejected, 'RECONCILIATION_CONFLICT'):
             run.reconcile_external(self.repo, self.directory, self.delivery, self.authorization, self.candidate)
         self.assertEqual((self.directory / 'plan.json').read_text(), 'tampered\n')
+
+
+class GrantBoundVerifyTests(unittest.TestCase):
+    """`kw verify --mission`: scope comes from the persisted grant, and the file contents are checked directly."""
+    git = fx.NativeCLITests.git
+    ALLOWED = ('a.txt', 'src/')
+
+    def setUp(self):
+        fx.NativeCLITests.setUp(self)
+        self.git('restore', '--', 'a.txt')
+        (self.repo / 'docs').mkdir()
+        (self.repo / 'src').mkdir()
+        for name, text in (('docs/d.txt', 'd\n'), ('other.txt', 'one\ntwo\n'), ('src/x.txt', 'x\n'),
+                           ('.gitignore', '*.secret\n')):
+            (self.repo / name).write_text(text)
+        self.git('add', '-A')
+        self.git('commit', '-qm', 'files')
+        root = Path(self.tmp.name)
+        self.home = root / 'home'
+        self.home.mkdir()
+        (self.home / '.gitconfig').write_text('[user]\n\tname = A\n\temail = a@b.c\n')
+        patcher = patch.dict(os.environ, {'HOME': str(self.home), 'XDG_STATE_HOME': str(root / 'vstate'),
+                                          'XDG_CONFIG_HOME': str(self.home / '.config')})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.checkout, self.mission = root / 'checkout', root / 'mission'
+        self.mission.mkdir(mode=0o700)
+        out = fx.io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(fx.io.StringIO()):
+            code = m.main(['prepare', '--repo', str(self.repo), '--checkout', str(self.checkout), '--branch',
+                           'feat/v', '--base', 'master', '--mission', str(self.mission)])
+        self.assertEqual(code, 0, out.getvalue())
+        self.base = self.tgit('rev-parse', 'HEAD')
+
+    def tgit(self, *args):
+        return subprocess.check_output(['git', '-C', str(self.checkout), *args], text=True).strip()
+
+    def grant(self, allowed=None, lifetime=3600):
+        origin = self.tgit('config', '--get', 'remote.origin.url')
+        envelope = dict(contract=m.GRANT_CONTRACT, gate='gate1', tier='supervised', mission='m',
+                        repository=origin[:-4] if origin.endswith('.git') else origin, base_sha=self.base,
+                        branch='feat/v', pr_base='master', allowed_paths=sorted(allowed or self.ALLOWED),
+                        operations=['stage'], required_checks=['ci-gate'], expires_at=int(time.time()) + lifetime,
+                        attempt_limit=1, minimum_assurance=m.ASSURANCE)
+        repo, captured, grant_path, journal_path = m.derive_grant(self.checkout, envelope, self.mission, 'A',
+                                                                  time.time, m.BACKEND)
+        m.record_grant(repo, captured, grant_path, journal_path)
+        return captured
+
+    def write(self, name, text):
+        path = self.checkout / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def result(self, modified, **changes):
+        folder = Path(tempfile.mkdtemp(dir=self.tmp.name))
+        (folder / 'check.log').write_text('ran\n')
+        value = dict(schema='ai-sdlc-lite-result/1', task_id='t', baseline_sha=self.base, baseline_dirty_paths=[],
+                     claimed_status='PASS', execution_state='complete', required_verification=['true'],
+                     verification=[dict(command='true', exit_code=0, evidence='check.log')], evidence_refs=[],
+                     failure_reasons=[], allowed_paths=sorted(self.ALLOWED), modified_paths=sorted(modified))
+        value.update(changes)
+        (folder / 'result.json').write_text(json.dumps(value))
+        return folder / 'result.json'
+
+    def verify(self, result, *more, cwd=None, mission=True):
+        args = ['verify', '--repo', str(self.checkout), '--result', str(result), *more]
+        args += ['--mission', str(self.mission)] if mission else ['--baseline-record', str(self.mission / 'baseline.json')]
+        done = subprocess.run([sys.executable, '-B', '-m', 'kuwaken', *args], cwd=str(cwd or self.checkout),
+                              env=dict(os.environ, PYTHONPATH=str(Path(run.__file__).resolve().parents[1])),
+                              capture_output=True, text=True, timeout=120)
+        try:
+            report, _ = json.JSONDecoder().raw_decode(done.stdout[done.stdout.index('{'):])
+        except ValueError:
+            report = {}
+        return done.returncode, report, done.stdout + done.stderr
+
+    def assertBlocked(self, result, reason, **kwargs):
+        code, report, text = self.verify(result, **kwargs)
+        self.assertEqual((code, report.get('status')), (2, 'BLOCKED'), text)
+        self.assertIn(reason, report.get('reasons', []), text)
+        self.assertNotIn('"PASS"', json.dumps(report.get('status')))
+
+    def assertPasses(self, result, **kwargs):
+        code, report, text = self.verify(result, **kwargs)
+        self.assertEqual((code, report.get('status'), report.get('reasons')), (0, 'PASS', []), text)
+        return report
+
+    def test_a_change_inside_the_grant_passes_from_any_folder(self):
+        captured = self.grant()
+        self.write('a.txt', 'changed\n')
+        self.write('src/new.txt', 'n\n')
+        for cwd in (self.checkout, self.checkout / 'docs'):
+            report = self.assertPasses(self.result(['a.txt', 'src/new.txt']), cwd=cwd)
+            self.assertEqual(report['grant_sha256'], captured['digest'])
+            self.assertEqual(report['changed_paths'], ['a.txt', 'src/new.txt'])
+
+    def test_committed_work_inside_the_grant_passes_and_a_delivered_tree_stays_verifiable(self):
+        self.grant()
+        self.write('a.txt', 'changed\n')
+        self.write('src/new.txt', 'n\n')
+        self.tgit('add', '-A')
+        self.tgit('commit', '-qm', 'work')
+        report = self.assertPasses(self.result(['a.txt', 'src/new.txt']))
+        self.assertEqual(report['head'], self.tgit('rev-parse', 'HEAD'))
+        self.assertEqual(self.tgit('status', '--porcelain'), '')
+
+    def test_changes_outside_the_grant_are_blocked_however_they_are_made(self):
+        self.grant()
+        (self.home / '.gitconfig').open('a').write('[diff]\n\trelative = true\n')
+        self.write('other.txt', 'changed\n')
+        with self.subTest('unstaged'):
+            self.assertBlocked(self.result(['other.txt']), 'CHANGE_OUTSIDE_GRANT', cwd=self.checkout / 'docs')
+        self.tgit('add', 'other.txt')
+        self.tgit('show', 'HEAD:other.txt')
+        (self.checkout / 'other.txt').write_text('one\ntwo\n')
+        with self.subTest('staged only'):
+            self.assertBlocked(self.result(['other.txt']), 'CHANGE_OUTSIDE_GRANT')
+        self.tgit('commit', '-qm', 'out')
+        with self.subTest('committed'):
+            self.assertBlocked(self.result(['other.txt']), 'CHANGE_OUTSIDE_GRANT')
+        self.tgit('checkout', '-q', '--', 'other.txt')
+        self.tgit('revert', '--no-edit', 'HEAD')
+        with self.subTest('committed and reverted'):
+            self.assertBlocked(self.result([]), 'VERIFIER_NOT_PASS')
+
+    def test_untracked_ignored_and_mode_changes_are_blocked(self):
+        self.grant()
+        (self.home / 'excludes').write_text('stray.txt\n')
+        (self.home / '.gitconfig').open('a').write('[core]\n\texcludesFile = %s\n' % (self.home / 'excludes'))
+        self.write('stray.txt', 's\n')
+        with self.subTest('untracked, hidden by a global ignore file'):
+            self.assertBlocked(self.result([]), 'CHANGE_OUTSIDE_GRANT', cwd=self.checkout / 'docs')
+        (self.checkout / 'stray.txt').unlink()
+        self.write('k.secret', 's\n')
+        with self.subTest('new ignored file'):
+            self.assertBlocked(self.result([]), 'CHANGE_OUTSIDE_GRANT')
+        (self.checkout / 'k.secret').unlink()
+        (self.checkout / 'other.txt').chmod(0o755)
+        with self.subTest('file mode'):
+            self.assertBlocked(self.result(['other.txt']), 'CHANGE_OUTSIDE_GRANT')
+
+    def test_changes_git_is_configured_not_to_show_are_blocked(self):
+        self.grant()
+        self.write('other.txt', 'changed\n')
+        self.tgit('update-index', '--assume-unchanged', 'other.txt')
+        with self.subTest('assume-unchanged'):
+            self.assertBlocked(self.result([]), 'CHANGE_NOT_REPORTED')
+        self.tgit('update-index', '--no-assume-unchanged', 'other.txt')
+        self.tgit('update-index', '--skip-worktree', 'other.txt')
+        with self.subTest('skip-worktree'):
+            self.assertBlocked(self.result([]), 'CHANGE_NOT_REPORTED')
+        self.tgit('update-index', '--no-skip-worktree', 'other.txt')
+        (self.home / 'attributes').write_text('other.txt filter=hide\n')
+        (self.home / '.gitconfig').open('a').write(
+            '[core]\n\tattributesFile = %s\n[filter "hide"]\n\tclean = git show HEAD:%%f\n' % (self.home / 'attributes'))
+        with self.subTest('a global clean filter'):
+            self.assertBlocked(self.result([]), 'CHANGE_NOT_REPORTED')
+        (self.home / '.gitconfig').write_text('[user]\n\tname = A\n\temail = a@b.c\n[core]\n\tautocrlf = true\n')
+        (self.checkout / 'other.txt').write_bytes(b'one\r\ntwo\r\n')
+        with self.subTest('line endings only'):
+            code, report, text = self.verify(self.result([]))
+            self.assertEqual((code, report.get('status')), (2, 'BLOCKED'), text)
+            self.assertIn('other.txt', report['paths'])
+
+    def test_a_new_file_cannot_hide_behind_the_case_of_a_tracked_one(self):
+        self.grant()
+        self.tgit('config', 'core.ignorecase', 'true')
+        self.write('OTHER.TXT', 'new\n')
+        code, report, text = self.verify(self.result([]))
+        self.assertEqual((code, report.get('status')), (2, 'BLOCKED'), text)
+        self.assertIn('CHANGE_OUTSIDE_GRANT', report['reasons'], text)
+        self.assertIn('OTHER.TXT', report['paths'])
+
+    def test_a_redirected_work_tree_is_refused(self):
+        self.grant()
+        elsewhere = Path(self.tmp.name) / 'elsewhere'
+        shutil.copytree(self.checkout, elsewhere, ignore=shutil.ignore_patterns('.git'))
+        self.write('other.txt', 'changed\n')
+        self.tgit('config', 'core.worktree', str(elsewhere))
+        self.assertBlocked(self.result([]), 'GRANT_REPOSITORY_MISMATCH')
+
+    def test_the_result_file_cannot_widen_the_grant(self):
+        self.grant()
+        self.write('other.txt', 'changed\n')
+        for reason, changes in (('RESULT_SCOPE_MISMATCH', dict(allowed_paths=['**'])),
+                                ('RESULT_SCOPE_MISMATCH', dict(allowed_sensitive_paths=['.github/**'])),
+                                ('RESULT_SCOPE_MISMATCH', dict(allowed_sensitive_paths=['other.txt'])),
+                                ('RESULT_SCOPE_MISMATCH', dict(baseline_sha='0' * 40))):
+            with self.subTest(changes):
+                self.assertBlocked(self.result(['other.txt'], **changes), reason)
+        (self.checkout / 'other.txt').write_text('one\ntwo\n')
+        self.write('k.secret', 's\n')
+        self.assertBlocked(self.result([], ignorable_paths=['**']), 'RESULT_IGNORABLE_PATHS')
+
+    def test_pattern_characters_in_a_grant_are_refused(self):
+        for allowed in (['src/*'], ['a?txt']):
+            with self.subTest(allowed):
+                self.mission = Path(tempfile.mkdtemp(dir=self.tmp.name))
+                shutil.copy2(Path(self.tmp.name) / 'mission' / 'baseline.json', self.mission / 'baseline.json')
+                self.grant(allowed)
+                self.assertBlocked(self.result([], allowed_paths=allowed), 'GRANT_PATH_NOT_LITERAL')
+
+    def test_grant_integrity_expiry_and_baseline_are_required(self):
+        self.grant(lifetime=2)
+        self.write('a.txt', 'changed\n')
+        time.sleep(3)
+        self.assertBlocked(self.result(['a.txt']), 'GRANT_EXPIRED')
+        grant = self.mission / 'grant.json'
+        value = json.loads(grant.read_text())
+        value['allowed_paths'] = ['other.txt']
+        grant.write_text(json.dumps(value))
+        self.assertBlocked(self.result(['a.txt']), 'GRANT_ALTERED')
+
+    def test_a_missing_baseline_or_a_result_inside_the_repository_blocks(self):
+        self.grant()
+        self.write('a.txt', 'changed\n')
+        inside = self.checkout / 'src' / 'result.json'
+        shutil.copy2(self.result(['a.txt']), inside)
+        self.assertBlocked(inside, 'RESULT_UNSAFE')
+        inside.unlink()
+        os.rename(self.mission / 'baseline.json', self.mission / 'baseline.kept')
+        self.assertBlocked(self.result(['a.txt']), 'BASELINE_MISSING')
+
+    def test_partial_is_not_a_pass_and_verification_without_a_mission_is_unchanged(self):
+        self.grant()
+        self.write('other.txt', 'changed\n')
+        code, report, text = self.verify(self.result(['other.txt'], allowed_paths=['**']), mission=False)
+        self.assertEqual((code, report.get('status')), (0, 'PASS'), text)  # legacy: the result states its own scope
+        nested = self.checkout / 'src' / 'nested'
+        subprocess.run(['git', 'init', '-q', str(nested)], check=True)
+        (nested / 'hidden.txt').write_text('h\n')
+        (self.checkout / 'other.txt').write_text('one\ntwo\n')
+        code, report, text = self.verify(self.result(['src/nested/']))
+        self.assertEqual((code, report.get('status')), (2, 'BLOCKED'), text)
+
+    def test_guided_verification_applies_the_same_scope_rules(self):
+        captured = self.grant()
+        worker = self.mission / 'worker'
+        worker.mkdir(mode=0o700)
+
+        def guided(**changes):
+            source = json.loads(self.result(changes.pop('modified', []), **changes).read_text())
+            source['required_verification'] = []
+            (worker / 'result.json').write_text(json.dumps(source))
+            (worker / 'check.log').write_text('ran\n')
+            run._verify_guided(self.checkout, self.mission, captured, {'verification': []})
+
+        self.write('k.secret', 's\n')
+        with self.assertRaisesRegex(d.Rejected, 'RESULT_IGNORABLE_PATHS'):
+            guided(ignorable_paths=['**'])
+        (self.checkout / 'k.secret').unlink()
+        self.write('other.txt', 'changed\n')
+        self.tgit('update-index', '--assume-unchanged', 'other.txt')
+        with self.assertRaisesRegex(d.Rejected, 'CHANGE_OUTSIDE_GRANT'):
+            guided()
+        (self.checkout / 'other.txt').write_text('one\ntwo\n')
+        self.write('a.txt', 'changed\n')
+        self.tgit('update-index', '--assume-unchanged', 'a.txt')  # inside the grant, hidden and not reported
+        with self.assertRaisesRegex(d.Rejected, 'CHANGE_NOT_REPORTED'):
+            guided()
+
+    def test_newly_ignored_case_variant_outside_grant_is_blocked_under_ignorecase(self):
+        # R22 P1: newly ignored OTHER.TXT beside tracked other.txt must fail closed under repo or global ignorecase.
+        scenarios = (
+            ('explicit_gitignore_repo', 'OTHER.TXT\n*.secret\n', '', 'repo'),
+            ('whitelist_gitignore_repo', '*\n!a.txt\n!other.txt\n!src/\n!src/**\n!docs/\n!docs/**\n!.gitignore\n', '', 'repo'),
+            ('info_exclude_repo', None, 'OTHER.TXT\n', 'repo'),
+            ('explicit_gitignore_global', 'OTHER.TXT\n*.secret\n', '', 'global'),
+            ('whitelist_gitignore_global', '*\n!a.txt\n!other.txt\n!src/\n!src/**\n!docs/\n!docs/**\n!.gitignore\n', '', 'global'),
+        )
+        for label, gitignore_text, exclude_text, ic_scope in scenarios:
+            with self.subTest(label):
+                root = Path(tempfile.mkdtemp(dir=self.tmp.name))
+                src = root / 'src_repo'
+                shutil.copytree(self.repo, src)
+                if gitignore_text is not None:
+                    (src / '.gitignore').write_text(gitignore_text)
+                    subprocess.run(['git', '-C', str(src), 'add', '.gitignore'], check=True)
+                    subprocess.run(['git', '-C', str(src), 'commit', '-qm', 'ignore rules'], check=True)
+                checkout, mission = root / 'checkout', root / 'mission'
+                mission.mkdir(mode=0o700)
+                with contextlib.redirect_stdout(fx.io.StringIO()), contextlib.redirect_stderr(fx.io.StringIO()):
+                    code = m.main(['prepare', '--repo', str(src), '--checkout', str(checkout), '--branch',
+                                   'feat/v', '--base', 'master', '--mission', str(mission)])
+                self.assertEqual(code, 0)
+                base = subprocess.check_output(['git', '-C', str(checkout), 'rev-parse', 'HEAD'], text=True).strip()
+                origin = subprocess.check_output(['git', '-C', str(checkout), 'config', '--get', 'remote.origin.url'],
+                                                 text=True).strip()
+                envelope = dict(contract=m.GRANT_CONTRACT, gate='gate1', tier='supervised', mission='m',
+                                repository=origin[:-4] if origin.endswith('.git') else origin, base_sha=base,
+                                branch='feat/v', pr_base='master', allowed_paths=sorted(self.ALLOWED),
+                                operations=['stage'], required_checks=['ci-gate'],
+                                expires_at=int(time.time()) + 3600, attempt_limit=1, minimum_assurance=m.ASSURANCE)
+                repo, captured, grant_path, journal_path = m.derive_grant(checkout, envelope, mission, 'A',
+                                                                          time.time, m.BACKEND)
+                m.record_grant(repo, captured, grant_path, journal_path)
+                if exclude_text:
+                    info_dir = checkout / '.git' / 'info'
+                    info_dir.mkdir(parents=True, exist_ok=True)
+                    (info_dir / 'exclude').write_text(exclude_text)
+                if ic_scope == 'repo':
+                    subprocess.run(['git', '-C', str(checkout), 'config', 'core.ignorecase', 'true'], check=True)
+                home = root / 'home'
+                home.mkdir()
+                (home / '.gitconfig').write_text(
+                    '[user]\n\tname = A\n\temail = a@b.c\n' + ('[core]\n\tignorecase = true\n' if ic_scope == 'global' else ''))
+                (checkout / 'OTHER.TXT').write_text('sneaky\n')
+                res_dir = root / 'res'
+                res_dir.mkdir()
+                (res_dir / 'check.log').write_text('ran\n')
+                result_data = dict(schema='ai-sdlc-lite-result/1', task_id='t', baseline_sha=base,
+                                   baseline_dirty_paths=[], claimed_status='PASS', execution_state='complete',
+                                   required_verification=['true'],
+                                   verification=[dict(command='true', exit_code=0, evidence='check.log')],
+                                   evidence_refs=[], failure_reasons=[], allowed_paths=sorted(self.ALLOWED),
+                                   modified_paths=[])
+                res_path = res_dir / 'result.json'
+                res_path.write_text(json.dumps(result_data))
+                env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / '.config'),
+                           PYTHONPATH=str(Path(run.__file__).resolve().parents[1]))
+                done = subprocess.run([sys.executable, '-B', '-m', 'kuwaken', 'verify', '--repo', str(checkout),
+                                       '--result', str(res_path), '--mission', str(mission)],
+                                      cwd=str(checkout), env=env, capture_output=True, text=True, timeout=120)
+                report = json.loads(done.stdout)
+                self.assertEqual((done.returncode, report.get('status')), (2, 'BLOCKED'), done.stdout + done.stderr)
+                self.assertIn('CHANGE_OUTSIDE_GRANT', report.get('reasons', []), done.stdout)
+                self.assertIn('OTHER.TXT', report.get('paths', []), done.stdout)
+                worker = mission / 'worker'
+                worker.mkdir(mode=0o700)
+                guided_res = dict(result_data, required_verification=[])
+                (worker / 'result.json').write_text(json.dumps(guided_res))
+                (worker / 'check.log').write_text('ran\n')
+                with patch.dict(os.environ, {'HOME': str(home), 'XDG_CONFIG_HOME': str(home / '.config')}):
+                    with self.assertRaisesRegex(d.Rejected, 'CHANGE_OUTSIDE_GRANT'):
+                        run._verify_guided(checkout, mission, captured, {'verification': []})
+
+    def test_newly_ignored_files_inside_allowed_paths_and_nested_gitignore_are_blocked(self):
+        # R22 P2: newly ignored files inside allowed_paths (including nested src/.gitignore hiding test files) block.
+        captured = self.grant()
+        worker = self.mission / 'worker'
+        worker.mkdir(mode=0o700)
+
+        def run_guided(modified):
+            source = json.loads(self.result(modified).read_text())
+            source['required_verification'] = []
+            (worker / 'result.json').write_text(json.dumps(source))
+            (worker / 'check.log').write_text('ran\n')
+            run._verify_guided(self.checkout, self.mission, captured, {'verification': []})
+
+        self.write('src/hidden.secret', 'secret\n')
+        with self.subTest('inside allowed, omitted from modified_paths'):
+            self.assertBlocked(self.result([]), 'CHANGE_NOT_REPORTED')
+            with self.assertRaisesRegex(d.Rejected, 'CHANGE_NOT_REPORTED'):
+                run_guided([])
+        with self.subTest('inside allowed, listed in modified_paths'):
+            self.assertBlocked(self.result(['src/hidden.secret']), 'VERIFIER_NOT_PASS')
+            with self.assertRaisesRegex(d.Rejected, 'GUIDED_VERIFY_FAILED'):
+                run_guided(['src/hidden.secret'])
+        (self.checkout / 'src/hidden.secret').unlink()
+
+        self.write('src/.gitignore', 'test_evil.py\n')
+        self.write('src/test_evil.py', 'assert True\n')
+        with self.subTest('nested src/.gitignore hiding test file, omitted'):
+            self.assertBlocked(self.result(['src/.gitignore']), 'CHANGE_NOT_REPORTED')
+            with self.assertRaisesRegex(d.Rejected, 'CHANGE_NOT_REPORTED'):
+                run_guided(['src/.gitignore'])
+        with self.subTest('nested src/.gitignore hiding test file, declared'):
+            self.assertBlocked(self.result(['src/.gitignore', 'src/test_evil.py']), 'VERIFIER_NOT_PASS')
+            with self.assertRaisesRegex(d.Rejected, 'GUIDED_VERIFY_FAILED'):
+                run_guided(['src/.gitignore', 'src/test_evil.py'])
+
+    def test_preexisting_baseline_ignored_files_pass_and_truncated_baseline_blocks(self):
+        # Positive control: ignored files present at baseline (root & ignored dir) still pass; truncated baseline blocks.
+        (self.checkout / 'pre.secret').write_text('pre\n')
+        (self.checkout / 'build').mkdir()
+        (self.checkout / 'build' / 'a.secret').write_text('obj\n')
+        new_mission = Path(tempfile.mkdtemp(dir=self.tmp.name))
+        new_mission.chmod(0o700)
+        with contextlib.redirect_stdout(fx.io.StringIO()), contextlib.redirect_stderr(fx.io.StringIO()):
+            code = m.main(['prepare', '--repo', str(self.repo), '--checkout', str(self.checkout), '--branch',
+                           'feat/v', '--base', 'master', '--mission', str(new_mission)])
+        self.assertEqual(code, 0)
+        self.mission = new_mission
+        captured = self.grant()
+        self.write('a.txt', 'ok\n')
+        report = self.assertPasses(self.result(['a.txt']))
+        self.assertEqual(report['changed_paths'], ['a.txt'])
+        # Adding a new ignored file inside the same pre-existing ignored directory is caught outside the grant.
+        (self.checkout / 'build' / 'new.secret').write_text('new\n')
+        with self.subTest('new ignored file in preexisting ignored dir'):
+            self.assertBlocked(self.result(['a.txt']), 'CHANGE_OUTSIDE_GRANT')
+        (self.checkout / 'build' / 'new.secret').unlink()
+        # Fail closed when baseline_ignored_truncated is True (valid sealed digest).
+        baseline_path = self.mission / 'baseline.json'
+        data = json.loads(baseline_path.read_text())
+        data.pop('digest', None)
+        data['baseline_ignored_truncated'] = True
+        data['digest'] = d.digest(data)
+        baseline_path.write_text(json.dumps(data))
+        with self.subTest('truncated baseline ignored list'):
+            self.assertBlocked(self.result(['a.txt']), 'BASELINE_IGNORED_UNAVAILABLE')
+            worker = self.mission / 'worker'
+            worker.mkdir(mode=0o700)
+            source = json.loads(self.result(['a.txt']).read_text())
+            source['required_verification'] = []
+            (worker / 'result.json').write_text(json.dumps(source))
+            (worker / 'check.log').write_text('ran\n')
+            with self.assertRaisesRegex(d.Rejected, 'BASELINE_IGNORED_UNAVAILABLE'):
+                run._verify_guided(self.checkout, self.mission, captured, {'verification': []})
+
+    def test_summary_format_reports_head_and_head_tree_on_pass(self):
+        captured = self.grant()
+        self.write('a.txt', 'updated\n')
+        self.tgit('add', 'a.txt')
+        self.tgit('commit', '-qm', 'update a')
+        head = self.tgit('rev-parse', 'HEAD')
+        head_tree = self.tgit('rev-parse', 'HEAD^{tree}')
+        res = self.result(['a.txt'])
+        json_report = self.assertPasses(res)
+        self.assertEqual(json_report['head'], head)
+        self.assertEqual(json_report['head_tree'], head_tree)
+        done = subprocess.run([sys.executable, '-B', '-m', 'kuwaken', 'verify', '--repo', str(self.checkout),
+                               '--result', str(res), '--mission', str(self.mission), '--format', 'summary'],
+                              cwd=str(self.checkout),
+                              env=dict(os.environ, PYTHONPATH=str(Path(run.__file__).resolve().parents[1])),
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        lines = done.stdout.splitlines()
+        self.assertIn('Grant-bound verification: PASS', lines)
+        self.assertIn('head: ' + head, lines)
+        self.assertIn('head tree: ' + head_tree, lines)
+        self.assertIn('grant sha256: ' + captured['digest'], lines)
 
 
 class MissionPrepareTests(unittest.TestCase):

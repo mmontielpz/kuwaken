@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import base64
 import os
 from pathlib import Path
 import re
@@ -1135,10 +1136,227 @@ class DeliveryCliRouting(unittest.TestCase):
             handler.assert_called_once_with(['report', '--repo', '/repo', '--input', '/plan'])
 
 
+class SingleCliEntryPoint(unittest.TestCase):
+    def test_only_kw_is_declared(self):
+        text = (ROOT / 'pyproject.toml').read_text(encoding='utf-8')
+        scripts = text.split('[project.scripts]\n', 1)[1].split('\n[', 1)[0].split()
+        self.assertEqual(scripts, ['kw', '=', '"kuwaken.cli:main"'])
+
+    def test_help_names_only_kw(self):
+        for args in (('--help',), ('delivery', '--help'), ('claude', '--help'), ('agy', '--help'), ('codex', '--help'),
+                     ('copilot', '--help'), ('mission', '--help'), ('init', '--help'), ('measure', '--help'),
+                     ('result-template', '--help'), ('adapter', '--help')):
+            code, out, err = run_cli(*args)
+            text = (out + err).decode()
+            self.assertIn('kw ', text, args)
+            self.assertNotRegex(text, r'(?<!-m )(?<![\w./-])(kuwaken|forgi|ai-sdlc) [a-z-]', args)
+
+
+class LauncherResolution(unittest.TestCase):
+    """The launcher is <prefix>/bin/kw of the running installation; argv[0] and PATH are never consulted."""
+    BODY = 'import sys\nfrom kuwaken.cli import main\nsys.exit(main())\n'
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name).resolve()
+        self.layout(self.base / 'venv')
+
+    def layout(self, prefix):
+        self.prefix = prefix
+        self.package = prefix / 'lib/python3/site-packages/kuwaken/cli.py'
+        self.package.parent.mkdir(parents=True)
+        self.package.write_text('')
+        (prefix / 'bin').mkdir()
+        for name in ('python', 'python3'):
+            (prefix / 'bin' / name).symlink_to(sys.executable)
+        self.SCRIPT = '#!%s/bin/python\n%s' % (prefix, self.BODY)
+        self.script = prefix / 'bin/kw'
+        self.script.write_text(self.SCRIPT)
+        self.script.chmod(0o755)
+        info = self.package.parents[1] / 'kuwaken-2.0.0a1.dist-info'
+        info.mkdir()
+        (info / 'METADATA').write_text('Metadata-Version: 2.1\nName: kuwaken\nVersion: 2.0.0a1\n')
+        self.info = info
+        self.record()
+
+    def record(self, algorithm='sha256'):
+        """What an installer records for the script as it is now."""
+        digest = base64.urlsafe_b64encode(hashlib.sha256(self.script.read_bytes()).digest()).decode().rstrip('=')
+        name = os.path.relpath(self.script, self.info.parent)
+        (self.info / 'RECORD').write_text('%s,%s=%s,%d\n' % (name, algorithm, digest, self.script.stat().st_size))
+
+    def install(self, text):
+        self.script.write_text(text)
+        self.script.chmod(0o755)
+        self.record()
+
+    def refused_because(self, words):
+        path, reason = self.resolve()
+        self.assertIsNone(path)
+        self.assertIn(words, reason)
+
+    def resolve(self, **changes):
+        from kuwaken import cli
+        arguments = dict(prefix=str(self.prefix), base_prefix='/usr', executable=str(self.prefix / 'bin/python'),
+                         package=str(self.package))
+        arguments.update(changes)
+        return cli._resolve_launcher(**arguments)
+
+    def rejected(self, **changes):
+        path, reason = self.resolve(**changes)
+        self.assertIsNone(path)
+        self.assertTrue(reason)
+
+    def test_accepts_the_console_script_of_the_running_installation(self):
+        self.assertEqual(self.resolve(), (str(self.script), None))
+
+    def test_invocation_name_and_path_shadowing_change_nothing(self):
+        shadow = self.base / 'shadow'
+        shadow.mkdir()
+        for name in ('kw', 'kuwaken'):
+            (shadow / name).write_text(self.SCRIPT)
+            (shadow / name).chmod(0o755)
+        alias = self.base / 'k'
+        alias.symlink_to(self.script)
+        chain = self.base / 'k2'
+        chain.symlink_to(alias)
+        for invoked in (str(self.script), str(alias), str(chain), 'kw', '/x/customkuwaken/__main__.py', str(shadow / 'kw')):
+            with mock.patch.object(sys, 'argv', [invoked]), mock.patch.dict(os.environ, {'PATH': str(shadow)}):
+                self.assertEqual(self.resolve(), (str(self.script), None), invoked)
+
+    def test_requires_the_script_to_run_this_installations_interpreter(self):
+        other = self.base / 'other' / 'bin'
+        other.mkdir(parents=True)
+        (other / 'python').symlink_to(sys.executable)  # the same Python file, another installation
+        inside = self.prefix / 'bin'
+        for interpreter in ('#!%s/missing' % inside, '#!/missing/python', '#!%s/python' % other,
+                            '#!/usr/bin/env python3', '#!python', '#!%s/python -s' % inside,
+                            "#!/bin/sh\n'''exec' %s/python \"$0\" \"$@\"\n' '''" % other,
+                            "#!/bin/sh\n'''exec' %s/python\n' '''" % inside):
+            with self.subTest(interpreter):
+                self.install('%s\n%s' % (interpreter, self.BODY))
+                self.rejected()
+
+    def test_accepts_the_interpreter_forms_installers_write(self):
+        linked = self.base / 'linked'
+        linked.symlink_to(self.prefix)
+        spaced = self.base / 'with space'
+        for interpreter in ('#!%s/bin/python3' % self.prefix, '#!%s/bin/python' % linked,
+                            "#!/bin/sh\n'''exec' '%s/bin/python' \"$0\" \"$@\"\n' '''" % self.prefix):
+            with self.subTest(interpreter):
+                self.install('%s\n%s' % (interpreter, self.BODY))
+                self.assertEqual(self.resolve(), (str(self.script), None))
+        self.layout(spaced)
+        self.install('#!/bin/sh\n\'\'\'exec\' "%s/bin/python" "$0" "$@"\n\' \'\'\'\n%s' % (spaced, self.BODY))
+        self.assertEqual(self.resolve(), (str(self.script), None))
+
+    def test_the_script_must_be_the_one_the_installer_recorded(self):
+        self.assertEqual(self.resolve(), (str(self.script), None))
+        self.script.write_text(self.SCRIPT + 'print("changed")\n')  # same header, another body
+        self.refused_because('differs from the script the installer recorded')
+        self.install(self.SCRIPT)
+        (self.info / 'RECORD').write_text(os.path.relpath(self.script, self.info.parent) + ',,\n')
+        self.refused_because('unsupported layout')
+        self.record('md5')
+        self.refused_because('unsupported layout')
+        shutil.rmtree(self.info)
+        self.refused_because('unsupported layout')
+
+    def test_only_headers_that_mean_the_interpreter_literally_are_accepted(self):
+        cases = {'a b': ('"', True), 'd$KW x': ('"', False), 'd$KW y': ("'", True), "it's x": ('"', True),
+                 'tick`x y': ('"', False), 'b\\s x': ('"', False), 'b\\s y': ("'", False), 'q\'\'\'q x': ('"', False),
+                 '(p)q': ('', False), '(p)r x': ('"', True), 'plain': ('', True)}
+        for name, (quote, accepted) in cases.items():
+            with self.subTest(name=name, quote=quote):
+                self.layout(self.base / name)
+                word = str(self.prefix / 'bin/python')
+                if quote == "'":
+                    word = word.replace("'", "'\"'\"'")
+                self.install("#!/bin/sh\n'''exec' %s%s%s \"$0\" \"$@\"\n' '''\n%s" % (quote, word, quote, self.BODY))
+                if accepted:
+                    self.assertEqual(self.resolve(), (str(self.script), None))
+                else:
+                    self.refused_because('unsupported launcher form')
+        self.layout(self.base / 'sp ace')
+        self.install('#!%s/bin/python\n%s' % (self.prefix, self.BODY))  # the kernel would split at the space
+        self.refused_because('unsupported launcher form')
+        self.layout(self.base / ('l' * 120))
+        self.install('#!%s/bin/python\n%s' % (self.prefix, self.BODY))  # longer than the portable `#!` limit
+        self.refused_because('unsupported launcher form')
+
+    def test_rejects_unsupported_layouts(self):
+        self.rejected(base_prefix=str(self.prefix))
+        self.rejected(executable='venv/bin/python')
+        self.rejected(executable='')
+        self.rejected(package=str(ROOT / 'kuwaken' / 'cli.py'))
+
+    def test_rejects_missing_linked_or_cyclic_launcher(self):
+        self.script.unlink()
+        self.rejected()
+        for target in (self.base / 'absent', self.script):
+            self.script.symlink_to(target)
+            self.rejected()
+            self.script.unlink()
+        real = self.base / 'real-kw'
+        real.write_text(self.SCRIPT)
+        real.chmod(0o755)
+        self.script.symlink_to(real)
+        self.rejected()
+
+    def test_rejects_unsafe_or_unexpected_launcher(self):
+        for mode in (0o775, 0o757, 0o644):
+            self.script.chmod(mode)
+            self.rejected()
+        self.script.chmod(0o755)
+        for body in ('#!/bin/sh\necho other\n', 'from kuwaken.cli import main\n', '\x7fELF\x00'):
+            self.script.write_text(body)
+            self.rejected()
+        self.script.write_text(self.SCRIPT)
+        with mock.patch.object(os, 'geteuid', return_value=os.geteuid() + 1):
+            if self.script.stat().st_uid != 0:
+                self.rejected()
+
+    def test_rejects_prefixes_that_cannot_be_printed_or_put_on_path(self):
+        for name in ('tab\there', 'a' + os.pathsep + 'b', 'esc\x1b'):
+            self.layout(self.base / name)
+            self.rejected()
+
+    def test_rejects_a_launcher_this_user_cannot_execute(self):
+        with mock.patch.object(os, 'access', return_value=False):
+            self.rejected()
+
+    def test_execute_permission_is_the_effective_one_for_this_user(self):  # R2-03
+        self.script.chmod(0o655)  # our own file: the owner class has no execute bit, so we cannot run it
+        if os.geteuid() != 0:
+            self.assertFalse(os.access(self.script, os.X_OK))
+            self.rejected()
+        real = os.lstat(self.script)
+        root_owned = os.stat_result((real.st_mode, real.st_ino, real.st_dev, real.st_nlink, 0, 0, real.st_size,
+                                     0, 0, 0))
+        original = os.lstat
+        fake = lambda path, *a, **k: root_owned if str(path) == str(self.script) else original(path, *a, **k)
+        with mock.patch.object(os, 'lstat', side_effect=fake):
+            for allowed, expected in ((True, (str(self.script), None)), (False, None)):
+                with mock.patch.object(os, 'access', return_value=allowed):
+                    if expected:
+                        self.assertEqual(self.resolve(), expected)
+                    else:
+                        self.rejected()
+
+    def test_rejects_unassigned_characters_in_the_path(self):
+        self.layout(self.base / 'u\u0378')
+        self.rejected()
+
+    def test_source_checkout_identifies_nothing(self):
+        from kuwaken import cli
+        self.assertIsNone(cli._resolve_kuwaken_bin())
+
+
 class CliSourceGuards(unittest.TestCase):
     FILES = ('__init__.py', '__main__.py', 'cli.py', 'initializer.py')
     STDLIB = {'hashlib', 'json', 'os', 'stat', 'subprocess', 'sys', 'pathlib', 'shutil', 'unicodedata',
-              '__future__', 'kuwaken', 'contextlib', 'importlib'}
+              '__future__', 'kuwaken', 'contextlib', 'importlib', 'base64', 're', 'shlex'}
 
     def trees(self, **kwargs):
         for name in self.FILES:

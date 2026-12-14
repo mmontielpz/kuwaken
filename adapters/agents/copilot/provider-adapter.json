@@ -33,7 +33,7 @@
         "QUALIFICATION_MATRIX.md",
         "docs/qualification/ST03-MULTI-PROVIDER-QUALIFICATION.md"
       ],
-      "note": "kuwaken init --target agents --apply and --check verified on Linux in ST-03."
+      "note": "kuwaken init --target agents --apply and --check verified on Linux in ST-03. The command is now `kw init`."
     },
     "skill_discovery": {
       "status": "SUPPORTED",
@@ -51,7 +51,7 @@
       "evidence": [
         "docs/qualification/ST03-MULTI-PROVIDER-QUALIFICATION.md"
       ],
-      "note": "Loaded .agents/skills/kuwaken/SKILL.md and quality-and-security.md and completed bounded ST-03 task with kuwaken verify PASS."
+      "note": "Loaded .agents/skills/kuwaken/SKILL.md and quality-and-security.md and completed bounded ST-03 task with kuwaken verify PASS. The command is now `kw verify`."
     },
     "instruction_file": {
       "status": "SUPPORTED",

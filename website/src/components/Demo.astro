@@ -57,7 +57,7 @@ const sign = (l) => (l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : l.s
         <h2>Evidence, not just a message</h2>
         <p class="small">Test output saved outside the repository</p>
         <pre><code>{demo.tests.map((l) => <span class="row same">{l}</span>)}</code></pre>
-        <p class="small"><code>kuwaken verify</code> compares the change with the contract</p>
+        <p class="small"><code>kw verify</code> compares the change with the contract</p>
         <pre><code><span class="row pass">{line('Status:')}</span><span class="row same">{line('Independently executed checks:')}</span></code></pre>
       </div>
       <div id="stage-decide" class="stage human">

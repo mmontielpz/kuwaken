@@ -650,7 +650,7 @@ def uninstall(destination, dry_run):
 
 def readiness(root, destination):
     print(f'Installed Skill: {destination}')
-    print('Use ai-sdlc doctor to locate offline contracts, templates and verifier.')
+    print('Use kw doctor to locate offline contracts, templates and verifier.')
     copilot = shutil.which('copilot')
     if not copilot:
         raise Blocked('Installation complete; Copilot CLI is unavailable on PATH.')
@@ -687,7 +687,7 @@ def main(argv=None):
     try:
         root = target_root(args.target)
         if args.skill_target != 'agents' and not args.uninstall:
-            raise Blocked(f'--skill-target is only supported with --uninstall; use `kuwaken init --repo PATH --target {args.skill_target} --apply` to install.')
+            raise Blocked(f'--skill-target is only supported with --uninstall; use `kw init --repo PATH --target {args.skill_target} --apply` to install.')
         if args.task_contract and not args.init_task:
             raise Blocked('--task-contract requires --init-task.')
         if args.read_instruction and not args.configure_copilot:

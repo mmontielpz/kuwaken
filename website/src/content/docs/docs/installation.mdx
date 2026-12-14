@@ -20,19 +20,13 @@ With `setuptools` older than 70.1, which includes Ubuntu 24.04, the build also n
 
 ## Build the wheel
 
-Replace `<reviewed-commit>` with the commit you reviewed. The clone and any missing system prerequisites require network access. Build offline from the fresh checkout.
+This builds the newest commit on `main`. To build a commit you reviewed, set `REVISION` to its SHA. The clone and any missing system prerequisites require network access.
 
 <CodeBlock code={codeBlock('docs/QUICKSTART.md', '1. Install', 1)} />
 
-## Record the reviewed digest
-
-Take the digest from the reviewed artifact record, not from the file you are about to install. Before installing, write `reviewed-requirements.txt` with one line, replacing `/path/to` with the wheel's directory and `<recorded-digest>` with that digest.
-
-<CodeBlock code={codeBlock('docs/QUICKSTART.md', '1. Install', 3)} />
-
 ## Install
 
-Install offline in a Python 3.9+ virtual environment on the tested Linux platform, from the directory holding `reviewed-requirements.txt`. Pip refuses a missing or different digest.
+Run this in the same shell, on the tested Linux platform. It installs one command, `kw`. To install only a wheel whose digest you recorded, follow the <a href={doc('docs/QUICKSTART.md')}>quickstart</a>.
 
 <CodeBlock code={codeBlock('docs/QUICKSTART.md', '1. Install', 2)} />
 
@@ -44,7 +38,7 @@ Run the <a href={doc('examples/first-five-minutes/README.md')}>disposable first-
 
 ## Upgrade or remove the Skill
 
-Replace `/path/to/repo` with your repository.
+Run these from your repository's root.
 
 <CodeBlock code={codeBlock('docs/QUICKSTART.md', '2. Initialize a Target Repository', 1)} />
 

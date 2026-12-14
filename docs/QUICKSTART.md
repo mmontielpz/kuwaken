@@ -18,35 +18,54 @@ With `setuptools` older than 70.1 (Ubuntu 24.04 ships 68.1.2) the build also nee
 
 ```bash
 umask 022                                   # before cloning: file modes are stored in the wheel
-git clone https://github.com/mmontielpz/kuwaken.git && cd kuwaken
-git checkout --detach <reviewed-commit>
+git clone https://github.com/mmontielpz/kuwaken.git kuwaken-source && cd kuwaken-source
+REVISION=$(git rev-parse origin/main)         # or the SHA of the commit you reviewed
+git log -1 --stat "$REVISION"                 # read what you are about to build
+git checkout --detach "$REVISION"
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) python3 -m pip wheel --no-build-isolation --no-deps -w dist .
 sha256sum dist/*.whl        # record or compare the digest before distributing the file
 ```
 
 The same commit, build tool versions, `umask` and `SOURCE_DATE_EPOCH` give the same bytes. A different toolchain can give a different digest. A leftover `build/` directory can change the contents, so build from a fresh clone.
 
-**Install it, in a Python 3.9+ virtual environment, wherever you work** (no checkout is needed from here on):
+**Install it with `uv tool` (recommended).** With `uv` and a Python 3.9+ already installed, this puts KUWAKEN in an environment of its own. From the directory where you built it:
 
 ```bash
-python3 -m venv .venv
-. .venv/bin/activate
-# reviewed-requirements.txt contains one local wheel path followed by --hash=sha256:<recorded-digest>.
-python -m pip install --no-index --no-deps --isolated --disable-pip-version-check \
-  --require-hashes --force-reinstall -r reviewed-requirements.txt
-kuwaken --version
-kuwaken doctor
+umask 022
+uv tool install --offline dist/kuwaken-*.whl
+kw --version && kw doctor
 ```
 
-The wheel carries the CLI and the reviewed Skill bundle. An agent that finds no `kuwaken` command must stop and ask you to install it.
+`uv tool install` stops with `Executable already exists: kw` when another program owns that name in the tool folder. If your shell then cannot find `kw`, add that folder to `PATH` with `uv tool update-shell` and open a new shell.
 
-Take the digest from the reviewed artifact record before installation, not from the file you are about to install. Write `reviewed-requirements.txt` first, with one explicit local path and that digest:
+**Or with `pip`, in a new virtual environment that holds nothing else.** `pip` and `uv pip` replace an existing `bin/kw` without asking, even one that belongs to another program, and uninstalling KUWAKEN then deletes it. The package cannot prevent that, so choose a new folder; these commands do nothing if it already exists:
+
+```bash
+umask 022
+env_dir=$HOME/.venvs/kuwaken   # choose a new folder, for KUWAKEN alone
+test ! -e "$env_dir" && test ! -L "$env_dir" && python3 -m venv "$env_dir" && . "$env_dir/bin/activate" &&
+  python -m pip install --no-index --no-deps dist/kuwaken-*.whl &&
+  kw --version &&
+  kw doctor
+```
+
+`kw` is the only installed command. Agent sessions start only from the `kw` script your installer wrote: it must match the checksum the installer recorded, run this installation's interpreter, and have a header that means that path literally. Otherwise `kw doctor` reports `launcher: NOT_IDENTIFIED` and says why. That happens with `pip install --user`, a group-writable script (install with `umask 022`), an edited or copied script, an installer that records no checksum, and some folder names: with `pip`, avoid spaces combined with `$`, backticks or backslashes. The check identifies the installation. It is not tamper protection: your account can rewrite both the script and the record.
+
+The wheel carries the CLI and the reviewed Skill bundle. An agent that finds no `kw` command must stop and ask you to install it.
+
+**Optional: pin the wheel by digest.** Take the digest from the reviewed artifact record before installation, not from the file you are about to install. Write `reviewed-requirements.txt` first, with one explicit local path and that digest:
 
 ```text
 /path/to/kuwaken-2.0.0a1-py3-none-any.whl --hash=sha256:<recorded-digest>
 ```
 
-Pip refuses missing and mismatched hashes. A local sdist uses the same hash option and also requires `--no-build-isolation` and an already available build backend. For Python package upgrades and downgrades, install the selected reviewed artifact with the same command, then run `kuwaken --version`. Use `python -m pip uninstall kuwaken` to remove the package and its entry points from the active environment.
+```bash
+# reviewed-requirements.txt contains that one line.
+python -m pip install --no-index --no-deps --isolated --disable-pip-version-check \
+  --require-hashes --force-reinstall -r reviewed-requirements.txt
+```
+
+Run it only in KUWAKEN's own environment, one that still holds nothing else. Pip refuses missing and mismatched hashes. A local sdist uses the same hash option and also requires `--no-build-isolation` and an already available build backend. For Python package upgrades and downgrades, install the selected reviewed artifact with the same command, then run `kw --version`. Use `python -m pip uninstall kuwaken` in that environment to remove the package and `kw`; it deletes whatever file is at `bin/kw`, so run `kw doctor` first.
 
 From a checkout you can still install in place with `pip install --no-build-isolation --no-deps .`, or run without installing:
 
@@ -54,13 +73,15 @@ From a checkout you can still install in place with `pip install --no-build-isol
 python3 -B -m kuwaken --help
 ```
 
+**Coming from an earlier build.** Earlier builds installed `kuwaken`, `forgi` and `ai-sdlc`; this one installs only `kw`. Reinstalling the new wheel (`--force-reinstall`, or `uv tool install --reinstall`) removes the old commands, so update your scripts, CI and aliases to `kw`. The package, the repository and `python3 -m kuwaken` keep the name `kuwaken`, and existing baselines, results and grants keep their formats. Installing the previous wheel restores the old commands.
+
 Upgrades and rollbacks: finish or abandon any guided verification run before you replace, upgrade or roll back the installed package, and before you switch the checkout it uses. A verification runner is written for one run and imports the package layout that existed when it was created (`ai_sdlc` before the namespace change, `kuwaken` after). A runner that meets the other layout fails with `ModuleNotFoundError` before it runs any authorized check; start a new run after the change.
 
 ### Native `uv` tool lifecycle (optional)
 
 With `uv` and a compatible Python already installed, install or upgrade from a local reviewed wheel. KUWAKEN is not published to PyPI.
 
-Compare the wheel to its recorded digest before using these commands. Use `--reinstall` with the previous verified wheel to downgrade.
+Compare the wheel to its recorded digest before using these commands. Use `--reinstall` with the previous verified wheel to downgrade. Pass `--force` only if you mean to replace another program's `kw`.
 
 ```bash
 uv tool install --offline /path/to/reviewed.whl
@@ -73,33 +94,47 @@ uv tool uninstall kuwaken
 From anywhere inside the target Git working tree, run:
 
 ```bash
-kuwaken init
+kw init
 ```
 
 Setup checks PATH for `codex`, `agy`, `copilot` and `claude` without running them. Codex, Antigravity and Copilot share `.agents/skills/kuwaken/`. Claude Code uses `.claude/skills/kuwaken/`. If none are found, setup selects the shared `agents` target. PATH detection establishes executable presence only. Setup is offline and requires no API keys. See the [qualification matrix](../QUALIFICATION_MATRIX.md) for separate native Skill discovery and runtime evidence.
 
-Setup publishes exact, root-anchored rules to the local Git `info/exclude` file after all selected bundles verify. Linked worktrees share that file. Git's higher-priority ignore rules still apply, and already-tracked files remain tracked. Setup preserves project instructions and stops on conflicting installations. Use `kuwaken init --dry-run` to preview the automatic target selection.
+Setup publishes exact, root-anchored rules to the local Git `info/exclude` file after all selected bundles verify. Linked worktrees share that file. Git's higher-priority ignore rules still apply, and already-tracked files remain tracked. Setup preserves project instructions and stops on conflicting installations. Use `kw init --dry-run` to preview the automatic target selection.
 
 Use explicit commands to choose one target, check it, migrate an intact older managed bundle, or remove it. The explicit interface manages bundle files only. The local exclusion rules remain after uninstall and can be removed from `info/exclude` if desired. When migrating from an older `ai-sdlc-lite` or `forgi-sdlc` Python distribution, use a fresh environment or uninstall the legacy distribution first to avoid shared package ownership.
 
 ```bash
-kuwaken init --repo /path/to/repo --target claude-code --dry-run
-kuwaken init --repo /path/to/repo --target claude-code --apply
-kuwaken init --repo /path/to/repo --target claude-code --check
-kuwaken init --repo /path/to/repo --target claude-code --upgrade --dry-run
-kuwaken init --repo /path/to/repo --target claude-code --upgrade
-kuwaken init --repo /path/to/repo --target claude-code --uninstall
+kw init --repo . --target claude-code --dry-run
+kw init --repo . --target claude-code --apply
+kw init --repo . --target claude-code --check
+kw init --repo . --target claude-code --upgrade --dry-run
+kw init --repo . --target claude-code --upgrade
+kw init --repo . --target claude-code --uninstall
 ```
+
+### The MCP server in `.mcp.json`
+
+`kw init --repo . --target claude-code --apply` writes a `.mcp.json` whose KUWAKEN MCP server runs the installation that wrote it. An existing file is never edited. When the file cannot be used, `kw init` and `kw claude` stop, change nothing and name the state:
+
+| State | Meaning |
+| --- | --- |
+| `mcp_config_unsafe` | `.mcp.json` is a link, folder, special file, hard link or too large to read safely. |
+| `mcp_config_invalid` | It is not JSON with an `mcpServers` object. |
+| `mcp_config_conflict` | A KUWAKEN entry runs another installation or is not written the way `init` writes it. |
+
+`kw claude` reports these inside `MCP_RUNTIME_MISMATCH`. The message says what to do for that state. For a conflict, replace every KUWAKEN entry (one named `kuwaken`, or one that runs `kuwaken.native_mcp`) with the printed entry, keep your other servers, and run `kw init --repo . --target claude-code --check`. Where the file can be set aside whole, the message prints one command that moves it to a new `.mcp.json.kuwaken-saved` name and writes a fresh one. Nothing is deleted or overwritten. The saved copy is untracked: move it out of the repository before Gate 1.
+
+KUWAKEN recognizes its server under another name when the entry runs the module with `-m`: for a `python` command, the module Python itself runs; for any other command, any such argument. It does not recognize wrappers that name the module otherwise (a shell script or `python -c`), and it does not detect a different program later placed at the same interpreter path.
 
 ### Existing installations
 
-An installation made by an earlier build can report `installation_version_conflict` even when both builds print the same `kuwaken --version`: the installed bundle differs from the one your CLI ships. `--check` and `--apply` refuse and leave it unchanged. For an intact older installation, run `kuwaken init --repo /path/to/repo --target claude-code --uninstall`, then run the same command with `--apply` and then with `--check`. Use `--target agents` for `.agents/skills/kuwaken/`.
+An installation made by an earlier build can report `installation_version_conflict` even when both builds print the same `kw --version`: the installed bundle differs from the one your CLI ships. `--check` and `--apply` refuse and leave it unchanged. For an intact older installation, run `kw init --repo /path/to/repo --target claude-code --uninstall`, then run the same command with `--apply` and then with `--check`. Use `--target agents` for `.agents/skills/kuwaken/`.
 
 Add `--dry-run` to `--uninstall` to list what would be removed. Uninstall first verifies the installation against its own manifest: an edited managed file stops it with `installation_content_conflict`, and an added or missing file with `installation_inventory_conflict`. Nothing is removed then. Copy your changes outside the project and inspect them before any retry.
 
-A v2 target contains `SKILL.md`, `framework/LICENSE`, `framework/README.md`, `references/` and `.install-manifest.json`. The manifest lists the exact managed payload. The local framework README preserves existing task-record links. For detailed contracts, templates, adapter evidence and the standalone verifier, run `kuwaken doctor` and use its offline framework root.
+A v2 target contains `SKILL.md`, `framework/LICENSE`, `framework/README.md`, `references/` and `.install-manifest.json`. The manifest lists the exact managed payload. The local framework README preserves existing task-record links. For detailed contracts, templates, adapter evidence and the standalone verifier, run `kw doctor` and use its offline framework root.
 
-The v1 project-local `framework/scripts/verify_scope.py` path is deprecated. It remains available throughout the migration period while you keep the v1 installation and matching wheel. Ordinary install never converts v1. Update scripts to call `kuwaken verify` (or Python on `<framework root>/scripts/verify_scope.py`) before explicitly upgrading each target. Source checkouts and single-file native Skills have no managed receipt. A native provider smoke observation has its recorded platform/version and qualification limits.
+The v1 project-local `framework/scripts/verify_scope.py` path is deprecated. It remains available throughout the migration period while you keep the v1 installation and matching wheel. Ordinary install never converts v1. Update scripts to call `kw verify` (or Python on `<framework root>/scripts/verify_scope.py`) before explicitly upgrading each target. Source checkouts and single-file native Skills have no managed receipt. A native provider smoke observation has its recorded platform/version and qualification limits.
 
 Keep the previous offline wheel. The preview lists removed paths. Edited files, extra entries or mismatched hashes stop conversion. On a clean upgrade the new CLI validates both inventories. To roll back, uninstall the intact v2 with its matching CLI and reapply v1 using the previous wheel. Active task records live outside the bundle.
 
@@ -109,16 +144,16 @@ An interrupted upgrade can leave a sibling `.ai-sdlc-lite-upgrade` directory. Fu
 
 A reported `PARTIAL` (exit 1) can leave complete or incomplete bundles. Git keeps the original `info/exclude` until setup publishes the prepared rules, so Skill files may be visible to Git while recovery is pending.
 
-From the repository root, run `kuwaken init --repo . --target agents --check` or use `--target claude-code` for that target. Leave verified bundles and missing destinations alone. With other writers stopped, move any incomplete destination outside the working tree for inspection. If `info/exclude.lock` remains, confirm that no process owns it before moving the stale lock out of Git metadata. Run `kuwaken init` again to reuse intact bundles, install missing targets, and add the exclusions.
+From the repository root, run `kw init --repo . --target agents --check` or use `--target claude-code` for that target. Leave verified bundles and missing destinations alone. With other writers stopped, move any incomplete destination outside the working tree for inspection. If `info/exclude.lock` remains, confirm that no process owns it before moving the stale lock out of Git metadata. Run `kw init` again to reuse intact bundles, install missing targets, and add the exclusions.
 
 > **Runtime boundaries & limitations:** Post-execution verification is not runtime confinement, independent command execution is not automatic (re-run required checks at Gate 2), human approval remains required, macOS and Windows qualification is deferred (Linux only), and Experience schema `/1` refuses dotted/leading-symbol `task_id`s or `BLOCKED`/`PARTIAL` reports with empty `failure_reasons`.
 
 ## 3. Diagnose Environment and Repository State
 
 ```bash
-kuwaken doctor
-kuwaken doctor --repo /path/to/repo
-kuwaken status --repo /path/to/repo
+kw doctor
+kw doctor --repo .
+kw status --repo .
 ```
 
 `doctor` and `status` are read-only and never execute repository Git hooks or filters. Pass `--repo PATH` to `doctor` to inspect a specific repository's Skill markers from any working directory; missing or non-directory paths fail closed with exit code `2`.
@@ -142,10 +177,10 @@ Autonomous E2E lifecycle: `Intent -> Plan -> Implement -> Test -> Analyze -> Cor
 Store `baseline.json`, `result.json`, and test output (`out.txt`) outside the repository so they do not pollute workspace diffs:
 
 ```bash
-kuwaken baseline --repo /path/to/repo --out /safe/place/baseline.json   # prints a short summary
-kuwaken result-template --repo /path/to/repo --out /safe/place/result.json --baseline-record /safe/place/baseline.json
-kuwaken verify --repo /path/to/repo --result /safe/place/result.json --baseline-record /safe/place/baseline.json
-kuwaken verify --repo /path/to/repo --result /safe/place/result.json --baseline-record /safe/place/baseline.json --format summary
+kw baseline --repo /path/to/repo --out /safe/place/baseline.json   # prints a short summary
+kw result-template --repo /path/to/repo --out /safe/place/result.json --baseline-record /safe/place/baseline.json
+kw verify --repo /path/to/repo --result /safe/place/result.json --baseline-record /safe/place/baseline.json
+kw verify --repo /path/to/repo --result /safe/place/result.json --baseline-record /safe/place/baseline.json --format summary
 ```
 
 `result-template` populates repository-derived fields (`schema`, `baseline_sha`, `baseline_dirty_paths`, `modified_paths`, and `baseline_ignored_paths` when no `--baseline-record` is given; with a record the verifier reads the ignored list from the record, so the template stays small and prints a short summary of the ignored directories instead) and sets fail-closed defaults (`verification: []`, `claimed_status: "BLOCKED"`, `execution_state: "in_progress"`). Before running `verify`, the developer or agent must fill in `task_id`, `allowed_paths`, `modified_paths` (if further changes occurred), observed `verification` entries (`command`, `exit_code`, `evidence`), `claimed_status`, and `execution_state: "complete"`.
@@ -154,7 +189,7 @@ By default `verify` prints machine-readable JSON (`--format json`). Add `--forma
 
 **Untracked files are not read by default.** `baseline` and `verify` list their names only, so an untracked file that already existed cannot be shown unchanged: outside `allowed_paths` it is `BLOCKED`, inside it the result stays `PARTIAL`. To compare such files by content, pass `--hash-untracked` to both `baseline` and `verify`; that authorizes reading them. Evidence files inside the repository that Git does not track are also refused without that flag.
 
-If the repository is already dirty, capture `kuwaken baseline` before the task and pass it with `--baseline-record`. Pre-existing dirty files that stay exactly as recorded (content, index entry, executable bit, symlink target) keep the result at `PARTIAL` instead of `BLOCKED`; any change to them, an older baseline record without `baseline_dirty_state`, or no record at all is treated as before (`BLOCKED` unless the path is allowed). Re-take the baseline with the current tool if you want this behavior.
+If the repository is already dirty, capture `kw baseline` before the task and pass it with `--baseline-record`. Pre-existing dirty files that stay exactly as recorded (content, index entry, executable bit, symlink target) keep the result at `PARTIAL` instead of `BLOCKED`; any change to them, an older baseline record without `baseline_dirty_state`, or no record at all is treated as before (`BLOCKED` unless the path is allowed). Re-take the baseline with the current tool if you want this behavior.
 
 `result.json` (`ai-sdlc-lite-result/1`) is the machine-verifiable artifact (`schema`, `task_id`, `baseline_sha`, `baseline_dirty_paths`, `allowed_paths`, `modified_paths`, `verification`, `claimed_status` mandatory; `modified_paths` and `verification[].exit_code` must come from observed evidence). `RESULT.md` is optional human-readable documentation. Commands recorded in `result.json` are **never** executed by `verify`, and unverified claims never produce `PASS`.
 
@@ -163,7 +198,7 @@ If the repository is already dirty, capture `kuwaken baseline` before the task a
 Before edits, use a new directory under an existing, writable parent outside Git repositories:
 
 ```bash
-kuwaken result-template --repo /path/to/repo --prepare-dir /safe/place/attempt-1 \
+kw result-template --repo /path/to/repo --prepare-dir /safe/place/attempt-1 \
   --task-id TASK-1 --attempt-id attempt-1 --classification internal
 ```
 
@@ -172,6 +207,37 @@ This captures a local baseline and creates a blocked, in-progress result draft, 
 If the task requires independent custody, have the operator capture the baseline outside worker write access. For preparation from a readable, protected baseline, supply `--baseline-record FILE --expected-baseline-sha256 HEX` together. The receipt records declared operator provenance and the matched byte digest. It leaves custody unverified. The command references the input in place and does not copy it into worker storage.
 
 Only a complete `RECEIPT.md` marks preparation complete. Keep any partial directory and use a fresh directory if preparation is interrupted. Preparation runs no task checks and grants no approval. Continue with the existing result and verification steps using the recorded baseline.
+
+### Verify against your grant
+
+For a mission, take the authorized scope from the grant instead of from the result file. Run this before you accept, while the grant is unexpired. `--mission` is the mission directory (`mission_dir`) that holds `grant.json` and `baseline.json`:
+
+```bash
+kw verify --repo /path/to/mission-checkout --result /safe/place/result.json --mission /path/to/mission-directory
+```
+
+It prints `PASS` and exits `0` only when all of these hold, and otherwise `BLOCKED` with exit `2`:
+
+- The grant is unaltered, unexpired and agrees with its journal, and this is its checkout: same repository, branch and origin, its own `.git` folder, and a `HEAD` that descends from the start commit.
+- The baseline is the one captured by `kw mission prepare` at the start commit.
+- Every committed, staged, unstaged or untracked path changed since that commit is inside the grant and listed in the result's `modified_paths`. Every untracked path not already recorded in `baseline_ignored_paths` counts as a change regardless of `.gitignore`, `.git/info/exclude`, your global ignore file, or `core.ignorecase`. Because the underlying verifier's `modified_paths` covers non-ignored changes only, newly ignored files left in the checkout are `BLOCKED` (remove generated or cache files, or keep them outside the repository). File contents are compared directly, so `diff.relative`, `assume-unchanged`, `skip-worktree`, filters and attributes hide nothing.
+- The result repeats the grant's `allowed_paths`, names no sensitive path outside it and no `ignorable_paths`.
+- The ordinary deterministic verification returns `PASS`. A `PARTIAL` is reported as `BLOCKED`.
+
+Grant paths are literal: a path, or a folder ending in `/`. A grant with `*`, `?` or `\` is refused. Because bytes are compared, a checkout that converts line endings or uses filters such as Git LFS is `BLOCKED`, and submodules are not supported. After delivery, check that `head` in the report is the candidate SHA you were shown.
+
+Limits: files already ignored when the baseline was captured are compared by name only, so a change to their content is not seen. It judges the files as they are while it runs, not afterwards. It does not run your checks or observe the agent; re-run them yourself. KUWAKEN does not run this command for you and does not require it before delivery or `mission accept`.
+
+### What `verify` does not check
+
+This release is `supervised` and `POLICY_ONLY`: KUWAKEN records your decisions and its own commands check them. It does not confine the agent.
+
+- Without `--mission`, `kw verify` does not read the grant. It compares the change with `allowed_paths` and `allowed_sensitive_paths` in `result.json`, which the worker can write, so a `PASS` says nothing about what you authorized.
+- It does not run your checks or observe the agent. Re-run them yourself.
+- Without `--mission`, a repository or global setting can hide a file: with `core.ignorecase=true` on a case-sensitive file system, a new `A.TXT` beside a tracked `a.txt` (including when ignored) is not listed and can pass. `--mission` is not affected.
+- A grant limits what KUWAKEN delivers. Git commands typed inside an agent session are limited only by that agent's own permissions.
+- `--mode observe` gives a session no authority from a grant. A grant that is present must still be valid for the session to start. It is not a filesystem boundary: what the agent can write is decided by its own permissions.
+- Every grant records at least one delivery operation; there is no implementation-only grant.
 
 ## 6. Interpreting Outcomes
 
@@ -184,14 +250,14 @@ Only a complete `RECEIPT.md` marks preparation complete. Keep any partial direct
 
 ## 7. Controlled Local Delivery
 
-Run `kuwaken delivery --help` (or `-h`) at any time for a read-only summary of delivery subcommands and flags without initiating any delivery operation.
+Run `kw delivery --help` (or `-h`) at any time for a read-only summary of delivery subcommands and flags without initiating any delivery operation.
 
 After verification passes, create a sealed delivery plan (`operations: ["commit"]`), verify it, and execute a local-only commit with an external journal and interactive terminal confirmation:
 
 ```bash
-kuwaken delivery plan --repo /path/to/repo --input /safe/place/delivery-request.json > /safe/place/delivery-plan.json
-kuwaken delivery verify --repo /path/to/repo --input /safe/place/delivery-plan.json
-kuwaken delivery execute --repo /path/to/repo --input /safe/place/delivery-plan.json \
+kw delivery plan --repo /path/to/repo --input /safe/place/delivery-request.json > /safe/place/delivery-plan.json
+kw delivery verify --repo /path/to/repo --input /safe/place/delivery-plan.json
+kw delivery execute --repo /path/to/repo --input /safe/place/delivery-plan.json \
   --journal /safe/place/delivery-journal.jsonl --author-name "Owner" --author-email "owner@example.com"
 ```
 
@@ -202,7 +268,7 @@ Interactive TTY confirmation is an operational safeguard, not cryptographic huma
 To reconcile an interrupted local delivery from its external journal without re-running Git mutations or rolling back automatically:
 
 ```bash
-kuwaken delivery recover --repo /path/to/repo --journal /safe/place/delivery-journal.jsonl \
+kw delivery recover --repo /path/to/repo --journal /safe/place/delivery-journal.jsonl \
   --repository https://example.invalid/owner/repo --branch feature/branch
 ```
 
@@ -212,8 +278,23 @@ kuwaken delivery recover --repo /path/to/repo --journal /safe/place/delivery-jou
 
 For a GitHub repository with an authenticated `gh`, on a new mission branch at the base:
 
-1. At a trusted terminal, grant Gate 1: `kuwaken mission grant --mission-text 'One line' --allow src/ --check <required check>`. Add `--attempts 2` to allow one corrective candidate.
-2. Describe the mission to your native provider. After verification it runs `kuwaken mission resume --message 'One line'`, with `--wait 600` to stay until checks settle.
-3. At `AWAITING_GATE_2`, review the draft pull request and run `kuwaken mission accept` at a trusted terminal. It accepts that exact commit and closes the mission.
+1. At a trusted terminal, grant Gate 1: `kw mission grant --mission-text 'One line' --allow src/ --check <required check>`. Add `--attempts 2` to allow one corrective candidate.
+2. Describe the mission to your native provider. After verification it runs `kw mission resume --message 'One line'`, with `--wait 600` to stay until checks settle.
+3. At `AWAITING_GATE_2`, review the draft pull request and run `kw mission accept` at a trusted terminal. It accepts that exact commit and closes the mission.
+
+### When Gate 1 reports `UNTRACKED_OUTSIDE_SCOPE`
+
+Delivery does not read your global ignore file, so a file hidden only by it still blocks the grant. List what is refused:
+
+```bash
+git -c core.excludesFile=/dev/null ls-files --others --exclude-standard
+git check-ignore -v --no-index -- PATH
+```
+
+Native providers can create local configuration after the mission is prepared; Claude Code writes `.claude/settings.local.json` when you approve a project MCP server or a lasting permission. Move the file out of the checkout, or, if you created it on purpose, add that exact path to `.git/info/exclude`, never a whole provider directory. KUWAKEN may not detect later changes to an excluded file, so this is not a security boundary; review it, and prefer one-time permission approvals.
+
+A baseline captured before the file existed keeps `kw verify` at `BLOCKED`. Capture a new one with `kw mission prepare` and the same `--checkout` and `--branch` but a new empty private `--mission` folder, then grant and verify against it. The refusal prints these commands; when you have untracked files inside the grant they move them aside first and back afterwards, and when tracked files are modified they print no command.
+
+Native plan approval and permission prompts are not Gate 1 or Gate 2: only `mission grant` and `mission accept` record them.
 
 If a session cannot complete a step, it prints the exact command to run elsewhere. Both gates are `POLICY_ONLY`; see [the lifecycle and its limits](DELIVERY_EXECUTOR.md#mission-lifecycle).
