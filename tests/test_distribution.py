@@ -405,8 +405,9 @@ class VersionAndSkillTests(unittest.TestCase):
                     self.assertIn(expected, got)
 
             form = 'unsupported launcher form'
-            pip = {'plain': 'accept', 'a b': 'accept', 'd$KW': 'accept', 'd$KW x': form, "it's": 'accept',
-                   "it's x": 'accept', 'b\\s x': form, 'tick`x y': form, long: 'accept', long[:180] + '$KW': form,
+            # `$1` (not `$IDENT`) avoids Python 3.9 distutils.util.subst_vars while still triggering POSIX sh expansion.
+            pip = {'plain': 'accept', 'a b': 'accept', 'd$1': 'accept', 'd$1 x': form, "it's": 'accept',
+                   "it's x": 'accept', 'b\\s x': form, 'tick`x y': form, long: 'accept', long[:180] + '$1': form,
                    '(p)' + long[:180]: form}
             for number, (name, expected) in enumerate(pip.items()):
                 with self.subTest(installer='pip', layout=name[:20] + str(len(name))):
