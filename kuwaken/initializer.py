@@ -17,16 +17,18 @@ import stat
 import sys
 
 from ._root import framework_root
+from . import _ui
 
 ROOT = framework_root()
-USAGE = ('usage: kw init [--dry-run]\n'
+USAGE = ('usage: kw init [--dry-run] [--json]\n'
          '       kw init --repo PATH [--target agents|claude-code] [--dry-run | --apply | --check | --upgrade [--dry-run] | --uninstall [--dry-run]]\n'
-         'Without --repo, initialize the current repository using providers on PATH; --dry-run previews.\n'
+         'Without --repo, initialize or safely upgrade intact KUWAKEN bundles in the current repository using providers on PATH; --dry-run previews, --json emits JSON.\n'
          'It writes project-local Skill folders (.agents/skills/kuwaken, and .claude/skills/kuwaken with .mcp.json when\n'
          'Claude Code is on PATH) and adds them to .git/info/exclude, so Git does not show them.\n'
          'With --repo and no action, preview the selected target (default: agents).\n'
          '--target claude-code selects .claude/skills/kuwaken; the bundle is identical.\n'
-         'The claude-code target also creates a project-local .mcp.json when absent; an existing one is never edited.\n'         '--apply creates only the offline Skill bundle; --upgrade replaces an intact older managed bundle; add --dry-run to preview.\n'
+         'The claude-code target also creates a project-local .mcp.json when absent; an existing one is never edited.\n'
+         '--apply creates only the offline Skill bundle; --upgrade replaces an intact older managed bundle; add --dry-run to preview.\n'
          '--uninstall removes only an intact manifest-verified bundle; add --dry-run to preview.\n'
          '--check verifies local files only; no provider is probed or authorized.\n'
          'Optional EXPERIMENTAL capture (with --apply or --check only): --journal FILE --repo-classification C\n'
@@ -623,9 +625,38 @@ def _installation_layout(fd, installer, target, *, uninstall=False):
     return skill, present_legacies[0] if present_legacies else None
 
 
-def _auto_initialize(preview):
+def _diagnose_conflict(fd, skill, content, installer):
+    """Best-effort read-only inventory diff for an existing destination. Never echoes file contents."""
+    info = {'extra': [], 'missing': [], 'modified': []}
+    try:
+        with _directory(fd, skill.parts) as destination:
+            actual_files = {name for name in _inventory(destination) if not name.endswith('/')}
+            expected_files = set(content)
+            info['extra'] = sorted(actual_files - expected_files)[:10]
+            info['missing'] = sorted(expected_files - actual_files)[:10]
+            modified = []
+            for name in sorted(actual_files & expected_files):
+                if len(modified) >= 10:
+                    break
+                try:
+                    with _directory(destination, Path(name).parts[:-1]) as parent:
+                        data = _read(parent, Path(name).name, MAX_MANIFEST)
+                    if data != content[name]:
+                        modified.append(name)
+                except (Refused, OSError):
+                    modified.append(name)
+            info['modified'] = modified
+    except (Refused, OSError):
+        pass
+    return info
+
+
+def _auto_initialize(preview, as_json=False):
     started = False
+    upgraded = False
     target = None
+    conflict_skill = None
+    conflict_detail = None
     try:
         if not _supported():
             raise Refused('unsupported_filesystem_primitives')
@@ -641,8 +672,26 @@ def _auto_initialize(preview):
                 for target in targets:
                     skill, legacy = _installation_layout(fd, installer, target)
                     if legacy:
+                        conflict_skill = legacy
                         raise Refused('legacy_installation_present')
-                    plans[skill] = _existing(fd, content, hashes, installer, skill)
+                    try:
+                        exists = _existing(fd, content, hashes, installer, skill)
+                        plans[skill] = ('verified' if exists else 'install', None, None)
+                    except Refused as conflict_err:
+                        owned = None
+                        try:
+                            with _directory(fd, skill.parts) as destination:
+                                raw_manifest = _read(destination, installer.MANIFEST, MAX_MANIFEST)
+                                record = json.loads(raw_manifest, object_pairs_hook=_unique)
+                                if isinstance(record, dict) and record.get('format') == 2:
+                                    owned = _validate_owned_manifest(destination, installer)
+                        except (Refused, OSError, ValueError):
+                            owned = None
+                        if owned is None:
+                            conflict_skill = skill
+                            conflict_detail = _diagnose_conflict(fd, skill, content, installer)
+                            raise conflict_err from None
+                        plans[skill] = ('upgrade', None, owned)
                 mcp = _mcp_plan(fd, repo=root) if 'claude-code' in targets else None
                 if mcp == 'create' and not preview:
                     _mcp_create(fd)  # before any Git or Skill write: a late-appearing file leaves no residue
@@ -651,10 +700,22 @@ def _auto_initialize(preview):
                 with _directory(anchor, common.parts[1:]) as git, _stage_excludes(
                         git, [*plans, MCP] if mcp in ('create', 'owned') else plans, preview) as pending:
                     if not preview:
-                        for skill, exists in plans.items():
-                            if not exists:
+                        for skill, (action, source_legacy, owned) in plans.items():
+                            if action == 'install':
                                 started = True
                                 _apply(fd, content, installer, skill)
+                                if not _existing(fd, content, hashes, installer, skill):
+                                    raise Refused('installation_missing')
+                            elif action == 'upgrade':
+                                started = True
+                                upgraded = True
+                                _upgrade(fd, skill, installer, content, hashes, owned)
+                                if not _existing(fd, content, hashes, installer, skill):
+                                    raise Refused('installation_missing')
+                            elif action == 'upgrade_legacy':
+                                started = True
+                                upgraded = True
+                                _replace(fd, source_legacy, skill, installer, content, hashes, owned)
                                 if not _existing(fd, content, hashes, installer, skill):
                                     raise Refused('installation_missing')
                 started = started or pending
@@ -665,28 +726,90 @@ def _auto_initialize(preview):
             reason = 'interrupted'
         else:
             reason = str(error) if isinstance(error, Refused) else 'validation_or_io_failure'
-        print('RESULT: %s reason=%s' % ('PARTIAL' if started else 'BLOCKED', reason), file=sys.stderr)
+        status_label = 'PARTIAL' if started else 'BLOCKED'
+        recovery = None
         if started:
-            print('Check the selected targets with --check before retrying. See automatic install recovery '
-                  'in docs/QUICKSTART.md.', file=sys.stderr)
+            recovery = 'Check the selected targets with --check before retrying. See automatic install recovery in docs/QUICKSTART.md.'
         elif target:
-            print('Inspect the %s target. From the repository root, preview migration of an intact older bundle with '
-                  'kw init --repo . --target %s --upgrade --dry-run.' % (target, target), file=sys.stderr)
+            recovery = ('Inspect the %s target. From the repository root, preview migration of an intact older bundle with '
+                        'kw init --repo . --target %s --upgrade --dry-run. Move or back up any unmanaged files before retrying.'
+                        % (target, target))
         elif reason == 'invalid_git_root':
-            print('Run kw init inside a Git working tree.', file=sys.stderr)
+            recovery = 'Run kw init inside a Git working tree (run `git init` first in a new directory).'
         else:
-            print('Check Git metadata, exclude.lock and destination permissions. See docs/QUICKSTART.md.', file=sys.stderr)
+            recovery = 'Check Git metadata, exclude.lock and destination permissions. See docs/QUICKSTART.md.'
+        if as_json:
+            payload = {
+                'schema': 'kuwaken-init/1',
+                'result': status_label,
+                'reason': reason,
+                'target': target,
+                'conflict_path': conflict_skill.as_posix() if conflict_skill else None,
+                'conflicts': conflict_detail,
+                'recovery': recovery,
+            }
+            sys.stdout.write(_ui.dump_json(payload))
+            return 1 if started else 2
+        print(_ui.format_line('fail', 'RESULT: %s reason=%s' % (status_label, reason), stream=sys.stderr),
+              file=sys.stderr)
+        if conflict_skill and conflict_detail:
+            print('Conflict in %s/ (unmanaged or modified files preserved):' % conflict_skill.as_posix(), file=sys.stderr)
+            for label in ('extra', 'modified', 'missing'):
+                items = conflict_detail.get(label)
+                if items:
+                    shown = ', '.join(json.dumps(item, ensure_ascii=True) for item in items)
+                    print('  %s: %s' % (label, shown), file=sys.stderr)
+        print(recovery, file=sys.stderr)
         return 1 if started else 2
 
-    print('Providers on PATH: ' + (', '.join(providers) if providers else 'none (agents target selected)'))
-    for skill, exists in plans.items():
-        print('%s %s/' % ('Verified' if exists else 'Would install' if preview else 'Installed and verified', skill))
+    if preview:
+        result = 'PREVIEW'
+    elif upgraded:
+        result = 'UPGRADED'
+    elif started:
+        result = 'INITIALIZED'
+    else:
+        result = 'UNCHANGED'
+
+    if as_json:
+        payload = {
+            'schema': 'kuwaken-init/1',
+            'result': result,
+            'preview': preview,
+            'providers': providers,
+            'targets': {
+                skill.as_posix(): {
+                    'action': action,
+                    'from': source_legacy.as_posix() if source_legacy else None,
+                }
+                for skill, (action, source_legacy, _) in plans.items()
+            },
+            'mcp': mcp,
+            'excludes_updated': bool(started),
+        }
+        sys.stdout.write(_ui.dump_json(payload))
+        return 0
+
+    print(_ui.format_line('muted', 'Providers on PATH: ' + (', '.join(providers) if providers else 'none (agents target selected)')))
+    for skill, (action, source_legacy, _) in plans.items():
+        if action == 'verified':
+            line = 'Verified %s/' % skill
+            kind = 'ok'
+        elif action == 'install':
+            line = '%s %s/' % ('Would install' if preview else 'Installed and verified', skill)
+            kind = 'ok'
+        elif action == 'upgrade':
+            line = '%s %s/' % ('Would upgrade' if preview else 'Upgraded and verified', skill)
+            kind = 'ok'
+        else:
+            line = '%s %s/ -> %s/' % ('Would upgrade' if preview else 'Upgraded and verified', source_legacy, skill)
+            kind = 'ok'
+        print(_ui.format_line(kind, line))
     if mcp:
         _mcp_report(mcp, preview)
-    if started and all(plans.values()):
-        print('Updated local Git exclusions.')
-    result = 'PREVIEW' if preview else 'INITIALIZED' if started else 'UNCHANGED'
-    print('RESULT: ' + result)
+    if started and all(action == 'verified' for action, _, _ in plans.values()):
+        print(_ui.format_line('ok', 'Updated local Git exclusions.'))
+    print(_ui.format_line('ok', 'RESULT: ' + result))
     return 0
 
 
@@ -902,8 +1025,8 @@ def main(argv):
     if args in (['--help'], ['-h']):
         sys.stdout.write(USAGE)
         return 0
-    if args in ([], ['--dry-run']):
-        return _auto_initialize(preview=bool(args))
+    if set(args) <= {'--dry-run', '--json'} and len(args) == len(set(args)):
+        return _auto_initialize(preview='--dry-run' in args, as_json='--json' in args)
     parsed = _parse(args)
     if parsed is None:
         sys.stderr.write('BLOCKED: usage\n' + USAGE)

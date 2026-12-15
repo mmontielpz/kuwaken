@@ -48,7 +48,9 @@ UNTOUCHED = {
     # Updated by M05-C consolidated DX remediation (owner-authorized Gate 1): session context, root-probe and prompt-count guidance; was 376f7a599d6e.
     # DX-READY-001A: commands are now `kw` (previous 236f29c38a87).
     # DX-READY-001A-R4: native approvals are not Gates (previous cdcf2e3c1adb).
-    '.agents/skills/kuwaken/SKILL.md': '58a2b7a8f73228aa6adcf3c746e9b6f5509789976eb759840ef74c933612720b',
+    # DX-REFINEMENT-001 (WP-06): concise Skill with kw check and task-proportional planning (previous 58a2b7a8f732).
+    # DX-REMEDIATION-001 (REM-03): restore mission resume/status/next guidance alongside kw check (previous 70908b60afe1).
+    '.agents/skills/kuwaken/SKILL.md': '81bf48e8e3996df53449e5615c7171613f31ec1d8efe38fce4cb6b29ff0f6a09',
     # Updated by FORGI-ENGINEERING-KNOWLEDGE-IMPLEMENTATION-001 (owner-authorized): native references/ bundle support in payload/manifest_files; was ffd9d76d8911.
     # Updated by Foundation Reset I2 final remediation (owner-authorized): the --skill-target guidance now names the supported `kuwaken init` command; was 680d893c7d66.
     # DX-READY-001A: hint text names `kw` (previous a3dbcd62484b).
@@ -179,30 +181,14 @@ class Validate(ExperienceCliCase):
 
 class CompatibilityAndPackaging(ExperienceCliCase):
     def test_top_level_usage_gains_exactly_one_line(self):  # CP-01
-        lines = cli.USAGE.splitlines(keepends=True)
-        added = [line for line in lines if line.lstrip().startswith('experience')]
-        self.assertEqual(len(added), 1)
-        # DISTRIBUTION-058 added exactly one more usage line, for --version.
-        version_lines = [line for line in lines if line.lstrip().startswith('--version')]
-        self.assertEqual(len(version_lines), 1)
-        added += version_lines
-        # MEASUREMENT-FOUNDATION-001 added exactly one more usage line, for measure.
-        measure_lines = [line for line in lines if line.lstrip().startswith('measure ')]
-        self.assertEqual(len(measure_lines), 1)
-        added += measure_lines
-        # M04-C S2b added exactly one more usage line, for mission.
-        mission_lines = [line for line in lines if line.lstrip().startswith('mission ')]
-        self.assertEqual(len(mission_lines), 1)
-        added += mission_lines
-        codex_lines = [line for line in lines if line.lstrip().startswith('codex ')]
-        self.assertEqual(len(codex_lines), 1)
-        added += codex_lines
-        # DX-READY-001A added one line for the Claude Code and Antigravity launchers and one for Copilot.
-        native_lines = [line for line in lines if line.lstrip().startswith(('claude ', 'copilot '))]
-        self.assertEqual(len(native_lines), 2)
-        added += native_lines
-        self.assertEqual(''.join(line for line in lines if line not in added), BASELINE_USAGE)
+        # DX-REFINEMENT-001 (D04): default --help is concise and points to --help --all for experimental commands.
         self.assertEqual(self.run_cli('--help')[1], cli.USAGE)
+        self.assertIn('--help --all', cli.USAGE)
+        all_help = self.run_cli('--help', '--all')[1]
+        self.assertEqual(all_help, cli.USAGE_ALL)
+        exp_lines = [line for line in cli.USAGE_ALL.splitlines() if line.lstrip().startswith('experience')]
+        self.assertEqual(len(exp_lines), 1)
+        self.assertIn('EXPERIMENTAL', exp_lines[0])
 
     def test_other_commands_never_import_the_experience_modules(self):  # CP-05, S-12
         script = ('import sys\nfrom kuwaken import cli\n'

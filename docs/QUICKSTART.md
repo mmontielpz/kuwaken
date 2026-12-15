@@ -128,7 +128,7 @@ KUWAKEN recognizes its server under another name when the entry runs the module 
 
 ### Existing installations
 
-An installation made by an earlier build can report `installation_version_conflict` even when both builds print the same `kw --version`: the installed bundle differs from the one your CLI ships. `--check` and `--apply` refuse and leave it unchanged. For an intact older installation, run `kw init --repo /path/to/repo --target claude-code --uninstall`, then run the same command with `--apply` and then with `--check`. Use `--target agents` for `.agents/skills/kuwaken/`.
+An installation made by an earlier build can report `installation_version_conflict` even when both builds print the same `kw --version`: the installed bundle differs from the one your CLI ships. Bare `kw init` automatically upgrades intact manifest-verified format-2 managed bundles (`RESULT: UPGRADED`), while refusing legacy format-1 or unmanaged/edited files (`BLOCKED`, with sanitized path diffs). With explicit `--repo`, `--check` and `--apply` still refuse and leave it unchanged; for an intact older installation, run `kw init --repo /path/to/repo --target claude-code --uninstall`, then run the same command with `--apply` and then with `--check` (or use `--upgrade`). Use `--target agents` for `.agents/skills/kuwaken/`.
 
 Add `--dry-run` to `--uninstall` to list what would be removed. Uninstall first verifies the installation against its own manifest: an edited managed file stops it with `installation_content_conflict`, and an added or missing file with `installation_inventory_conflict`. Nothing is removed then. Copy your changes outside the project and inspect them before any retry.
 
@@ -151,12 +151,12 @@ From the repository root, run `kw init --repo . --target agents --check` or use 
 ## 3. Diagnose Environment and Repository State
 
 ```bash
-kw doctor
-kw doctor --repo .
-kw status --repo .
+kw doctor [--repo .] [--verbose] [--json]
+kw status [--repo .] [--verbose] [--json]
+kw --help --all
 ```
 
-`doctor` and `status` are read-only and never execute repository Git hooks or filters. Pass `--repo PATH` to `doctor` to inspect a specific repository's Skill markers from any working directory; missing or non-directory paths fail closed with exit code `2`.
+`doctor` and `status` are read-only and never execute repository Git hooks or filters. Pass `--repo PATH` to `doctor` to inspect a specific repository's Skill markers from any working directory; missing or non-directory paths fail closed with exit code `2`. Pass `--verbose` for full framework file details or `--json` for machine-readable output. `kw status` also detects unborn `HEAD` (`no commits yet`), installed project Skills, and read-only local mission grant state (`GRANT_RECORDED` with `binding=UNVERIFIED`, `GRANT_EXPIRED`, or `GRANT_INVALID`). Because `status` never invokes Git, it cannot verify live origin or ancestry binding; execution (`kw check` / `kw verify --mission`) is the binding authority.
 
 Run `doctor` from the project directory (or with `--repo PATH`) to see canonical launchers found on PATH and matching project Skill markers. Native discovery and activation require separate evidence. Doctor identifies an `ai-sdlc-lite` Skill by project scope, name and SHA-256 and prints a backup command. Keep the backup outside the project before any owner-run retirement. To restore it, copy the saved directory back into its original Skill scope once that destination is clear. Package uninstall and managed KUWAKEN Skill uninstall preserve separate `ai-sdlc-lite` and unrelated Skills.
 
@@ -207,6 +207,35 @@ This captures a local baseline and creates a blocked, in-progress result draft, 
 If the task requires independent custody, have the operator capture the baseline outside worker write access. For preparation from a readable, protected baseline, supply `--baseline-record FILE --expected-baseline-sha256 HEX` together. The receipt records declared operator provenance and the matched byte digest. It leaves custody unverified. The command references the input in place and does not copy it into worker storage.
 
 Only a complete `RECEIPT.md` marks preparation complete. Keep any partial directory and use a fresh directory if preparation is interrupted. Preparation runs no task checks and grants no approval. Continue with the existing result and verification steps using the recorded baseline.
+
+### Local-first mission startup and deterministic `kw check`
+
+For local-first repositories (with or without a remote; pass `--init-baseline` on a clean fresh `git init` repository with unborn `HEAD` to include one empty baseline commit in Gate 1 authorization):
+
+```bash
+kw mission start --mission-text "Implement feature" --allow src/app.py --allow tests/test_app.py \
+  --check "python3 -m unittest discover -s tests" [--init-baseline]
+kw claude --mode implement [--scoped-tools]   # optional native session (POLICY_ONLY)
+kw check [--verbose] [--json]
+```
+
+`kw mission start` validates a clean working tree and non-shell check commands before Gate 1 `YES`, creates the approved unborn branch ref conditionally when `--init-baseline` is authorized, binds `local-checks.json` by SHA-256 into `grant.json['mission']`, and captures and validates `baseline.json` outside the repository. `kw check` runs those bound commands with a sanitized environment, writes each run into its own immutable attempt directory `<mission>/evidence/attempts/attempt-NNNN/` (`check-<i>.log`, `result.json`, `check-report.json`, and `attempt-state.json`), and runs `mission_run._grant_verification` plus Frozen Core `scripts/verify_scope.py`. Passing tests alone never yield `PASS`.
+
+#### Attempt layout and evidence publication
+
+There is no `latest.json`. Each `kw check` invocation allocates the next `<mission>/evidence/attempts/attempt-NNNN/` directory and preserves earlier attempts unchanged. `attempt-state.json`, written last, is the single authoritative commit record for that attempt. The highest-numbered attempt is current; an incomplete or indeterminate newer attempt never falls back to an earlier `PASS`. Every failure after an attempt exists exits non-zero and names the attempt in both JSON and text output.
+
+| Outcome of the highest-numbered attempt | On disk | Consumer action |
+| --- | --- | --- |
+| `COMPLETE` | `state=complete`, `result.json` and `check-report.json` digests match | A recorded verdict. Accept `PASS` only if also `CONFIRMED` |
+| `INCOMPLETE` | no state record, or `state=in_progress` (running or interrupted) | No verdict. Re-run |
+| `INDETERMINATE` | `state=indeterminate`, unreadable record, or digest mismatch | No verdict. Re-run |
+
+**`CONFIRMED PASS` rule.** A `PASS` is confirmed only when **all** of the following hold: the consumer observed its own `kw check` invocation exit `0`; that output names attempt `N` and its `result_sha256`; and attempt `N`'s `attempt-state.json` is `COMPLETE` with `status: "PASS"` and matching digests. A `COMPLETE` record whose execution outcome the consumer did not observe is never accepted automatically.
+
+**Recovery.** Run `kw check` again to create a new attempt. Never edit, repair, or delete an earlier attempt. An in-progress attempt and an interrupted one look alike on disk; the new run queues on the mission lock, and check commands run again so they must tolerate repetition. A refusal before an attempt exists changes no evidence; the older record describes only its own run.
+
+**Unattended consumers.** Unattended orchestrators must never accept a `PASS` by scanning disk. Record the observed exit status, attempt number, and `result_sha256` in the orchestrator's own journal before acting; if that observation is lost (crash, restart, kill), re-run within the orchestrator's own retry budget.
 
 ### Verify against your grant
 

@@ -36,6 +36,7 @@ import unicodedata
 from pathlib import Path
 
 from ._root import framework_root
+from . import _ui
 
 __all__ = ['main', 'ROOT', 'VERIFIER']
 
@@ -59,17 +60,31 @@ SKILL_SCOPES = (
 )
 USAGE = (
     'usage: kw <command> [args]\n'
-    '  verify|baseline|seal|codes   run scripts/verify_scope.py with the same arguments (verify supports --format summary|json)\n'
-    '  doctor                       read-only environment and framework check\n'
-    '  status [--repo PATH]         read-only HEAD and active-task report\n'
+    '  init [--dry-run] [--json]    set up KUWAKEN Skills in this Git repository\n'
+    '  status [--repo PATH]         read-only repository, Skill, and mission status\n'
+    '  doctor [--repo PATH]         read-only environment and provider check\n'
+    '  claude|codex|agy|copilot     launch a native provider with mission scope\n'
+    '  mission <subcommand>         start, prepare, grant, resume, accept, or inspect a mission\n'
+    '  check [--repo PATH]          run authorized checks and verify scope deterministically\n'
+    '  verify|baseline|seal|codes   run scripts/verify_scope.py directly\n'
+    '  --version                    print the installed CLI version\n'
+    '\n'
+    'Run `kw --help --all` for delivery, adapter, template, and experimental commands.\n'
+)
+USAGE_ALL = (
+    'usage: kw <command> [args]\n'
+    '  init [--dry-run] [--json]    set up offline Skills in the current Git repository\n'
+    '  status [--repo PATH] [--verbose] [--json]  read-only HEAD, Skill, and active-task report\n'
+    '  doctor [--repo PATH] [--verbose] [--json]  read-only environment and framework check\n'
     '  codex                        launch native Codex with checked mission scope\n'
     '  claude | agy                 launch Claude Code or Antigravity: observe, or implement under a grant\n'
     '  copilot                      launch native Copilot CLI with mission context\n'
+    '  mission start|prepare|grant|resume|accept|status  one mission from preparation through verified closure (docs/DELIVERY_EXECUTOR.md)\n'
+    '  check [--repo PATH] [--mission DIR] [--timeout S] [--verbose] [--json]  run bound local checks and verify scope\n'
+    '  verify|baseline|seal|codes   run scripts/verify_scope.py with the same arguments (verify supports --format summary|json)\n'
     '  adapter list|validate|matrix read-only provider adapter declarations (see adapters/README.md)\n'
     '  delivery plan|verify|report|execute|recover  delivery preflight, local commit, and observe-only recovery (docs/DELIVERY_CONTRACT.md)\n'
-    '  mission prepare|grant|resume|accept|status  one mission from preparation through verified closure (docs/DELIVERY_EXECUTOR.md)\n'
     '  result-template --repo PATH --out F [--baseline-record F] generate fail-closed result.json template\n'
-    '  init                        set up offline Skills in the current Git repository\n'
     '  experience validate --journal F  EXPERIMENTAL offline Experience journal check (read-only)\n'
     '  measure new|import|validate|aggregate|export  EXPERIMENTAL offline measurement records\n'
     '  --version                    print the installed CLI version\n'
@@ -189,7 +204,7 @@ def _provider_discovery(markers):
     return rows
 
 
-def _doctor(repo_path=None):
+def _doctor(repo_path=None, verbose=False, as_json=False):
     target = None
     if repo_path is not None:
         if repo_path and '\x00' not in repo_path:
@@ -205,51 +220,94 @@ def _doctor(repo_path=None):
 
     failed = False
     lines = []
+    data = {
+        'schema': 'kuwaken-doctor/1',
+        'enforces': False,
+        'scope': {'repository_verification': 'SUPPORTED', 'execution_confinement': 'UNKNOWN (POLICY_ONLY)'},
+        'framework_files': {},
+        'unknowns': {},
+    }
 
-    def row(label, state, detail=''):
-        lines.append(f'{label}: {state}' + (f' ({detail})' if detail else ''))
+    def row(label, state, detail='', kind=None):
+        text = f'{label}: {state}' + (f' ({detail})' if detail else '')
+        if kind is None:
+            kind = {'OK': 'ok', 'FAIL': 'fail', 'UNKNOWN': 'muted', 'NOT_IDENTIFIED': 'warn', 'INFO': 'muted'}.get(state)
+        lines.append(_ui.format_line(kind, text))
 
     version = '.'.join(str(part) for part in sys.version_info[:3])
     if sys.version_info[:2] >= MIN_PYTHON:
         row('python', 'OK', f'{version}; minimum {MIN_PYTHON[0]}.{MIN_PYTHON[1]}')
+        data['python'] = {'status': 'OK', 'version': version}
     else:
         failed = True
         row('python', 'FAIL', f'{version}; minimum {MIN_PYTHON[0]}.{MIN_PYTHON[1]}')
         lines.append('action: activate Python 3.9 or newer and run `kw doctor`.')
+        data['python'] = {'status': 'FAIL', 'version': version}
     git = _git_version()
     if git:
         row('git', 'OK', git)
+        data['git'] = {'status': 'OK', 'version': git}
     else:
         failed = True
         row('git', 'FAIL', 'not found or not runnable')
         lines.append('action: install or expose Git on PATH, then run `git --version`.')
+        data['git'] = {'status': 'FAIL', 'version': None}
     launcher, reason = _resolve_launcher()
     row('launcher', 'OK' if launcher else 'NOT_IDENTIFIED', launcher or reason)
+    data['launcher'] = {'status': 'OK' if launcher else 'NOT_IDENTIFIED', 'path': launcher, 'reason': reason}
+    file_ok = 0
+    file_failures = []
     for name in REQUIRED_FILES:
         path = ROOT / name
         if path.is_symlink():
             problem = 'is a symlink'
         elif path.is_file():
-            row(f'file {name}', 'OK')
+            file_ok += 1
+            data['framework_files'][name] = 'OK'
+            if verbose:
+                row(f'file {name}', 'OK')
             continue
         else:
             problem = 'missing'
         failed = True
+        data['framework_files'][name] = f'FAIL: {problem}'
+        file_failures.append((name, problem))
+    if not verbose and not file_failures:
+        row('framework files', 'OK', f'{file_ok}/{len(REQUIRED_FILES)} verified')
+    for name, problem in file_failures:
         row(f'file {name}', 'FAIL', problem)
         lines.append('action: restore this file from the reviewed checkout or reinstall from the verified wheel.')
-    row('framework root', 'INFO', str(ROOT))
+    data['framework_root'] = str(ROOT)
+    if verbose:
+        row('framework root', 'INFO', str(ROOT))
     for label in ('native agent sandbox and permissions', 'agent skill discovery', 'network policy',
                   'platform qualification (macOS, Windows)', 'live agent qualification'):
         row(label, 'UNKNOWN', 'not inspected; this tool does not establish it')
+        data['unknowns'][label] = 'UNKNOWN'
     inventory, markers = _skill_inventory(target if target is not None else Path.cwd())
     if not inventory:
         location = 'the current directory' if target is None else 'the specified repository'
         inventory.append(f'skill inventory: NONE in {location}')
-    lines.extend(inventory)
-    lines.extend(_provider_discovery(markers))
+    data['skills'] = sorted(p.as_posix() for p in markers)
+    data['skill_inventory'] = list(inventory)
+    lines.extend(_ui.format_line('ok' if ': PRESENT' in item else 'muted', item) if not item.startswith('action:') else item
+                 for item in inventory)
+    provider_rows = _provider_discovery(markers)
+    data['providers'] = list(provider_rows)
+    for item in provider_rows:
+        if item.startswith('action:'):
+            lines.append(item)
+        else:
+            lines.append(_ui.format_line('ok' if ': INSTALLED ' in item else 'muted', item))
+    row('scope', 'POLICY_ONLY', 'repository verification only; external execution confinement is UNKNOWN', kind='warn')
     lines.append('note: doctor reads files and runs `git --version` only. It enforces nothing and grants no authority.')
-    lines.append('RESULT: ' + ('BLOCKED' if failed else 'READY (required checks only; UNKNOWN items remain UNKNOWN)'))
-    sys.stdout.write('\n'.join(lines) + '\n')
+    result_text = 'BLOCKED' if failed else 'READY (required checks only; UNKNOWN items remain UNKNOWN)'
+    data['result'] = 'BLOCKED' if failed else 'READY'
+    lines.append(_ui.format_line('fail' if failed else 'ok', 'RESULT: ' + result_text))
+    if as_json:
+        _emit(_ui.dump_json(data))
+    else:
+        _emit('\n'.join(lines) + '\n')
     return 2 if failed else 0
 
 
@@ -418,38 +476,131 @@ def _emit(text):
         sys.stdout.write(text.encode('ascii', 'backslashreplace').decode('ascii'))
 
 
+def _is_unborn_ref(git_dir, common, ref):
+    """True when `ref` is a valid refs/heads/* name and neither loose ref nor packed-refs exists at all."""
+    if not ref.startswith('refs/heads/'):
+        return False
+    parts = ref.split('/')
+    for base in (git_dir, common) if git_dir != common else (git_dir,):
+        try:
+            os.lstat(str(base.joinpath(*parts)))
+            return False  # file or symlink exists (may be invalid/unreadable) -> not unborn
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return False
+    try:
+        os.lstat(str(common / 'packed-refs'))
+        return False  # packed-refs exists -> ref absence is unresolved/unknown, not necessarily unborn
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def _status_skills(repo):
+    """Return sorted relative KUWAKEN Skill directories present as regular files (read-only, no symlinks)."""
+    found = []
+    for _, parts in SKILL_SCOPES:
+        if not all(_safe_dir(repo.joinpath(*parts[:depth])) for depth in range(1, len(parts) + 1)):
+            continue
+        skill_dir = repo.joinpath(*parts, 'kuwaken')
+        if _safe_dir(skill_dir) and _read_regular(skill_dir, 'SKILL.md', limit=1) is not None:
+            found.append(skill_dir.relative_to(repo).as_posix())
+    return found
+
+
 def _status(rest):
     repo = Path.cwd() if ROOT == Path(__file__).resolve().parent / '_framework' else ROOT
     args = list(rest)
-    if args:
-        if len(args) == 2 and args[0] == '--repo':
-            repo = Path(args[1])
+    verbose = False
+    as_json = False
+    repo_seen = False
+    while args:
+        flag = args.pop(0)
+        if flag == '--repo' and args and not repo_seen:
+            repo = Path(args.pop(0))
+            repo_seen = True
+        elif flag in ('--verbose', '-v') and not verbose:
+            verbose = True
+        elif flag == '--json' and not as_json:
+            as_json = True
         else:
-            _err('usage: kw status [--repo PATH]')
+            _err('usage: kw status [--repo PATH] [--verbose] [--json]')
             return 2
     repo = repo.resolve()
     shown = str(repo) if _display_safe(str(repo)) else str(repo).encode('unicode_escape').decode('ascii')
-    lines = [f'repository: {shown}']
+    lines = [_ui.format_line('muted', f'repository: {shown}')]
+    payload = {
+        'schema': 'kuwaken-status/1',
+        'repository': shown,
+        'git': None,
+        'branch': None,
+        'head': None,
+        'unborn': False,
+        'working_tree_state': 'UNKNOWN',
+        'skills': [],
+        'active_task': None,
+        'scope': {'repository_verification': 'READ_ONLY', 'execution_confinement': 'UNKNOWN (POLICY_ONLY)'},
+    }
     located = _locate_git(repo) if repo.is_dir() else None
     if located is None:
-        lines.append('git: UNKNOWN (no safely readable Git directory; Git was not invoked)')
+        lines.append(_ui.format_line('warn', 'git: UNKNOWN (no safely readable Git directory; Git was not invoked)'))
+        payload['git'] = 'UNKNOWN'
     else:
+        payload['git'] = 'OK'
         git_dir, common = located
         line = _first_line(_read_regular(git_dir, 'HEAD', limit=512))
-        branch = head = None
+        branch = head = ref = None
         if line.startswith('ref:'):
-            ref = line[len('ref:'):].strip(' ')
-            if _ref_ok(ref):
+            cand = line[len('ref:'):].strip(' ')
+            if _ref_ok(cand):
+                ref = cand
                 branch = ref[len('refs/heads/'):] if ref.startswith('refs/heads/') else ref
                 head = _resolve_ref(git_dir, common, ref)
         elif _oid_ok(line):
             branch, head = '(detached)', line
-        lines.append(f'branch: {branch if branch else "UNKNOWN (HEAD is malformed or not safe to follow)"}')
-        lines.append(f'head: {head if head else "UNKNOWN"}')
-    lines.append('working tree state: UNKNOWN (not inspected; Git is not invoked)')
+        unborn = bool(head is None and ref is not None and _is_unborn_ref(git_dir, common, ref))
+        payload['branch'] = branch
+        payload['head'] = head
+        payload['unborn'] = unborn
+        lines.append(_ui.format_line('ok' if branch else 'warn',
+                                     f'branch: {branch if branch else "UNKNOWN (HEAD is malformed or not safe to follow)"}'))
+        if head:
+            lines.append(_ui.format_line('ok', f'head: {head}'))
+        elif unborn:
+            lines.append(_ui.format_line('warn', 'head: UNKNOWN (no commits yet)'))
+        else:
+            lines.append(_ui.format_line('warn', 'head: UNKNOWN'))
+    skills = _status_skills(repo) if repo.is_dir() else []
+    payload['skills'] = skills
+    if skills:
+        lines.append(_ui.format_line('ok', 'skills: ' + ', '.join(skills)))
+    elif verbose:
+        lines.append(_ui.format_line('muted', 'skills: NONE (run `kw init` to install project Skills)'))
+    mission_info = None
+    if located is not None and payload['branch'] and payload['branch'] != '(detached)':
+        from . import mission as m
+        from . import mission_run
+        default_mdir = mission_run.default_directory(repo, payload['branch'])
+        inspected = m.inspect_status(repo, default_mdir, branch=payload['branch'], head=payload['head'])
+        if inspected is not None:
+            grant_state, grant_reason = inspected
+            mission_info = {'status': grant_state, 'directory': str(default_mdir)}
+            if grant_state == 'GRANT_RECORDED':
+                mission_info['binding'] = 'UNVERIFIED'
+            if grant_reason:
+                mission_info['reason'] = grant_reason
+            kind = 'ok' if grant_state == 'GRANT_RECORDED' else 'warn'
+            detail = f' ({grant_reason})' if grant_reason and grant_state != 'GRANT_EXPIRED' else ''
+            binding_note = ' [binding=UNVERIFIED]' if grant_state == 'GRANT_RECORDED' else ''
+            lines.append(_ui.format_line(kind, f'mission: {grant_state}{binding_note}{detail} ({default_mdir})'))
+    payload['mission'] = mission_info
+    lines.append(_ui.format_line('muted', 'working tree state: UNKNOWN (not inspected; Git is not invoked)'))
     folder, context = repo / '.ai-sdlc-lite', repo / '.ai-sdlc-lite' / 'task-context.json'
     if folder.is_symlink() or context.is_symlink():
-        lines.append('active task: UNKNOWN (task-context path is a symlink; not read)')
+        lines.append(_ui.format_line('warn', 'active task: UNKNOWN (task-context path is a symlink; not read)'))
+        payload['active_task'] = {'status': 'UNKNOWN', 'reason': 'symlink'}
     elif context.is_file():
         text = _read_regular(repo, '.ai-sdlc-lite', 'task-context.json', limit=1 << 16)
         try:
@@ -457,15 +608,26 @@ def _status(rest):
         except ValueError:
             record = None
         if isinstance(record, dict):
+            task_info = {'status': 'POINTERS_PRESENT', 'approval': 'UNVERIFIED'}
             for key in ('contract', 'checklist', 'result'):
                 value = _safe_pointer(record.get(key))
-                lines.append(f'active task {key}: {value if value else "UNKNOWN"}')
-            lines.append('task approval: UNVERIFIED (a pointer is not an approval)')
+                task_info[key] = value
+                lines.append(_ui.format_line('ok' if value else 'warn',
+                                             f'active task {key}: {value if value else "UNKNOWN"}'))
+            lines.append(_ui.format_line('warn', 'task approval: UNVERIFIED (a pointer is not an approval)'))
+            payload['active_task'] = task_info
         else:
-            lines.append('active task: UNKNOWN (task-context file is not a JSON object)')
+            lines.append(_ui.format_line('warn', 'active task: UNKNOWN (task-context file is not a JSON object)'))
+            payload['active_task'] = {'status': 'UNKNOWN', 'reason': 'invalid_json'}
     else:
-        lines.append('active task: NOT INITIALIZED (non-blocking)')
-    _emit('\n'.join(lines) + '\n')
+        lines.append(_ui.format_line('muted', 'active task: NOT INITIALIZED (non-blocking)'))
+        payload['active_task'] = {'status': 'NOT_INITIALIZED'}
+    if verbose:
+        lines.append(_ui.format_line('warn', 'scope: repository verification only; execution confinement is UNKNOWN (POLICY_ONLY)'))
+    if as_json:
+        _emit(_ui.dump_json(payload))
+    else:
+        _emit('\n'.join(lines) + '\n')
     return 0
 
 
@@ -618,15 +780,15 @@ def _resolve_kuwaken_bin():
 
 
 def _require_grant_binding(repo, held):
-    """The checkout is still the one the grant was recorded for: branch, start commit, origin and own .git folder."""
+    """The checkout is still the one the grant was recorded for: branch, start commit, repo identity and own .git folder."""
     from kuwaken import delivery, mission_run
 
     branch = mission_run._branch(repo)
     head = mission_run._line(repo, 'rev-parse', '--verify', 'HEAD')
-    origin = mission_run._line(repo, 'config', '--local', '--get', 'remote.origin.url')
+    repo_id = mission_run._repo_identity(repo)
     delivery.require((repo / '.git').is_dir() and not (repo / '.git').is_symlink()
                      and branch == held.grant['branch'] and head == held.base
-                     and origin.removesuffix('.git') == held.grant['repository'], 'GRANT_REPOSITORY_MISMATCH')
+                     and repo_id == held.grant['repository'], 'GRANT_REPOSITORY_MISMATCH')
 
 
 def _resolve_profile(provider, args, allow_mode_and_format=False):
@@ -637,6 +799,7 @@ def _resolve_profile(provider, args, allow_mode_and_format=False):
     fmt = 'command'
     allow_kuwaken = False
     no_auto_update = False
+    scoped_tools = False
     rest = list(args)
     while rest:
         flag = rest.pop(0)
@@ -644,6 +807,8 @@ def _resolve_profile(provider, args, allow_mode_and_format=False):
             allow_kuwaken = True
         elif flag == '--no-auto-update':
             no_auto_update = True
+        elif flag == '--scoped-tools':
+            scoped_tools = True
         elif flag in ('--repo', '--mission', '--evidence') and rest:
             val = rest.pop(0)
             if flag == '--repo':
@@ -739,6 +904,7 @@ def _resolve_profile(provider, args, allow_mode_and_format=False):
         allow_kuwaken=allow_kuwaken,
         mission_dir=existing_mission,
         no_auto_update=no_auto_update,
+        scoped_tools=scoped_tools,
     )
     if err:
         return None, None, None, None, err
@@ -964,6 +1130,8 @@ def _native_invocation(provider, exe, repo, profile, kuwaken_bin, mode_args=()):
         flags = ['--repo', str(repo), '--mission', profile['mission_dir'], '--mode', 'implement']
         if profile['evidence_dir']:
             flags += ['--evidence', profile['evidence_dir']]
+        if profile.get('scoped_tools'):
+            flags.append('--scoped-tools')
         current, _, _, _, error = _resolve_profile(provider, flags, allow_mode_and_format=True)
         delivery.require(error is None and current['grant_sha256'] == profile['grant_sha256'],
                          error or 'GRANT_BINDING_CHANGED')
@@ -978,10 +1146,23 @@ def _cmd_native(provider, rest):
     codex = provider == 'codex'
     moded = codex or provider in adapters.NATIVE_MODE_ARGS
     if rest and rest[0] in ('-h', '--help', 'help'):
-        flags = '[--mode observe|implement]' if moded else '[--allow-kuwaken] [--no-auto-update]'
+        if provider == 'claude':
+            flags = '[--mode observe|implement] [--scoped-tools] [--verbose]'
+        elif moded:
+            flags = '[--mode observe|implement] [--verbose]'
+        else:
+            flags = '[--allow-kuwaken] [--no-auto-update] [--verbose]'
         sys.stdout.write('usage: kw %s [--repo PATH] [--mission DIR] [--evidence DIR] %s\n' %
                          (provider, flags))
         return 0
+    verbose = False
+    filtered_rest = []
+    for arg in rest:
+        if arg in ('--verbose', '-v') and not verbose:
+            verbose = True
+        else:
+            filtered_rest.append(arg)
+    rest = filtered_rest
     if os.environ.get('KUWAKEN_SESSION') == '1':
         _err('kw %s: BLOCKED: already inside an active KUWAKEN session (KUWAKEN_SESSION=1); nested launch refused'
              % provider)
@@ -1014,23 +1195,42 @@ def _cmd_native(provider, rest):
         version = _probe_copilot_version(exe)
     try:
         argv, env = _native_invocation(provider, exe, repo, profile, kuwaken_bin)
-        _err('kw %s: mode=%s assurance=%s grant=%s skill=%s version=%s' % (
+        header = 'kw %s: mode=%s assurance=%s grant=%s skill=%s version=%s' % (
             provider, profile['mode'], profile['assurance'],
             profile['grant_sha256'][:12] if profile['grant_sha256'] else 'none',
-            'PRESENT' if skill_present else 'NOT_SEEN', version))
-        _err('launcher=%s' % kuwaken_bin)
-        _err('Limitations: ' + '; '.join(profile['limitations']))
+            'PRESENT' if skill_present else 'NOT_SEEN', version)
+        _err(_ui.format_line('ok', header, stream=sys.stderr))
+        if verbose:
+            _err('launcher=%s' % kuwaken_bin)
+            _err('Limitations: ' + '; '.join(profile['limitations']))
+        else:
+            extra_note = '--add-dir grants path access (POLICY_ONLY); ' if provider == 'copilot' else ''
+            _err(_ui.format_line(
+                'warn',
+                'scope: %srepository verification only; execution confinement is UNKNOWN; authentication mode is not verified (%s; not security boundaries; use --verbose for full limitations)'
+                % (extra_note, profile['assurance']),
+                stream=sys.stderr))
         sys.stdout.flush()
         sys.stderr.flush()
         usage_before = _usage_fingerprint(profile.get('usage_file'))
+        from kuwaken import check as kw_check
+        obs_token = kw_check.begin_session_observation(provider)
         _confirm_launch(provider, repo, profile, kuwaken_bin)
         completed = subprocess.run(argv, cwd=str(repo), env=env)
+        ext_writes = kw_check.finish_session_observation(
+            profile.get('mission_dir'), provider, profile['mode'], obs_token, completed.returncode)
     except delivery.Rejected as exc:
         _err('kw %s: BLOCKED: %s' % (provider, exc))
         return 2
     except OSError as exc:
         _err('kw %s: BLOCKED: could not launch %s: %s' % (provider, provider, exc.__class__.__name__))
         return 2
+    if ext_writes:
+        _err(_ui.format_line(
+            'warn',
+            'kw %s: observed %d external provider file change(s) outside repository (observation only, not prevented; POLICY_ONLY)'
+            % (provider, len(ext_writes)),
+            stream=sys.stderr))
     if profile.get('usage_file'):
         _err('kw %s: usage_artifact=%s' % (provider, _verify_usage_artifact(profile['usage_file'], usage_before)))
     if completed.returncode < 0:
@@ -1046,8 +1246,14 @@ def main(argv=None):
         return 2
     command, rest = args[0], args[1:]
     if command in ('-h', '--help', 'help'):
-        sys.stdout.write(USAGE)
-        return 0
+        if not rest:
+            sys.stdout.write(USAGE)
+            return 0
+        if rest in (['--all'], ['-a']):
+            sys.stdout.write(USAGE_ALL)
+            return 0
+        _err('usage: kw --help [--all]')
+        return 2
     if command in ('-V', '--version', 'version'):
         if rest:
             _err('usage: kw --version')
@@ -1069,12 +1275,22 @@ def main(argv=None):
             for line in preflight.run(*parsed):
                 _emit(line + '\n')
             return 0
-        if len(rest) == 2 and rest[0] == '--repo':
-            return _doctor(rest[1])
-        if rest:
-            _err('usage: kw doctor [--repo PATH | preflight]')
-            return 2
-        return _doctor()
+        repo_path = None
+        verbose = False
+        as_json = False
+        items = list(rest)
+        while items:
+            flag = items.pop(0)
+            if flag == '--repo' and items and repo_path is None:
+                repo_path = items.pop(0)
+            elif flag in ('--verbose', '-v') and not verbose:
+                verbose = True
+            elif flag == '--json' and not as_json:
+                as_json = True
+            else:
+                _err('usage: kw doctor [--repo PATH] [--verbose] [--json] | preflight')
+                return 2
+        return _doctor(repo_path=repo_path, verbose=verbose, as_json=as_json)
     if command == 'status':
         return _status(rest)
     if command == 'adapter':
@@ -1093,6 +1309,9 @@ def main(argv=None):
     if command == 'mission':
         from kuwaken import mission
         return mission.main(rest)
+    if command == 'check':
+        from kuwaken import check
+        return check.main(rest)
     if command == 'result-template':
         from kuwaken import result_template
         return result_template.main(rest)
