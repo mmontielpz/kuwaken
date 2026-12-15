@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent
 RESOURCES = json.loads((ROOT / 'distribution-manifest.json').read_text(encoding='utf-8'))['wheel_framework']
 
 CLI_MODULES = (
-    '__init__', '__main__', '_root', 'adapters', 'cli', 'delivery', 'delivery_executor', 'delivery_native',
+    '__init__', '__main__', '_root', '_ui', 'adapters', 'check', 'cli', 'delivery', 'delivery_executor', 'delivery_native',
     'experience', 'experience_events', 'experience_journal', 'initializer', 'measurement', 'mission',
     'mission_run', 'native_git', 'native_mcp', 'preflight', 'result_template',
 )

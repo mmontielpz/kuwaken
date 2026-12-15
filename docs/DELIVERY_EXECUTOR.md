@@ -282,10 +282,10 @@ The envelope is a JSON object with exactly these keys:
 | --- | --- |
 | `contract`, `gate`, `tier` | `kuwaken-grant/1`, `gate1`, `supervised` |
 | `mission` | One printable ASCII line shown at capture and bound by the grant digest |
-| `repository`, `base_sha`, `branch`, `pr_base` | Exact identities the plan must equal |
+| `repository`, `base_sha`, `branch`, `pr_base` | Exact identities the plan must equal (`local:<path>` when no `origin` remote is configured; `branch == pr_base` permitted only when `operations` excludes `push` and `pull_request`) |
 | `allowed_paths` | Sorted exact paths, or directory prefixes ending in `/` |
 | `operations` | A subset of `stage`, `commit`, `push`, `pull_request` (draft only) |
-| `required_checks` | Must equal the plan's `required_ci` |
+| `required_checks` | Must equal the plan's `required_ci` (check names only; `kw mission start` sets `["local-checks"]` and binds executable local check commands separately in `local-checks.json` via `grant.mission` SHA-256) |
 | `expires_at` | Epoch seconds, in the future and at most seven days ahead |
 | `attempt_limit` | Highest `--attempt` generation allowed, 1 to 3 |
 | `minimum_assurance` | `POLICY_ONLY` or `TECHNICALLY_ENFORCED` |

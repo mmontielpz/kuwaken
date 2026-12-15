@@ -197,8 +197,10 @@ class CliPaths(unittest.TestCase):
                 self.assertEqual(elsewhere[0], 0, args)
             code, output, err = run_cli('doctor', cwd=tmp)
             self.assertEqual((code, err), (0, b''))
-            self.assertIn(f'framework root: INFO ({ROOT})'.encode(), output)
             self.assertIn(b'skill inventory: NONE in the current directory', output)
+            vcode, vout, verr = run_cli('doctor', '--verbose', cwd=tmp)
+            self.assertEqual((vcode, verr), (0, b''))
+            self.assertIn(f'framework root: INFO ({ROOT})'.encode(), vout)
             self.assertEqual(run_cli('codes', cwd=tmp), run_direct('codes', cwd=tmp))
 
     def test_missing_verifier_fails_closed_even_if_cwd_has_one(self):

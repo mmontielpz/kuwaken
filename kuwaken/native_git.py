@@ -162,11 +162,15 @@ class Journal:
     RECOVERY = ('RECONCILED_APPLIED', 'RECONCILED_NOT_APPLIED', 'AMBIGUOUS')
     failed = False
 
-    def __init__(self, path, repository, root, clock=None, repair_torn_tail=False, create=True):
+    def __init__(self, path, repository, root, clock=None, repair_torn_tail=False, create=True, readonly=False):
         self.repository = repository
         self.root = str(Path(os.path.abspath(str(root))))
         d.require(d.text(repository) and d.text(self.root), 'JOURNAL_INVALID')
         self.clock = clock or (lambda: int(time.time()))
+        self.readonly = bool(readonly)
+        if self.readonly:
+            create = False
+            repair_torn_tail = False
         path = Path(os.path.abspath(str(path)))
         try:
             d.safe_path(path.parent)
@@ -179,9 +183,12 @@ class Journal:
         self.entries = []
         self.last = GENESIS
         self.repaired = False
-        flags = os.O_RDWR | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0)
-        if create:
-            flags |= os.O_CREAT
+        if self.readonly:
+            flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0)
+        else:
+            flags = os.O_RDWR | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0)
+            if create:
+                flags |= os.O_CREAT
         try:
             self.fd = os.open(str(path), flags, 0o600)
         except FileNotFoundError:
@@ -192,7 +199,8 @@ class Journal:
             info = os.fstat(self.fd)
             d.require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o022, 'JOURNAL_PATH_INVALID')
             try:
-                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock_mode = (fcntl.LOCK_SH if self.readonly else fcntl.LOCK_EX) | fcntl.LOCK_NB
+                fcntl.flock(self.fd, lock_mode)
             except OSError:
                 raise d.Rejected('JOURNAL_LOCKED') from None
             self._load(repair_torn_tail, create)

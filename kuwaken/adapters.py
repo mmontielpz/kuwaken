@@ -56,7 +56,7 @@ USAGE = ('usage: kw adapter <command>\n'
          '  validate [--config FILE --project DIR]   validate declarations (all three by default)\n'
          '  matrix [--json]                      capability matrix from the declarations\n'
          '  profile --provider copilot|codex|claude|agy [--repo PATH] [--mission DIR] [--evidence DIR]\n'
-         '          [--mode observe|implement] [--allow-kuwaken] [--format command|json]\n')
+         '          [--mode observe|implement] [--allow-kuwaken | --scoped-tools] [--format command|json]\n')
 LEGEND = ('SUPPORTED = previously observed with recorded evidence; NOT_QUALIFIED = documented or configured, not exercised; '
           'UNKNOWN = insufficient evidence; UNSUPPORTED = evidence confirms absence.')
 NOTICE = ('Declarations only: no provider was executed or probed, compatibility with an installed version is not claimed, '
@@ -529,179 +529,195 @@ def _copilot_context(repo_path):
     }, None
 
 
-def derive_profile(provider, repo, mode='observe', allowed_paths=(), grant_sha256=None,
-                   evidence_dir=None, kuwaken_bin=None, allow_kuwaken=False, grant=None, mission_dir=None,
-                   no_auto_update=False, guided_evidence_write=False, verify_runner=None):
-    """Derive a deterministic, session-scoped native CLI argument profile without executing anything."""
-    if grant is not None and mode == 'implement':
-        allowed_paths = grant.get('allowed_paths', ()) if isinstance(grant, dict) else ()
-        grant_sha256 = grant.get('digest') if isinstance(grant, dict) else None
-    if provider not in SUPPORTED_PROFILE_PROVIDERS:
-        return None, 'unsupported provider %s (supported: %s)' % (_q(provider), ', '.join(SUPPORTED_PROFILE_PROVIDERS))
-    if mode not in ('observe', 'implement'):
-        return None, 'unsupported mode %s (expected observe or implement)' % _q(mode)
-    repo_path, err = _safe_abs_dir(repo, 'repository')
-    if err:
-        return None, err
-    ev_path = None
-    if evidence_dir is not None:
-        ev_path, err = _safe_abs_dir(evidence_dir, 'evidence')
-        if err:
-            return None, err
-    mission_path = None
-    if mission_dir is not None:
-        mission_path, err = _safe_abs_dir(mission_dir, 'mission')
-        if err:
-            return None, err
-    bin_path = None
-    if allow_kuwaken:
-        if not kuwaken_bin:
-            return None, '--allow-kuwaken requires a verified kw executable path'
-        bin_path, err = _safe_abs_file(kuwaken_bin, 'kw executable')
-        if err:
-            return None, err
-    copilot_context = None
-    if provider == 'copilot':
-        copilot_context, err = _copilot_context(repo_path)
-        if err:
-            return None, err
-    write_targets = []
-    if mode == 'implement':
-        if not isinstance(grant_sha256, str) or not _HEX_RE.fullmatch(grant_sha256):
-            return None, 'implement mode requires a verified 64-hex Gate 1 grant_sha256'
-        if not allowed_paths:
-            return None, 'implement mode requires at least one grant-authorized path'
-        seen = set()
-        for rel in sorted(allowed_paths):
-            parts = _safe_parts(rel)
-            if parts is None or parts[0] == '.git':
-                return None, 'unsafe authorized path %s' % _q(rel)
-            cur = repo_path
-            for part in parts:
-                cur = cur / part
-                try:
-                    if stat.S_ISLNK(os.lstat(str(cur)).st_mode):
-                        return None, 'authorized path traverses a symlink: %s' % _q(rel)
-                except OSError:
-                    break
-            target = str(repo_path.joinpath(*parts))
-            if target not in seen:
-                seen.add(target)
-                write_targets.append(target)
-    elif grant_sha256 is not None and (not isinstance(grant_sha256, str) or not _HEX_RE.fullmatch(grant_sha256)):
-        return None, 'invalid grant_sha256'
-
-    if provider == 'codex':
-        if no_auto_update:
-            return None, '--no-auto-update is supported only for Copilot'
-        if guided_evidence_write:
-            return None, 'guided_evidence_write is supported only for Copilot'
-        if verify_runner is not None:
-            return None, 'verify_runner is supported only for Copilot'
-        return {
-            'contract': PROFILE_SCHEMA, 'provider': provider, 'mode': mode, 'assurance': 'POLICY_ONLY',
-            'grant_sha256': grant_sha256 if mode == 'implement' else None,
-            'allow_kuwaken': bool(allow_kuwaken), 'no_auto_update': False, 'repository': str(repo_path),
-            'mission_dir': str(mission_path) if mission_path else None,
-            'evidence_dir': str(ev_path) if ev_path else None,
-            'authorized_paths': sorted(set(allowed_paths)) if mode == 'implement' else [],
-            'usage_file': None, 'args': [],
-            'limitations': ['native policy is checked at launch; runtime enforcement and usage UNKNOWN'],
-        }, None
-
-    if provider in NATIVE_MODE_ARGS:
-        if no_auto_update or guided_evidence_write or verify_runner is not None or allow_kuwaken:
-            return None, 'unsupported option for %s' % provider
-        args = list(NATIVE_MODE_ARGS[provider][mode])
-        if provider == 'claude' and mode == 'implement':
-            args += ['--disallowedTools', *CLAUDE_DENIED]
-        if ev_path is not None:
-            args += ['--add-dir', str(ev_path)]
-        return {
-            'contract': PROFILE_SCHEMA, 'provider': provider, 'mode': mode, 'assurance': 'POLICY_ONLY',
-            'grant_sha256': grant_sha256 if mode == 'implement' else None,
-            'allow_kuwaken': False, 'no_auto_update': False, 'repository': str(repo_path),
-            'mission_dir': str(mission_path) if mission_path else None,
-            'evidence_dir': str(ev_path) if ev_path else None,
-            'authorized_paths': sorted(set(allowed_paths)) if mode == 'implement' else [],
-            'usage_file': None, 'args': args,
-            'limitations': [
-                'assurance is POLICY_ONLY; no global provider configuration is read or modified',
-                'the provider applies its own permission prompts and settings; writes are not confined to the grant',
-                'KUWAKEN_* environment variables provide session context only and are not security boundaries',
-                'API key and GitHub token variables are removed from the child; the effective authentication mode is '
-                'not verified by KUWAKEN',
-            ],
-        }, None
-
-    guided_write_targets = []
-    if guided_evidence_write:
-        if mode != 'implement' or ev_path is None or mission_path is None or ev_path != mission_path / 'worker':
-            return None, 'guided_evidence_write requires implement mode with worker evidence directory'
-        if ev_path == repo_path or repo_path in ev_path.parents or ev_path in repo_path.parents:
-            return None, 'worker evidence overlaps repository'
-        for name in ('result.json', 'verification.log'):
-            candidate = ev_path / name
+def _validate_write_targets(repo_path, allowed_paths, grant_sha256):
+    if not isinstance(grant_sha256, str) or not _HEX_RE.fullmatch(grant_sha256):
+        return None, 'implement mode requires a verified 64-hex Gate 1 grant_sha256'
+    if not allowed_paths:
+        return None, 'implement mode requires at least one grant-authorized path'
+    write_targets, seen = [], set()
+    for rel in sorted(allowed_paths):
+        raw_rel = rel[:-1] if isinstance(rel, str) and rel.endswith('/') and len(rel) > 1 else rel
+        parts = _safe_parts(raw_rel)
+        if parts is None or parts[0] == '.git':
+            return None, 'unsafe authorized path %s' % _q(rel)
+        cur = repo_path
+        for part in parts:
+            cur = cur / part
             try:
-                if stat.S_ISLNK(os.lstat(str(candidate)).st_mode):
-                    return None, 'worker %s path is a symlink' % name
-            except FileNotFoundError:
-                pass
+                if stat.S_ISLNK(os.lstat(str(cur)).st_mode):
+                    return None, 'authorized path traverses a symlink: %s' % _q(rel)
             except OSError:
-                return None, 'worker %s path is unreadable' % name
-            guided_write_targets.append(str(candidate))
+                break
+        target = str(repo_path.joinpath(*parts))
+        if target not in seen:
+            seen.add(target)
+            write_targets.append(target)
+    return write_targets, None
 
-    verify_runner_path = None
-    if verify_runner is not None:
-        if mode != 'implement' or mission_path is None:
-            return None, 'verify_runner requires implement mode with mission directory'
-        if mission_path == repo_path or repo_path in mission_path.parents or mission_path in repo_path.parents:
-            return None, 'verify_runner mission directory overlaps repository'
-        if not isinstance(verify_runner, (str, Path)) or not str(verify_runner) or not _display_safe(str(verify_runner)):
-            return None, 'verify_runner path is unsafe'
-        raw_runner = Path(str(verify_runner))
-        if not raw_runner.is_absolute() or '..' in raw_runner.parts:
-            return None, 'verify_runner must be an absolute path without traversal'
-        runner_path, err = _safe_abs_file(raw_runner, 'verify_runner')
-        if err:
-            return None, err
-        if runner_path.parent != mission_path or runner_path.name != 'verify-runner':
-            return None, 'verify_runner must be verify-runner directly inside mission directory'
-        try:
-            dir_st = os.lstat(str(mission_path))
-            file_st = os.lstat(str(runner_path))
-        except OSError:
-            return None, 'verify_runner metadata is unreadable'
-        if hasattr(os, 'geteuid'):
-            uid = os.geteuid()
-            if dir_st.st_uid != uid or file_st.st_uid != uid:
-                return None, 'verify_runner and mission directory must be owned by current user'
-        if (dir_st.st_mode & 0o077) != 0:
-            return None, 'verify_runner mission directory must not be group or other accessible'
-        # Mode 0500 is defense-in-depth against accidental mutation, not an immutability boundary.
-        if file_st.st_nlink != 1 or (file_st.st_mode & 0o277) != 0 or (file_st.st_mode & 0o100) == 0:
-            return None, 'verify_runner must be an owner-only non-writable executable'
-        verify_runner_path = runner_path
 
-    args = []
+_CLAUDE_SCOPED_UNSAFE_CHARS = frozenset(' \t,()"\'')
+
+
+def _claude_scoped_tools(allowed_paths):
+    """Build documented Claude Code --allowedTools strictly scoped to read-only inspection, grant paths, and kw check.
+
+    Anchors root-level files with './' so Claude Code's gitignore matcher does not match recursively at any depth,
+    rejects delimiter/space characters that would split permission rules, and uses modern 'Bash(kw check *)' syntax.
+    """
+    tools = ['Read', 'Glob', 'Grep', 'Bash(kw check *)', 'Bash(kw status *)', 'Bash(kw doctor *)']
+    for rel in sorted(set(allowed_paths)):
+        if any(c in _CLAUDE_SCOPED_UNSAFE_CHARS for c in rel):
+            return None, 'authorized path %s contains characters unsupported by --scoped-tools' % _q(rel)
+        if rel.endswith('/'):
+            pattern = rel + '**'
+        elif '/' not in rel:
+            pattern = './' + rel
+        else:
+            pattern = rel
+        tools.append('Edit(%s)' % pattern)
+        tools.append('Write(%s)' % pattern)
+    return tools, None
+
+
+def _derive_codex_profile(repo_path, mode, allowed_paths, grant_sha256, ev_path, mission_path,
+                          allow_kuwaken, no_auto_update, guided_evidence_write, verify_runner, scoped_tools):
     if no_auto_update:
-        args.append('--no-auto-update')
+        return None, '--no-auto-update is supported only for Copilot'
+    if guided_evidence_write:
+        return None, 'guided_evidence_write is supported only for Copilot'
+    if verify_runner is not None:
+        return None, 'verify_runner is supported only for Copilot'
+    if scoped_tools:
+        return None, '--scoped-tools is supported only for Claude Code in implement mode'
+    return {
+        'contract': PROFILE_SCHEMA, 'provider': 'codex', 'mode': mode, 'assurance': 'POLICY_ONLY',
+        'grant_sha256': grant_sha256 if mode == 'implement' else None,
+        'allow_kuwaken': bool(allow_kuwaken), 'no_auto_update': False, 'repository': str(repo_path),
+        'mission_dir': str(mission_path) if mission_path else None,
+        'evidence_dir': str(ev_path) if ev_path else None,
+        'authorized_paths': sorted(set(allowed_paths)) if mode == 'implement' else [],
+        'usage_file': None, 'args': [],
+        'limitations': ['native policy is checked at launch; runtime enforcement and usage UNKNOWN'],
+    }, None
+
+
+def _derive_native_mode_profile(provider, repo_path, mode, allowed_paths, grant_sha256, ev_path, mission_path,
+                                allow_kuwaken, no_auto_update, guided_evidence_write, verify_runner, scoped_tools):
+    if no_auto_update or guided_evidence_write or verify_runner is not None or allow_kuwaken:
+        return None, 'unsupported option for %s' % provider
+    if scoped_tools and (provider != 'claude' or mode != 'implement'):
+        return None, '--scoped-tools is supported only for Claude Code in implement mode'
+    args = list(NATIVE_MODE_ARGS[provider][mode])
+    limitations = [
+        'assurance is POLICY_ONLY; no global provider configuration is read or modified',
+        'the provider applies its own permission prompts and settings; writes are not confined to the grant',
+        'KUWAKEN_* environment variables provide session context only and are not security boundaries',
+        'API key and GitHub token variables are removed from the child; the effective authentication mode is '
+        'not verified by KUWAKEN',
+    ]
+    if provider == 'claude' and mode == 'implement':
+        args += ['--disallowedTools', *CLAUDE_DENIED]
+        if scoped_tools:
+            scoped_list, err = _claude_scoped_tools(allowed_paths)
+            if err:
+                return None, err
+            args += ['--allowedTools', *scoped_list]
+            limitations.append(
+                'opt-in --scoped-tools passes documented native --allowedTools scoped to the grant '
+                '(POLICY_ONLY; not OS confinement)'
+            )
     if ev_path is not None:
         args += ['--add-dir', str(ev_path)]
-    if mission_path is not None:
-        args += ['--add-dir', str(mission_path)]
-    if bin_path is not None:
-        args += ['--add-dir', str(bin_path.parent)]
+    return {
+        'contract': PROFILE_SCHEMA, 'provider': provider, 'mode': mode, 'assurance': 'POLICY_ONLY',
+        'grant_sha256': grant_sha256 if mode == 'implement' else None,
+        'allow_kuwaken': False, 'no_auto_update': False, 'scoped_tools': bool(scoped_tools),
+        'repository': str(repo_path),
+        'mission_dir': str(mission_path) if mission_path else None,
+        'evidence_dir': str(ev_path) if ev_path else None,
+        'authorized_paths': sorted(set(allowed_paths)) if mode == 'implement' else [],
+        'usage_file': None, 'args': args,
+        'limitations': limitations,
+    }, None
+
+
+def _validate_guided_targets(repo_path, mode, ev_path, mission_path):
+    if mode != 'implement' or ev_path is None or mission_path is None or ev_path != mission_path / 'worker':
+        return None, 'guided_evidence_write requires implement mode with worker evidence directory'
+    if ev_path == repo_path or repo_path in ev_path.parents or ev_path in repo_path.parents:
+        return None, 'worker evidence overlaps repository'
+    targets = []
+    for name in ('result.json', 'verification.log'):
+        candidate = ev_path / name
+        try:
+            if stat.S_ISLNK(os.lstat(str(candidate)).st_mode):
+                return None, 'worker %s path is a symlink' % name
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return None, 'worker %s path is unreadable' % name
+        targets.append(str(candidate))
+    return targets, None
+
+
+def _validate_verify_runner(repo_path, mode, mission_path, verify_runner):
+    if mode != 'implement' or mission_path is None:
+        return None, 'verify_runner requires implement mode with mission directory'
+    if mission_path == repo_path or repo_path in mission_path.parents or mission_path in repo_path.parents:
+        return None, 'verify_runner mission directory overlaps repository'
+    if not isinstance(verify_runner, (str, Path)) or not str(verify_runner) or not _display_safe(str(verify_runner)):
+        return None, 'verify_runner path is unsafe'
+    raw_runner = Path(str(verify_runner))
+    if not raw_runner.is_absolute() or '..' in raw_runner.parts:
+        return None, 'verify_runner must be an absolute path without traversal'
+    runner_path, err = _safe_abs_file(raw_runner, 'verify_runner')
+    if err:
+        return None, err
+    if runner_path.parent != mission_path or runner_path.name != 'verify-runner':
+        return None, 'verify_runner must be verify-runner directly inside mission directory'
+    try:
+        dir_st = os.lstat(str(mission_path))
+        file_st = os.lstat(str(runner_path))
+    except OSError:
+        return None, 'verify_runner metadata is unreadable'
+    if hasattr(os, 'geteuid'):
+        uid = os.geteuid()
+        if dir_st.st_uid != uid or file_st.st_uid != uid:
+            return None, 'verify_runner and mission directory must be owned by current user'
+    if (dir_st.st_mode & 0o077) != 0:
+        return None, 'verify_runner mission directory must not be group or other accessible'
+    # Mode 0500 is defense-in-depth against accidental mutation, not an immutability boundary.
+    if file_st.st_nlink != 1 or (file_st.st_mode & 0o277) != 0 or (file_st.st_mode & 0o100) == 0:
+        return None, 'verify_runner must be an owner-only non-writable executable'
+    return runner_path, None
+
+
+def _derive_copilot_profile(repo_path, mode, allowed_paths, grant_sha256, ev_path, mission_path,
+                            bin_path, allow_kuwaken, no_auto_update, guided_evidence_write, verify_runner,
+                            write_targets, copilot_context, scoped_tools):
+    if scoped_tools:
+        return None, '--scoped-tools is supported only for Claude Code in implement mode'
+    guided_write_targets = []
+    if guided_evidence_write:
+        guided_write_targets, err = _validate_guided_targets(repo_path, mode, ev_path, mission_path)
+        if err:
+            return None, err
+    verify_runner_path = None
+    if verify_runner is not None:
+        verify_runner_path, err = _validate_verify_runner(repo_path, mode, mission_path, verify_runner)
+        if err:
+            return None, err
+    args = ['--no-auto-update'] if no_auto_update else []
+    for extra_dir in (ev_path, mission_path, bin_path.parent if bin_path is not None else None):
+        if extra_dir is not None:
+            args += ['--add-dir', str(extra_dir)]
     for rule in ('shell(git status:*)', 'shell(git diff:*)', 'shell(git rev-parse:*)', 'shell(sha256sum:*)'):
         args += ['--allow-tool', rule]
     if bin_path is not None:
-        args += ['--allow-tool', 'shell(kw:*)']
-        args += ['--allow-tool', 'shell(%s:*)' % bin_path]
+        args += ['--allow-tool', 'shell(kw:*)', '--allow-tool', 'shell(%s:*)' % bin_path]
     if verify_runner_path is not None:
         args += ['--allow-tool', 'shell(%s)' % verify_runner_path]
-    for target in write_targets:
-        args += ['--allow-tool', 'write(%s)' % target]
-    for target in guided_write_targets:
+    for target in write_targets + guided_write_targets:
         args += ['--allow-tool', 'write(%s)' % target]
     for deny in ('shell(git push:*)', 'shell(git commit:*)', 'shell(gh pr:*)', 'shell(copilot:*)'):
         args += ['--deny-tool', deny]
@@ -709,7 +725,6 @@ def derive_profile(provider, repo, mode='observe', allowed_paths=(), grant_sha25
     if ev_path is not None:
         usage_file = str(ev_path / 'copilot-usage.json')
         args += ['--usage-output-file', usage_file]
-
     limitations = [
         'assurance is POLICY_ONLY; no global provider configuration is modified',
         'absence of write rules is not strict read-only technical enforcement',
@@ -733,7 +748,7 @@ def derive_profile(provider, repo, mode='observe', allowed_paths=(), grant_sha25
         )
     return {
         'contract': PROFILE_SCHEMA,
-        'provider': provider,
+        'provider': 'copilot',
         'mode': mode,
         'assurance': 'POLICY_ONLY',
         'grant_sha256': grant_sha256 if mode == 'implement' else None,
@@ -748,6 +763,57 @@ def derive_profile(provider, repo, mode='observe', allowed_paths=(), grant_sha25
         'args': args,
         'limitations': limitations,
     }, None
+
+
+def derive_profile(provider, repo, mode='observe', allowed_paths=(), grant_sha256=None,
+                   evidence_dir=None, kuwaken_bin=None, allow_kuwaken=False, grant=None, mission_dir=None,
+                   no_auto_update=False, guided_evidence_write=False, verify_runner=None, scoped_tools=False):
+    """Derive a deterministic, session-scoped native CLI argument profile without executing anything."""
+    if grant is not None and mode == 'implement':
+        allowed_paths = grant.get('allowed_paths', ()) if isinstance(grant, dict) else ()
+        grant_sha256 = grant.get('digest') if isinstance(grant, dict) else None
+    if provider not in SUPPORTED_PROFILE_PROVIDERS:
+        return None, 'unsupported provider %s (supported: %s)' % (_q(provider), ', '.join(SUPPORTED_PROFILE_PROVIDERS))
+    if mode not in ('observe', 'implement'):
+        return None, 'unsupported mode %s (expected observe or implement)' % _q(mode)
+    repo_path, err = _safe_abs_dir(repo, 'repository')
+    if err:
+        return None, err
+    ev_path, err = (_safe_abs_dir(evidence_dir, 'evidence') if evidence_dir is not None else (None, None))
+    if err:
+        return None, err
+    mission_path, err = (_safe_abs_dir(mission_dir, 'mission') if mission_dir is not None else (None, None))
+    if err:
+        return None, err
+    bin_path = None
+    if allow_kuwaken:
+        if not kuwaken_bin:
+            return None, '--allow-kuwaken requires a verified kw executable path'
+        bin_path, err = _safe_abs_file(kuwaken_bin, 'kw executable')
+        if err:
+            return None, err
+    copilot_context = None
+    if provider == 'copilot':
+        copilot_context, err = _copilot_context(repo_path)
+        if err:
+            return None, err
+    write_targets = []
+    if mode == 'implement':
+        write_targets, err = _validate_write_targets(repo_path, allowed_paths, grant_sha256)
+        if err:
+            return None, err
+    elif grant_sha256 is not None and (not isinstance(grant_sha256, str) or not _HEX_RE.fullmatch(grant_sha256)):
+        return None, 'invalid grant_sha256'
+    if provider == 'codex':
+        return _derive_codex_profile(repo_path, mode, allowed_paths, grant_sha256, ev_path, mission_path,
+                                     allow_kuwaken, no_auto_update, guided_evidence_write, verify_runner, scoped_tools)
+    if provider in NATIVE_MODE_ARGS:
+        return _derive_native_mode_profile(provider, repo_path, mode, allowed_paths, grant_sha256, ev_path,
+                                           mission_path, allow_kuwaken, no_auto_update, guided_evidence_write,
+                                           verify_runner, scoped_tools)
+    return _derive_copilot_profile(repo_path, mode, allowed_paths, grant_sha256, ev_path, mission_path,
+                                   bin_path, allow_kuwaken, no_auto_update, guided_evidence_write, verify_runner,
+                                   write_targets, copilot_context, scoped_tools)
 
 
 def codex_policy(profile, config, requirements):

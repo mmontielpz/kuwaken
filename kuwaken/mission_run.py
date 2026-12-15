@@ -52,7 +52,9 @@ WAITING = ('AWAITING_CI', 'AWAITING_SECURITY_CHECKS', 'AWAITING_CHECKS', 'AWAITI
 GUIDED_BINDING = ' | KUWAKEN guided checks SHA256 '
 MAX_WAIT, POLL_SECONDS = 3600, 10
 USAGE = (
-    'usage: kw mission prepare --checkout PATH --branch BRANCH [--repo PATH] [--start-sha SHA]\n'
+    'usage: kw mission start --mission-text TEXT --allow PATH [--allow PATH ...] --check CMD [--check CMD ...]\n'
+    '           [--repo PATH] [--mission DIR] [--approver NAME] [--hours 1-168] [--init-baseline] [--json]\n'
+    '       kw mission prepare --checkout PATH --branch BRANCH [--repo PATH] [--start-sha SHA]\n'
     '           [--base BRANCH] [--mission DIR] [--provider copilot|codex|claude|agy]\n'
     '       kw mission grant --mission-text TEXT --allow PATH [--allow PATH ...] --check NAME [--check NAME ...]\n'
     '           [--repo PATH] [--mission DIR] [--base BRANCH] [--approver NAME] [--hours 1-168] [--attempts 1-2]\n'
@@ -1685,14 +1687,20 @@ def _require_reconciled(repo, gate1, declaration, baseline):
     return changed
 
 
+def _repo_identity(repo):
+    """Canonical repository identity: origin URL without .git when configured, else local:<resolved-path>."""
+    origin = _line(repo, 'config', '--local', '--get', 'remote.origin.url', ok=(0, 1))
+    return origin.removesuffix('.git') if origin else 'local:' + str(repo)
+
+
 def _require_live_binding(repo, held):
     """The grant is unexpired and this is the checkout it was recorded for. Commits after the start are expected."""
     held._live()
     gate1 = held.grant
-    origin = _line(repo, 'config', '--local', '--get', 'remote.origin.url')
+    repo_id = _repo_identity(repo)
     d.require((repo / '.git').is_dir() and not (repo / '.git').is_symlink()
               and _line(repo, 'rev-parse', '--show-toplevel') == str(repo)
-              and _branch(repo) == gate1['branch'] and origin.removesuffix('.git') == gate1['repository'],
+              and _branch(repo) == gate1['branch'] and repo_id == gate1['repository'],
               'GRANT_REPOSITORY_MISMATCH')
     try:
         _git(repo, 'merge-base', '--is-ancestor', gate1['base_sha'], 'HEAD')
@@ -1700,7 +1708,7 @@ def _require_live_binding(repo, held):
         raise d.Rejected('GRANT_REPOSITORY_MISMATCH') from None
 
 
-def _grant_verification(repo, directory, result):
+def _grant_verification(repo, directory, result, *, timeout=300):
     from .cli import VERIFIER
 
     with m.Mission(repo, directory) as held:
@@ -1720,7 +1728,7 @@ def _grant_verification(repo, directory, result):
         changed = _require_reconciled(repo, gate1, declaration, baseline)
         done = subprocess.run([sys.executable, '-I', '-B', str(VERIFIER), 'verify', '--repo', str(repo), '--result',
                                str(result), '--baseline-record', str(record), '--format', 'json'],
-                              cwd=str(directory), stdin=subprocess.DEVNULL, capture_output=True, timeout=300,
+                              cwd=str(directory), stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
                               check=False)
         report = json.loads(done.stdout.decode('utf-8'))
         if done.returncode != 0 or report.get('status') != 'PASS':

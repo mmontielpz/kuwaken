@@ -24,7 +24,8 @@ ENVELOPE = ('contract gate tier mission repository base_sha branch pr_base allow
             'required_checks expires_at attempt_limit minimum_assurance')
 CAPTURE = 'backend assurance approver captured_at mission_directory'
 SOURCES = ('local-journal', 'local-git', 'remote-readback')
-USAGE = ('usage: kw mission prepare|grant|resume|accept (see docs/DELIVERY_EXECUTOR.md)\n'
+USAGE = ('usage: kw mission start|prepare|grant|resume|accept (see docs/DELIVERY_EXECUTOR.md)\n'
+         '       kw mission start --mission-text TEXT --allow PATH ... --check CMD ... [--init-baseline]\n'
          '       kw mission grant --repo PATH --envelope FILE --mission DIR --approver NAME\n'
          '       kw mission status --repo PATH --mission DIR')
 
@@ -34,8 +35,7 @@ def validate_envelope(value):
     d.require(value['contract'] == GRANT_CONTRACT, 'GRANT_CONTRACT_UNSUPPORTED')
     d.require(value['gate'] == 'gate1' and value['tier'] == 'supervised', 'GRANT_GATE_MISMATCH')
     d.require(all(d.text(value[k]) for k in ('mission', 'repository', 'branch', 'pr_base')), 'GRANT_INVALID')
-    d.require(d.ref('refs/heads/' + value['branch']) and d.ref('refs/heads/' + value['pr_base'])
-              and value['branch'] != value['pr_base'], 'GRANT_INVALID')
+    d.require(d.ref('refs/heads/' + value['branch']) and d.ref('refs/heads/' + value['pr_base']), 'GRANT_INVALID')
     d.require(d.oid(value['base_sha']), 'GRANT_INVALID')
     paths = value['allowed_paths']
     d.require(isinstance(paths, list) and paths
@@ -45,6 +45,8 @@ def validate_envelope(value):
     d.require(isinstance(operations, list) and operations
               and all(o in OPERATIONS for o in operations), 'OPERATION_NOT_GRANTABLE')
     d.require(len(operations) == len(set(operations)), 'GRANT_INVALID')
+    local_only = ('push' not in operations and 'pull_request' not in operations)
+    d.require(local_only or value['branch'] != value['pr_base'], 'GRANT_INVALID')
     checks = value['required_checks']
     d.require(isinstance(checks, list) and all(d.text(c) for c in checks)
               and checks == sorted(set(checks)), 'GRANT_INVALID')
@@ -202,7 +204,7 @@ def capture(repo, envelope, directory, approver, clock=time.time):
 class Mission:
     """One captured grant and its journal, held under the journal's exclusive lock."""
 
-    def __init__(self, repo, directory, clock=time.time):
+    def __init__(self, repo, directory, clock=time.time, readonly=False):
         repo = d.safe_path(repo)
         directory, grant_path, journal_path = _paths(repo, directory)
         d.require(d.present(grant_path) and d.present(journal_path), 'GRANT_MISSING')
@@ -227,7 +229,7 @@ class Mission:
                 finally:
                     self.close()
             path = _paths(repo, directory)[2].with_name(journal_name(attempt))
-            self.journal = previous = MissionJournal(path, grant['repository'], repo, create=False)
+            self.journal = previous = MissionJournal(path, grant['repository'], repo, create=False, readonly=readonly)
             captured = self._events('grant')
             if len(captured) != 1 or captured[0]['grant_sha256'] != grant['digest']:
                 self.close()
@@ -355,7 +357,59 @@ class Mission:
                 'remote': 'NOT_OBSERVED', 'acceptance': 'PENDING'}
 
 
+def inspect_status(repo, directory, *, branch=None, head=None, clock=time.time):
+    """Canonical read-only grant classification for `kw status` using `Mission(..., readonly=True)`.
+
+    Returns None when no grant or mission journal exists (absent), else
+    ('GRANT_RECORDED', None), ('GRANT_EXPIRED', 'GRANT_EXPIRED'), or ('GRANT_INVALID', <reason>).
+    Never writes files and never invokes Git.
+    """
+    import stat
+
+    raw = Path(os.path.abspath(os.path.expanduser(str(directory))))
+    cur = Path(raw.anchor)
+    for part in raw.parts[1:]:
+        cur = cur / part
+        try:
+            st = os.lstat(str(cur))
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return ('GRANT_INVALID', 'MISSION_DIRECTORY_UNSAFE')
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            return ('GRANT_INVALID', 'MISSION_DIRECTORY_UNSAFE')
+
+    has_grant = d.present(raw / 'grant.json')
+    has_journal = d.present(raw / 'mission.jsonl')
+    if not has_grant and not has_journal:
+        return None
+    try:
+        resolved_repo = d.safe_path(repo)
+        with Mission(resolved_repo, raw, clock=clock, readonly=True) as held:
+            if branch is not None and held.grant['branch'] != branch:
+                return ('GRANT_INVALID', 'GRANT_BRANCH_MISMATCH')
+            if head is None:
+                return ('GRANT_INVALID', 'GRANT_HEAD_UNBORN')
+            if held.grant['repository'].startswith('local:') and held.grant['repository'] != 'local:' + str(resolved_repo):
+                return ('GRANT_INVALID', 'GRANT_REPOSITORY_MISMATCH')
+            try:
+                held._live()
+            except d.Rejected as exp_err:
+                if str(exp_err) == 'GRANT_EXPIRED':
+                    return ('GRANT_EXPIRED', 'GRANT_EXPIRED')
+                return ('GRANT_INVALID', str(exp_err))
+            return ('GRANT_RECORDED', None)
+    except d.Rejected as exc:
+        return ('GRANT_INVALID', str(exc))
+    except (OSError, ValueError, TypeError, KeyError):
+        return ('GRANT_INVALID', 'GRANT_UNREADABLE')
+
+
 def main(argv):
+    if argv and argv[0] == 'start':
+        from . import check
+
+        return check.start_main(argv[1:])
     if argv and (argv[0] in ('prepare', 'resume', 'accept') or (argv[0] == 'grant' and '--envelope' not in argv)):
         from . import mission_run
 
