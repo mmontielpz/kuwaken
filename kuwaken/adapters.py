@@ -602,12 +602,15 @@ def _derive_codex_profile(repo_path, mode, allowed_paths, grant_sha256, ev_path,
 
 
 def _derive_native_mode_profile(provider, repo_path, mode, allowed_paths, grant_sha256, ev_path, mission_path,
-                                allow_kuwaken, no_auto_update, guided_evidence_write, verify_runner, scoped_tools):
+                                allow_kuwaken, no_auto_update, guided_evidence_write, verify_runner, scoped_tools,
+                                auto):
     if no_auto_update or guided_evidence_write or verify_runner is not None or allow_kuwaken:
         return None, 'unsupported option for %s' % provider
     if scoped_tools and (provider != 'claude' or mode != 'implement'):
         return None, '--scoped-tools is supported only for Claude Code in implement mode'
-    args = list(NATIVE_MODE_ARGS[provider][mode])
+    if auto and (provider != 'claude' or mode != 'implement'):
+        return None, '--auto is supported only for Claude Code in implement mode'
+    args = ['--permission-mode', 'auto'] if auto else list(NATIVE_MODE_ARGS[provider][mode])
     limitations = [
         'assurance is POLICY_ONLY; no global provider configuration is read or modified',
         'the provider applies its own permission prompts and settings; writes are not confined to the grant',
@@ -631,7 +634,7 @@ def _derive_native_mode_profile(provider, repo_path, mode, allowed_paths, grant_
     return {
         'contract': PROFILE_SCHEMA, 'provider': provider, 'mode': mode, 'assurance': 'POLICY_ONLY',
         'grant_sha256': grant_sha256 if mode == 'implement' else None,
-        'allow_kuwaken': False, 'no_auto_update': False, 'scoped_tools': bool(scoped_tools),
+        'allow_kuwaken': False, 'no_auto_update': False, 'scoped_tools': bool(scoped_tools), 'auto': bool(auto),
         'repository': str(repo_path),
         'mission_dir': str(mission_path) if mission_path else None,
         'evidence_dir': str(ev_path) if ev_path else None,
@@ -767,7 +770,8 @@ def _derive_copilot_profile(repo_path, mode, allowed_paths, grant_sha256, ev_pat
 
 def derive_profile(provider, repo, mode='observe', allowed_paths=(), grant_sha256=None,
                    evidence_dir=None, kuwaken_bin=None, allow_kuwaken=False, grant=None, mission_dir=None,
-                   no_auto_update=False, guided_evidence_write=False, verify_runner=None, scoped_tools=False):
+                   no_auto_update=False, guided_evidence_write=False, verify_runner=None, scoped_tools=False,
+                   auto=False):
     """Derive a deterministic, session-scoped native CLI argument profile without executing anything."""
     if grant is not None and mode == 'implement':
         allowed_paths = grant.get('allowed_paths', ()) if isinstance(grant, dict) else ()
@@ -797,6 +801,8 @@ def derive_profile(provider, repo, mode='observe', allowed_paths=(), grant_sha25
         copilot_context, err = _copilot_context(repo_path)
         if err:
             return None, err
+    if auto and provider not in NATIVE_MODE_ARGS:
+        return None, '--auto is supported only for Claude Code in implement mode'
     write_targets = []
     if mode == 'implement':
         write_targets, err = _validate_write_targets(repo_path, allowed_paths, grant_sha256)
@@ -810,7 +816,7 @@ def derive_profile(provider, repo, mode='observe', allowed_paths=(), grant_sha25
     if provider in NATIVE_MODE_ARGS:
         return _derive_native_mode_profile(provider, repo_path, mode, allowed_paths, grant_sha256, ev_path,
                                            mission_path, allow_kuwaken, no_auto_update, guided_evidence_write,
-                                           verify_runner, scoped_tools)
+                                           verify_runner, scoped_tools, auto)
     return _derive_copilot_profile(repo_path, mode, allowed_paths, grant_sha256, ev_path, mission_path,
                                    bin_path, allow_kuwaken, no_auto_update, guided_evidence_write, verify_runner,
                                    write_targets, copilot_context, scoped_tools)

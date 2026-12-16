@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -1567,7 +1568,8 @@ class Optimization001BytecodeTests(unittest.TestCase):
         import py_compile
         from kuwaken import check as kw_check
 
-        with tempfile.TemporaryDirectory() as tmp:
+        # The planted file must land inside the repository, whatever cache prefix this process inherited (DF-1).
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(sys, 'pycache_prefix', None):
             repo = Path(tmp) / 'proj'
             repo.mkdir()
             _git(repo, 'init', '-q', '-b', 'main')

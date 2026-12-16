@@ -800,6 +800,7 @@ def _resolve_profile(provider, args, allow_mode_and_format=False):
     allow_kuwaken = False
     no_auto_update = False
     scoped_tools = False
+    auto = False
     rest = list(args)
     while rest:
         flag = rest.pop(0)
@@ -809,6 +810,8 @@ def _resolve_profile(provider, args, allow_mode_and_format=False):
             no_auto_update = True
         elif flag == '--scoped-tools':
             scoped_tools = True
+        elif flag == '--auto':
+            auto = True
         elif flag in ('--repo', '--mission', '--evidence') and rest:
             val = rest.pop(0)
             if flag == '--repo':
@@ -892,6 +895,12 @@ def _resolve_profile(provider, args, allow_mode_and_format=False):
     else:
         selected_mode = 'observe'
 
+    if auto:
+        from kuwaken import check as kw_check
+        if grant_data is None or not kw_check.auto_authorized(grant_data['mission']):
+            return None, None, None, None, ('AUTO_MODE_NOT_AUTHORIZED: Gate 1 did not authorize Auto Mode '
+                                            '(see `kw mission start --launch claude --auto`)')
+
     existing_mission = mission_dir if (mission_dir is not None and mission_dir.is_dir()) else None
     kuwaken_bin = _resolve_kuwaken_bin()
     profile, err = adapters.derive_profile(
@@ -905,6 +914,7 @@ def _resolve_profile(provider, args, allow_mode_and_format=False):
         mission_dir=existing_mission,
         no_auto_update=no_auto_update,
         scoped_tools=scoped_tools,
+        auto=auto,
     )
     if err:
         return None, None, None, None, err
@@ -1099,6 +1109,17 @@ def _confirm_launch(provider, repo, profile, kuwaken_bin):
         held._live()
 
 
+def _supports_auto(exe):
+    """True only when the installed Claude Code itself lists `auto` among its --permission-mode choices."""
+    env = {k: v for k, v in os.environ.items() if k not in NATIVE_DROPPED_CREDENTIALS['claude']}
+    try:
+        out = subprocess.run([exe, '--help'], capture_output=True, text=True, timeout=20, env=env)
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return False
+    _, found, after = out.stdout.partition('--permission-mode <mode>')
+    return bool(found) and '"auto"' in after.split('\n  --', 1)[0]
+
+
 def _native_invocation(provider, exe, repo, profile, kuwaken_bin, mode_args=()):
     from kuwaken import adapters, delivery, mission_run
 
@@ -1132,13 +1153,15 @@ def _native_invocation(provider, exe, repo, profile, kuwaken_bin, mode_args=()):
             flags += ['--evidence', profile['evidence_dir']]
         if profile.get('scoped_tools'):
             flags.append('--scoped-tools')
+        if profile.get('auto'):
+            flags.append('--auto')
         current, _, _, _, error = _resolve_profile(provider, flags, allow_mode_and_format=True)
         delivery.require(error is None and current['grant_sha256'] == profile['grant_sha256'],
                          error or 'GRANT_BINDING_CHANGED')
     return [exe, *mode_args, *profile['args']], env
 
 
-def _cmd_native(provider, rest):
+def _cmd_native(provider, rest, launch=None):
     from kuwaken import delivery
 
     from kuwaken import adapters
@@ -1147,7 +1170,7 @@ def _cmd_native(provider, rest):
     moded = codex or provider in adapters.NATIVE_MODE_ARGS
     if rest and rest[0] in ('-h', '--help', 'help'):
         if provider == 'claude':
-            flags = '[--mode observe|implement] [--scoped-tools] [--verbose]'
+            flags = '[--mode observe|implement] [--auto] [--scoped-tools] [--verbose]'
         elif moded:
             flags = '[--mode observe|implement] [--verbose]'
         else:
@@ -1187,6 +1210,9 @@ def _cmd_native(provider, rest):
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         _err('kw %s: BLOCKED: interactive terminal required' % provider)
         return 2
+    if profile.get('auto') and not _supports_auto(exe):
+        _err('kw %s: BLOCKED: AUTO_MODE_UNSUPPORTED: the installed CLI does not list the auto permission mode' % provider)
+        return 2
     if codex:
         version = '0.174.0'
     elif provider in adapters.NATIVE_MODE_ARGS:
@@ -1194,7 +1220,10 @@ def _cmd_native(provider, rest):
     else:
         version = _probe_copilot_version(exe)
     try:
-        argv, env = _native_invocation(provider, exe, repo, profile, kuwaken_bin)
+        # The brief pointer goes first, before any list-style flag that would otherwise swallow it.
+        mode_args = () if launch is None else (launch['prompt'], '--add-dir', launch['brief_dir'],
+                                               '--session-id', launch['session_id'])
+        argv, env = _native_invocation(provider, exe, repo, profile, kuwaken_bin, mode_args)
         header = 'kw %s: mode=%s assurance=%s grant=%s skill=%s version=%s' % (
             provider, profile['mode'], profile['assurance'],
             profile['grant_sha256'][:12] if profile['grant_sha256'] else 'none',
@@ -1215,10 +1244,25 @@ def _cmd_native(provider, rest):
         usage_before = _usage_fingerprint(profile.get('usage_file'))
         from kuwaken import check as kw_check
         obs_token = kw_check.begin_session_observation(provider)
-        _confirm_launch(provider, repo, profile, kuwaken_bin)
-        completed = subprocess.run(argv, cwd=str(repo), env=env)
+        mode_args_now = profile['args']
+        requested = (mode_args_now[mode_args_now.index('--permission-mode') + 1]
+                     if provider == 'claude' and '--permission-mode' in mode_args_now else 'provider-default')
+        if provider == 'claude':
+            _err('permission-mode: requested=%s effective=UNKNOWN' % requested)
+        # Recorded before admission, so nothing comes between the admission checks and the start of the session.
+        launch_id = kw_check.record_session_start(
+            profile.get('mission_dir'), provider, profile['mode'], requested, launch)
+        try:
+            _confirm_launch(provider, repo, profile, kuwaken_bin)
+            completed = subprocess.run(argv, cwd=str(repo), env=env)
+        except BaseException as exc:
+            kw_check.finish_session_observation(
+                profile.get('mission_dir'), provider, profile['mode'], obs_token, None, launch_id,
+                'INTERRUPTED' if isinstance(exc, KeyboardInterrupt) else 'LAUNCH_FAILED')
+            raise
         ext_writes = kw_check.finish_session_observation(
-            profile.get('mission_dir'), provider, profile['mode'], obs_token, completed.returncode)
+            profile.get('mission_dir'), provider, profile['mode'], obs_token, completed.returncode, launch_id,
+            'SIGNALLED' if completed.returncode < 0 else 'ENDED')
     except delivery.Rejected as exc:
         _err('kw %s: BLOCKED: %s' % (provider, exc))
         return 2
