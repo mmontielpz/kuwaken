@@ -6,7 +6,7 @@ type: software
 authors:
   - name: "KUWAKEN contributors"
 repository-code: "https://github.com/mmontielpz/kuwaken"
-url: "https://mmontielpz.github.io/kuwaken/"
+url: "https://miguelmontiel.com/kuwaken/"
 license: MIT
 keywords:
   - "agentic engineering"
