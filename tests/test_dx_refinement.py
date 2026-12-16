@@ -1287,37 +1287,44 @@ class DXClosure001InvariantTests(unittest.TestCase):
             self.assertEqual(rep['status'], 'BLOCKED')
             self.assertIn('CHECK_TIMEOUT', rep['reasons'])
 
-        # C7: slow verifier receives remaining budget (<= remaining, never constant 300)
+        # C7: verifier is handed at most the remaining budget (never constant 300).
+        # A controlled clock replaces wall time, so host speed cannot change the arithmetic. The bound holds
+        # where run_check hands off to _grant_verification; its own setup before the launch is not measured.
         with self.subTest(case='c7_slow_verifier_remaining_timeout'), tempfile.TemporaryDirectory() as tmp:
             repo = self._make_repo(tmp, 'i5-slow-verifier')
             mdir = Path(tmp) / 'm'
             kw_check.start_local_mission(
-                repo, 'I5 verifier timeout', ['README.md'],
-                [f'{sys.executable} -c "import time; time.sleep(0.25); print(1)"'],
+                repo, 'I5 verifier timeout', ['README.md'], [f'{sys.executable} -c "print(1)"'],
                 mission_dir=mdir, approver='owner', confirm_fn=lambda _: None,
             )
             (repo / 'README.md').write_text('# v1\n', encoding='utf-8')
             orig_sub_run = kw_check.mr.subprocess.run
-            observed = {}
+            orig_one_check = kw_check._run_one_check
+            clock = [1000.0]
+            observed = []
 
-            def slow_verifier_subprocess(cmd, *args, **kw):
+            def check_consuming_budget(*args, **kw):
+                res = orig_one_check(*args, **kw)
+                clock[0] += 0.25
+                return res
+
+            def verifier_consuming_its_timeout(cmd, *args, **kw):
                 if isinstance(cmd, list) and any('verify_scope.py' in str(part) for part in cmd):
-                    observed['timeout'] = kw.get('timeout')
-                    observed['at'] = time.monotonic()
-                    slow_cmd = [sys.executable, '-c', 'import time; time.sleep(5)']
-                    return orig_sub_run(slow_cmd, *args, **kw)
+                    observed.append(kw.get('timeout'))
+                    clock[0] += kw['timeout']
+                    raise subprocess.TimeoutExpired(cmd, kw['timeout'])
                 return orig_sub_run(cmd, *args, **kw)
 
-            t0 = time.monotonic()
-            with mock.patch.object(kw_check.mr.subprocess, 'run', side_effect=slow_verifier_subprocess):
+            fake_time = mock.Mock(wraps=time)
+            fake_time.monotonic.side_effect = lambda: clock[0]
+            with mock.patch.object(kw_check, 'time', fake_time), \
+                    mock.patch.object(kw_check, '_run_one_check', side_effect=check_consuming_budget), \
+                    mock.patch.object(kw_check.mr.subprocess, 'run', side_effect=verifier_consuming_its_timeout):
                 rep = kw_check.run_check(repo, mdir, timeout=1)
-            wall = time.monotonic() - t0
-            self.assertIn('timeout', observed)
-            self.assertIsNotNone(observed['timeout'])
-            remaining_bound = (t0 + 1.0) - observed['at'] + 0.05
-            self.assertLessEqual(observed['timeout'], max(remaining_bound, 0.05))
-            self.assertLess(observed['timeout'], 1.0)
-            self.assertLess(wall, 4.0)
+            self.assertEqual(len(observed), 1)
+            self.assertGreater(observed[0], 0)
+            self.assertLessEqual(observed[0], 0.75)  # 1s budget minus the 0.25s the check consumed
+            self.assertEqual(rep['checks'][0]['exit_code'], 0)
             self.assertEqual(rep['status'], 'BLOCKED')
             self.assertIn('CHECK_TIMEOUT', rep['reasons'])
 
