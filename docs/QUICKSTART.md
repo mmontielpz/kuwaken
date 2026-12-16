@@ -225,17 +225,22 @@ kw check [--verbose] [--json]
 
 ```bash
 kw mission start --mission-text "Fix the parser" --allow src/parser.py \
-  --check "python3 -m unittest discover -s tests" --launch claude [--auto] [--minutes 30] [--allow-commit] [--context notes.md]
+  --check "python3 -m unittest discover -s tests" --launch claude [--auto] [--minutes 30] [--allow-commit] [--context notes.md] [--mcp]
 kw mission status                 # inside the launched session, or on the mission branch
 kw mission handoff                # writes a reviewer bundle and prints the file to give the reviewer
 kw mission handoff --record       # validates the verdict.json the reviewer left in that bundle
 ```
 
-`--launch claude` checks the native CLI, previews the Claude Code Skill installation, and asks one Gate 1 `YES` that covers both the grant and the listed files. Existing files are never overwritten; a conflicting Skill blocks before the question. Only newly created paths are added to `.git/info/exclude`. It then writes a mission brief outside the repository and starts Claude Code with a prompt naming it. Claude Code may still ask you to trust the folder or approve the project MCP server.
+`--launch claude` checks the native CLI, previews the Claude Code Skill installation, and asks one Gate 1 `YES` that covers both the grant and the listed files. Existing files are never overwritten; a conflicting Skill blocks before the question. Only newly created paths are added to `.git/info/exclude`. It then writes a mission brief outside the repository and starts Claude Code with a prompt naming it. Claude Code may still ask you to trust the folder. No MCP server is registered unless you pass `--mcp` (its tools are fixture-only); an existing `.mcp.json` is left as it is.
 
-- **Git operations:** a launched mission grants none. `--allow-commit` grants `stage` and `commit`. A mission with no operations cannot be externally reconciled or accepted as an imported delivery. Plain `mission start` is unchanged.
+- **Git operations:** a launched mission grants none. `--allow-commit` grants `stage` and `commit`. Plain `mission start` keeps both.
 - **Auto Mode:** `--auto` needs a CLI that lists it and is bound into the grant. A later `kw claude` needs `--auto` again. KUWAKEN records the mode it **requested**; the effective mode is `UNKNOWN`, and Claude Code may start in Manual instead. Its classifier replaces per-action approval; scope is still checked only afterwards by `kw check`.
 - **Time budget:** `--minutes` is recorded and `NOT_ENFORCED`.
+- **Build and test output:** declare it with `--artifact 'dist/**'` or `--artifact next-env.d.ts` (repeatable, shown at Gate 1, fixed for the mission; also on plain `mission start`). A pattern excuses only new files that are untracked **and** ignored by Git, never instructions, native settings, `node_modules`, secrets or databases, and it may not cover a tracked file. Declared output is not reviewed, not staged, and not evidence of anything.
+- **Agent files:** every mission fingerprints instruction and native configuration files (`AGENTS.md`, `CLAUDE.md`, `.claude/`, `.agents/`, `.mcp.json` and similar), ignored ones included. `kw check` blocks an added, changed or removed one unless `--allow` covers it. A linked folder or special file there refuses the mission. If Claude Code writes `.claude/settings.local.json` during a session, the check blocks.
+- **Git filters:** a repository-configured clean, smudge, process or diff program is refused before Git can run it. Filters in your global or system Git configuration are trusted.
+- **Limits:** changes inside dependency files that already existed (such as `node_modules`) are not detected. Install dependencies from a lockfile before the mission and confirm results on a clean checkout. Nothing here is a sandbox.
+- **After a launched or plain mission:** `kw check`, `kw verify`, commit (if granted) and handoff. A mission started this way records its own branch as the pull request base, so it cannot currently be delivered, reconciled or accepted through KUWAKEN.
 - **Sessions:** `telemetry.json` records each start and end. A start with no end is reported as open.
 - **Handoff:** the bundle names the candidate tree and diff digest, and says whether the latest `kw check` belongs to these files. Building it adds Git objects but changes no index, ref or file. A recorded verdict has reviewer independence `UNVERIFIED` and is **not** acceptance. No reviewer is launched.
 

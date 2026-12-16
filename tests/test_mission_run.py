@@ -3215,6 +3215,14 @@ class ReconciliationTests(unittest.TestCase):
             self.assertEqual(run.resume(self.repo, self.directory)['phase'], 'CLOSED')
         self.assertEqual(host.mutations, ['ready', 'merge'])
 
+    def test_ignored_build_output_affects_neither_import_acceptance_nor_closure(self):
+        with (self.repo / '.git' / 'info' / 'exclude').open('a') as stream:
+            stream.write('dist/\n')
+        (self.repo / 'dist').mkdir()
+        (self.repo / 'dist' / 'main.js').write_text('built')
+        self.test_imported_acceptance_binds_explicit_trunk_security()
+        self.assertTrue((self.repo / 'dist' / 'main.js').exists())
+
     def test_negative_controls_fail_closed_without_import(self):
         cases = (
             ('candidate', lambda: run.reconcile_external(self.repo, self.directory, self.delivery,

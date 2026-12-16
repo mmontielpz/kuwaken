@@ -23,6 +23,7 @@ import time
 import unicodedata
 
 from . import delivery as d
+from . import protect
 from . import delivery_native as native
 from . import mission as m
 from .native_git import REASON, Journal, clean, refuse_replacements
@@ -119,9 +120,26 @@ class ClosureJournal(Journal):
 
 # ---- repository facts ----
 
+# Commands that read or write working files, and so may run a configured filter.
+_WORKTREE_COMMANDS = frozenset(('add', 'checkout', 'commit', 'diff', 'merge', 'reset', 'restore', 'stash', 'status',
+                                'switch'))
+
+
+def _subcommand(args):
+    items = iter(args)
+    for item in items:
+        if item == '-c':
+            next(items, None)
+        elif not item.startswith('-'):
+            return item
+    return None
+
+
 def _git(repo, *args, global_config=False, ok=(0,)):
     tool = shutil.which('git')
     d.require(tool is not None, 'GIT_UNAVAILABLE')
+    if _subcommand(args) in _WORKTREE_COMMANDS:
+        protect.refuse_repository_programs(repo)
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
     env.update(LC_ALL='C', GIT_TERMINAL_PROMPT='0', GIT_NO_REPLACE_OBJECTS='1')
     if not global_config:
@@ -1606,7 +1624,7 @@ def _covered(path, allowed):
     return any(path == item or (item.endswith('/') and path.startswith(item)) for item in allowed)
 
 
-def _require_declared_scope(declaration, gate1, code):
+def _require_declared_scope(declaration, gate1, code, artifacts=()):
     """The result file repeats the grant's scope and widens it nowhere."""
     allowed = gate1['allowed_paths']
     d.require(all(_literal(item) for item in allowed), 'GRANT_PATH_NOT_LITERAL')
@@ -1614,7 +1632,8 @@ def _require_declared_scope(declaration, gate1, code):
     d.require(declaration.get('baseline_sha') == gate1['base_sha'] and _strings(declared)
               and sorted(declared) == sorted(allowed) and _strings(sensitive)
               and all(_literal(item) and _covered(item, allowed) for item in sensitive), code)
-    d.require(declaration.get('ignorable_paths', []) == [], 'RESULT_IGNORABLE_PATHS')
+    d.require(declaration.get('ignorable_paths', []) == list(artifacts),
+              code if artifacts else 'RESULT_IGNORABLE_PATHS')
 
 
 def _tree(repo, revision):
@@ -1672,17 +1691,30 @@ def _changed_since(repo, base, ignored):
     return sorted(changed)
 
 
+def _excused_artifacts(repo, base, changed, patterns):
+    """{path: pattern} of changed paths that are only new, ignored, untracked build output."""
+    if not patterns:
+        return {}
+    ignored = {p for p in _git(repo, 'ls-files', '-o', '-i', '--exclude-standard', '-z').split('\0') if p}
+    recorded = set(_tree(repo, base)) | set(_tree(repo, 'HEAD'))
+    found = {path: protect.artifact_of(path, patterns) for path in changed
+             if path in ignored and path not in recorded}
+    return {path: pattern for path, pattern in found.items() if pattern}
+
+
 class _Unreconciled(d.Rejected):
     def __init__(self, reasons, paths):
         super().__init__(reasons[0])
         self.reasons, self.paths = reasons, paths
 
 
-def _require_reconciled(repo, gate1, declaration, baseline):
+def _require_reconciled(repo, gate1, declaration, baseline, artifacts=()):
     """Every change since the granted start commit is inside the grant and named by the result."""
     d.require(not baseline.get('baseline_ignored_truncated') and _strings(baseline.get('baseline_ignored_paths')),
               'BASELINE_IGNORED_UNAVAILABLE')
     changed = _changed_since(repo, gate1['base_sha'], set(baseline['baseline_ignored_paths']))
+    excused = _excused_artifacts(repo, gate1['base_sha'], changed, artifacts)
+    changed = [path for path in changed if path not in excused]
     reported = declaration.get('modified_paths')
     reported = set(reported) if _strings(reported) else set()
     outside = [path for path in changed if not _covered(path, gate1['allowed_paths'])]
@@ -1717,6 +1749,7 @@ def _require_live_binding(repo, held):
 def _grant_verification(repo, directory, result, *, timeout=300):
     from .cli import VERIFIER
 
+    protect.refuse_repository_programs(repo)
     with m.Mission(repo, directory) as held:
         _require_live_binding(repo, held)
         gate1 = held.grant
@@ -1730,8 +1763,20 @@ def _grant_verification(repo, directory, result, *, timeout=300):
         record = directory / 'baseline.json'
         d.require(d.present(record), 'BASELINE_MISSING')
         baseline = _verify_existing_baseline(record, gate1['base_sha'])
-        _require_declared_scope(declaration, gate1, 'RESULT_SCOPE_MISMATCH')
-        changed = _require_reconciled(repo, gate1, declaration, baseline)
+        from . import check
+
+        artifacts = check.bound_artifacts(directory, gate1)
+        _require_declared_scope(declaration, gate1, 'RESULT_SCOPE_MISMATCH', artifacts)
+        agent_changes = check.agent_changes(repo, directory, gate1)
+        try:
+            changed = _require_reconciled(repo, gate1, declaration, baseline, artifacts)
+        except _Unreconciled as exc:
+            if not agent_changes:
+                raise
+            raise _Unreconciled(exc.reasons + ['AGENT_FILES_CHANGED'],
+                                sorted(set(exc.paths) | set(agent_changes))) from None
+        if agent_changes:
+            raise _Unreconciled(['AGENT_FILES_CHANGED'], agent_changes)
         done = subprocess.run([sys.executable, '-I', '-B', str(VERIFIER), 'verify', '--repo', str(repo), '--result',
                                str(result), '--baseline-record', str(record), '--format', 'json'],
                               cwd=str(directory), stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,

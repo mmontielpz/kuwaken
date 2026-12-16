@@ -37,7 +37,7 @@ EXPECTED_MODULES = frozenset((
     'test_init', 'test_init_claude_target', 'test_init_journal', 'test_init_mcp', 'test_init_task_targets', 'test_install_skill',
     'test_installer_recovery', 'test_micro_cycles', 'test_native_git', 'test_result_template',
     'test_verify_contract', 'test_verify_foundation', 'test_verify_scope', 'test_verify_summary',
-    'test_adaptive_methodology', 'test_forgi_migration', 'test_m04_onboarding', 'test_measurement',
+    'test_readiness', 'test_adaptive_methodology', 'test_forgi_migration', 'test_m04_onboarding', 'test_measurement',
     'test_mission', 'test_mission_run', 'test_knowledge_foundation', 'test_measurement_review',
     'test_verification_study', 'test_verify_cross_agent', 'test_runner',
 ))

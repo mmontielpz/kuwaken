@@ -870,7 +870,7 @@ def _preview_removal(skill, owned, installer):
     return 0, {'ok': True, 'result': 'PREVIEW'}
 
 
-def _execute(repo, mode, target):
+def _execute(repo, mode, target, register_mcp=True):
     """Run the explicit single-target interface and return its exit code and outcome."""
     started = False
     outcome = None
@@ -927,7 +927,7 @@ def _execute(repo, mode, target):
                         return 0, {'ok': True, 'result': 'UPGRADED', 'file_count': len(content),
                                    'manifest_sha256': installer.digest(content[installer.MANIFEST])}
                     raise Refused('legacy_installation_present')
-                mcp = (_mcp_plan(fd, removing, root) if target == 'claude-code' and mode not in ('check', 'upgrade', 'upgrade-preview')
+                mcp = (_mcp_plan(fd, removing, root) if register_mcp and target == 'claude-code' and mode not in ('check', 'upgrade', 'upgrade-preview')
                        else None)
                 if removing:
                     print('AI-SDLC INIT 1')
