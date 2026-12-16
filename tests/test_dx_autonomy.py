@@ -289,6 +289,216 @@ class LaunchTests(FakeClaude):
         last = self.status()['last_check']
         self.assertEqual((last['attempt'], last['status']), (1, 'PASS'))
 
+class ProjectDefaultsTests(FakeClaude):
+    """MICRO-007: preferences in the repository's local Git configuration pre-fill Gate 1; they authorize nothing."""
+
+    CHECK = '%s -c pass' % sys.executable
+
+    def cfg(self, *pairs):
+        for key, value in pairs:
+            git(self.repo, 'config', '--add', 'kuwaken.' + key, value)
+
+    def configured(self):
+        self.cfg(('agent', 'claude'), ('check', self.CHECK), ('artifact', 'build/**/*.js'), ('minutes', '20'))
+
+    def begin(self, *extra, answer='YES\n', text='change a'):
+        return self.run_kw('mission', 'start', '--repo', str(self.repo), '--mission', str(self.mission),
+                           '--mission-text', text, '--allow', 'a.txt', *extra, answer=answer)
+
+    def local_checks(self):
+        return json.loads((self.mission / 'local-checks.json').read_text())
+
+    def config_text(self):
+        return (self.repo / '.git' / 'config').read_bytes()
+
+    def assert_nothing_granted(self):
+        self.assertFalse(self.mission.exists())
+        self.assertEqual(self.launches(), [])
+
+    def test_without_defaults_the_preview_and_the_flags_are_unchanged(self):
+        code, _, err = self.begin()
+        self.assertEqual(code, 2, err)  # --check is still required
+        code, _, err = self.begin('--check', self.CHECK)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn('effective_configuration', err)
+        self.assertEqual(self.launches(), [])
+
+    def test_defaults_supply_checks_artifacts_agent_and_minutes(self):
+        self.configured()
+        code, out, err = self.begin(text='Corregir el año')
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.local_checks()['commands'], [self.CHECK])
+        self.assertEqual(self.local_checks()['artifacts'], ['build/**/*.js'])
+        shown = err.split('Type YES')[0]
+        for expected in ('effective_configuration', 'project default', '"20"', 'built-in'):
+            self.assertIn(expected, shown)
+        argv, = self.launches()
+        brief = (self.mission / 'brief' / 'BRIEF.md').read_bytes()
+        self.assertEqual(argv[0].encode(), kw_check.FIRST_PROMPT + brief)
+        self.assertIn(kw_check.BRIEF_BINDING, self.grant()['mission'])
+        self.assertEqual((self.grant()['operations'], self.mode()), ([], 'manual'))
+        self.assertEqual(kw_check.run_check(self.repo, self.mission)['status'], 'PASS')
+
+    def test_the_command_line_replaces_lists_and_wins(self):
+        self.configured()
+        other = '%s -c 0' % sys.executable
+        code, out, err = self.begin('--check', other, '--artifact', 'out/**/*.css', '--minutes', '5')
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.local_checks(), {'contract': kw_check.LOCAL_CHECKS_CONTRACT, 'commands': [other],
+                                               'artifacts': ['out/**/*.css']})
+        self.assertIn('5 minutes', (self.mission / 'brief' / 'BRIEF.md').read_text())
+
+    def test_launch_and_all_defaults_can_be_suppressed(self):
+        self.configured()
+        code, out, err = self.begin('--no-launch')
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.launches(), [])
+        self.mission = self.tmp / 'second'
+        code, _, err = self.begin('--no-defaults')
+        self.assertEqual(code, 2, err)  # no configured check any more
+        code, _, err = self.begin('--no-defaults', '--check', self.CHECK)
+        self.assertEqual(code, 0, err)
+        self.assertEqual((self.launches(), 'artifacts' in self.local_checks()), ([], False))
+        for extra in (('--launch', 'claude', '--no-launch'), ('--auto', '--no-auto')):
+            self.assertEqual(self.begin(*extra)[0], 2)
+
+    def test_configured_auto_mode_is_called_out_and_can_be_declined(self):
+        self.configured()
+        self.cfg(('permissionMode', 'auto'))
+        code, out, err = self.begin()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn('Auto Mode is requested by a project default', err.split('Type YES')[0])
+        self.assertEqual(self.mode(), 'auto')
+        self.mission = self.tmp / 'second'
+        code, out, err = self.begin('--no-auto')
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.mode(), 'manual')
+        self.assertFalse(kw_check.auto_authorized(self.grant()['mission']))
+
+    def test_invalid_or_authority_seeking_values_stop_before_gate_one(self):
+        cases = [('operations', 'push'), ('allow', 'a.txt'), ('hours', '100'), ('agent', 'codex'),
+                 ('permissionMode', 'bypassPermissions'), ('minutes', '0'), ('minutes', 'soon'),
+                 ('check', 'true && rm -rf x'), ('artifact', 'build/**'), ('artifact', '.env')]
+        for key, value in cases:
+            with self.subTest(key=key, value=value):
+                git(self.repo, 'config', '--remove-section', 'kuwaken') if b'[kuwaken]' in self.config_text() else None
+                self.cfg((key, value))
+                code, _, err = self.begin('--check', self.CHECK) if key != 'check' else self.begin()
+                self.assertEqual(code, 2, err)
+                self.assertIn('PROJECT_CONFIG_INVALID kuwaken.%s' % key.lower(), err)
+                self.assertNotIn('Type YES', err)
+                self.assert_nothing_granted()
+        git(self.repo, 'config', '--remove-section', 'kuwaken')
+        self.cfg(('agent', 'claude'), ('agent', 'claude'))
+        self.assertIn('PROJECT_CONFIG_INVALID kuwaken.agent', self.begin('--check', self.CHECK)[2])
+
+    def test_only_the_local_file_itself_is_read(self):
+        included = self.tmp / 'included'
+        included.write_text('[kuwaken]\n\tagent = claude\n\tcheck = from-include\n')
+        git(self.repo, 'config', 'include.path', str(included))
+        with mock.patch.dict(os.environ, {'GIT_CONFIG_GLOBAL': str(included), 'GIT_CONFIG_SYSTEM': str(included),
+                                          'GIT_CONFIG_PARAMETERS': "'kuwaken.check=from-env'"}):
+            code, _, err = self.begin()
+        self.assertEqual(code, 2, err)
+        self.assert_nothing_granted()
+
+    def test_a_change_during_authorization_grants_nothing(self):
+        self.configured()
+
+        def edit(_):
+            self.cfg(('check', 'true'))
+
+        with self.assertRaisesRegex(d.Rejected, '^PROJECT_CONFIG_CHANGED$'):
+            kw_check.start_local_mission(self.repo, 'change a', ['a.txt'], [self.CHECK], mission_dir=self.mission,
+                                         approver='owner', confirm_fn=edit)
+        self.assertFalse(self.mission.exists())
+
+    def test_a_change_during_the_mission_blocks_and_is_not_restored(self):
+        where = ('--repo', str(self.repo), '--mission', str(self.mission))
+        for index, (before, change) in enumerate((
+                ((), ('--add', 'kuwaken.check', 'true')),
+                ((('minutes', '5'),), ('kuwaken.minutes', '6')),
+                ((('minutes', '5'),), ('--unset-all', 'kuwaken.minutes')),
+                ((), ('--add', 'kuwaken.unknown', 'x')))):
+            with self.subTest(change):
+                self.mission = self.tmp / ('mission-%d' % index)
+                where = ('--repo', str(self.repo), '--mission', str(self.mission))
+                if b'[kuwaken]' in self.config_text():
+                    git(self.repo, 'config', '--remove-section', 'kuwaken')
+                self.cfg(*before)
+                original = self.config_text()
+                self.assertEqual(self.begin('--check', self.CHECK)[0], 0)
+                self.assertEqual(kw_check.run_check(self.repo, self.mission)['status'], 'PASS')
+                self.assertEqual(self.run_kw('mission', 'handoff', *where)[0], 0)
+                bundle, = (self.mission / 'handoff').glob('bundle-*')
+                manifest = json.loads((bundle / 'manifest.json').read_text())
+                (bundle / 'verdict.json').write_text(json.dumps({
+                    'contract': kw_check.REVIEW_CONTRACT, 'candidate_tree': manifest['candidate_tree'],
+                    'diff_sha256': manifest['diff_sha256'], 'verdict': 'ACCEPT', 'findings': []}))
+                git(self.repo, 'config', *change)
+                changed = self.config_text()
+                report = kw_check.run_check(self.repo, self.mission)
+                self.assertEqual(report['status'], 'BLOCKED', report)
+                self.assertIn('AGENT_FILES_CHANGED', report['reasons'])
+                self.assertIn('.git/config [kuwaken]', report['violation_paths'])
+                for extra in ((), ('--record',)):
+                    code, _, err = self.run_kw('mission', 'handoff', *where, *extra)
+                    self.assertEqual(code, 2, err)
+                    self.assertIn('PROJECT_CONFIG_CHANGED', err)
+                self.assertEqual(self.config_text(), changed)
+                self.assertEqual(self.local_checks()['commands'], [self.CHECK])
+                (self.repo / '.git' / 'config').write_bytes(original)
+                self.assertEqual(kw_check.run_check(self.repo, self.mission)['status'], 'PASS')
+
+    def test_a_relaunch_ignores_later_configuration(self):
+        self.configured()
+        self.assertEqual(self.begin()[0], 0)
+        first = self.launches()[-1]
+        self.cfg(('permissionMode', 'auto'))
+        code, out, err = self.run_kw('claude', '--repo', str(self.repo), '--mission', str(self.mission))
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.mode(), 'manual')
+        self.assertTrue(self.launches()[-1][0].endswith(first[0].split('\n', 1)[1]))
+
+    def init(self, *argv):
+        return self.run_kw('init', '--repo', str(self.repo), *argv)
+
+    def values(self, key):
+        return [line for line in git(self.repo, 'config', '--local', '--list').splitlines()
+                if line.startswith('kuwaken.%s=' % key)]
+
+    def test_init_sets_shows_replaces_and_removes_defaults(self):
+        code, out, err = self.init('--set-agent', 'claude', '--set-check', 'true', '--set-check', 'npm run lint',
+                                   '--set-artifact', 'build/**/*.js', '--set-minutes', '30',
+                                   '--set-permission-mode', 'manual')
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.values('check'), ['kuwaken.check=true', 'kuwaken.check=npm run lint'])
+        code, out, err = self.init('--set-check', 'npm test')
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.values('check'), ['kuwaken.check=npm test'])
+        code, out, _ = self.init('--show-defaults')
+        self.assertIn('npm test', out)
+        self.assertIn('build/**/*.js', out)
+        self.assertEqual(self.init('--unset', 'check', '--unset', 'permission-mode')[0], 0)
+        self.assertEqual((self.values('check'), self.values('permissionmode')), ([], []))
+        self.assertEqual(self.init('--unset', 'all')[0], 0)
+        self.assertEqual(git(self.repo, 'config', '--local', '--list').count('kuwaken.'), 0)
+        self.assertEqual(git(self.repo, 'status', '--porcelain'), '')
+
+    def test_init_writes_nothing_when_refused(self):
+        before = self.config_text()
+        for argv in (('--set-check', 'ok', '--set-minutes', '0'), ('--set-artifact', 'a.txt'), ('--unset', 'hours'),
+                     ('--set-check', 'x', '--unset', 'check'), ('--set-check', 'a | b')):
+            with self.subTest(argv):
+                self.assertEqual(self.init(*argv)[0], 2)
+                self.assertEqual(self.config_text(), before)
+        with mock.patch.dict(os.environ, {'KUWAKEN_SESSION': '1'}):
+            code, _, err = self.init('--set-check', 'true')
+        self.assertEqual(code, 2, err)
+        self.assertIn('PROJECT_CONFIG_LOCKED_IN_SESSION', err)
+        self.assertEqual(self.config_text(), before)
+
+
 class UnicodeMissionTests(FakeClaude):
     """MICRO-006: the owner's objective may be written in any language; nothing else about a grant widens."""
 
