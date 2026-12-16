@@ -27,6 +27,7 @@ from . import _ui
 from . import delivery as d
 from . import mission as m
 from . import mission_run as mr
+from . import protect
 
 CHECK_CONTRACT = 'kuwaken-check/1'
 ATTEMPT_STATE_CONTRACT = 'kuwaken-attempt-state/1'
@@ -44,11 +45,16 @@ MAX_TELEMETRY_ENTRIES = 500
 START_USAGE = (
     'usage: kw mission start --mission-text TEXT --allow PATH [--allow PATH ...] --check CMD [--check CMD ...]\n'
     '           [--repo PATH] [--mission DIR] [--approver NAME] [--hours 1-168] [--init-baseline] [--json]\n'
-    '           [--launch claude [--auto] [--allow-commit] [--minutes N] [--context FILE]]\n'
+    '           [--artifact PATTERN ...]\n'
+    '           [--launch claude [--auto] [--allow-commit] [--minutes N] [--context FILE] [--mcp]]\n'
     '\n'
     '--launch installs the Skill, records Gate 1, writes a mission brief and starts Claude Code. It grants no Git\n'
     'operation unless --allow-commit is given. --auto requests native Auto Mode; the mode in effect is not observed.\n'
-    '--minutes is recorded in the brief and is NOT_ENFORCED.\n'
+    '--minutes is recorded in the brief and is NOT_ENFORCED. --mcp also registers the KUWAKEN MCP server (its\n'
+    'tools are fixture-only); by default none is registered.\n'
+    '\n'
+    '--artifact declares build or test output that may appear: a file, or a folder written as dir/**. It excuses\n'
+    'only new, untracked, ignored files, never instructions, settings, dependencies or secrets.\n'
     '\n'
     'Prepare a local-first mission grant, bound local-checks.json, and baseline outside the repository.\n'
     'In a fresh repository with no commits (unborn HEAD), pass --init-baseline to include creating one\n'
@@ -226,6 +232,36 @@ def _extract_local_checks_digest(mission_text):
         return None
     _, suffix = mission_text.rsplit(LOCAL_CHECKS_BINDING, 1)
     return suffix if len(suffix) == 64 and all(c in '0123456789abcdef' for c in suffix) else None
+
+
+def _bind_agent_files(mission_text, digest):
+    return mission_text + protect.AGENT_BINDING + digest
+
+
+def _agent_snapshot(repo):
+    listed = mr._git(repo, 'ls-files', '-z') + mr._git(repo, 'ls-files', '-o', '-z')
+    return protect.agent_files(repo, listed.split('\0'))
+
+
+def bound_artifacts(directory, gate1):
+    """The artifact patterns shown at Gate 1; () for a mission without them."""
+    if _extract_local_checks_digest(gate1.get('mission')) is None:
+        return ()
+    return tuple(_load_bound_local_document(directory, gate1).get('artifacts', ()))
+
+
+def agent_changes(repo, directory, gate1):
+    """Agent files that differ from the Gate 1 manifest and are not covered by the grant."""
+    bound = protect.agent_digest(gate1.get('mission'))
+    if bound is None:
+        return []
+    path = directory / 'agent-files.json'
+    d.require(d.present(path), 'AGENT_FILES_MANIFEST_INVALID')
+    doc = mr._private(path, 'AGENT_FILES_MANIFEST_INVALID')
+    d.require(isinstance(doc, dict) and doc.get('contract') == protect.AGENT_CONTRACT
+              and d.digest(doc) == bound, 'AGENT_FILES_MANIFEST_INVALID')
+    return [item for item in protect.changed_entries(doc['files'], _agent_snapshot(repo))
+            if not mr._covered(item, gate1['allowed_paths'])]
 
 
 def _capture_auth_snapshot(repo):
@@ -465,7 +501,7 @@ def append_telemetry(mission_dir, kind, entry):
 def start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, *,
                         mission_dir=None, approver=None, hours=72, init_baseline=False,
                         clock=time.time, confirm_fn=None, operations=('stage', 'commit'),
-                        auto=False, prepare=None, repository_changes=()):
+                        auto=False, prepare=None, repository_changes=(), artifacts=()):
     """Create a local-first Gate 1 grant, bound local-checks.json, and baseline.
 
     Validates EVERY precondition read-only BEFORE any filesystem or Git mutation and BEFORE Gate 1 confirmation.
@@ -497,9 +533,15 @@ def start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, 
     _require_clean_snapshot(snap, init_baseline=init_baseline)
     base_preview = '(initial empty commit to be created upon YES)' if unborn else snap['head']
 
+    tracked = [p for p in mr._git(repo, 'ls-files', '-z').split('\0') if p]
+    patterns = protect.artifact_patterns(artifacts, tracked)
+    agents_before = _agent_snapshot(repo)
+
     local_checks_doc = {'contract': LOCAL_CHECKS_CONTRACT, 'commands': checks_sorted}
+    if patterns:
+        local_checks_doc['artifacts'] = patterns
     local_checks_sha = d.digest(local_checks_doc)
-    d.require(AUTO_MARKER not in mission_text, 'GRANT_INVALID')
+    d.require(AUTO_MARKER not in mission_text and protect.AGENT_BINDING not in mission_text, 'GRANT_INVALID')
     bound_mission = _bind_mission_text(mission_text + (AUTO_MARKER if auto else ''), local_checks_sha)
     d.require(d.text(bound_mission), 'GRANT_INVALID')
 
@@ -530,7 +572,11 @@ def start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, 
         'minimum_assurance': m.ASSURANCE,
         'mission_directory': str(directory),
         'approver': approver_name,
+        'agent_files': '%d existing instruction and native configuration files, plus any listed in repository_changes, '
+                       'are fingerprinted and bound; `kw check` blocks a change to them' % len(agents_before),
     }
+    if patterns:
+        preview_doc['artifact_patterns'] = patterns
     if not granted:
         preview_doc['operations_note'] = ('No Git operation is granted. External reconciliation and imported '
                                           'acceptance are unavailable for this mission.')
@@ -555,6 +601,7 @@ def start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, 
     _verify_auth_snapshot_unchanged(repo, snap, init_baseline=init_baseline)
     directory = _validate_mission_dir_readonly(target_dir, repo)
     d.require(not d.present(directory / 'grant.json') and not d.present(directory / 'mission.jsonl'), 'GRANT_EXISTS')
+    d.require(_agent_snapshot(repo) == agents_before, 'AGENT_FILES_CHANGED')
 
     # Authorized mutations begin ONLY here; any failure after this point reports PARTIAL with recovery guidance
     mutated = False
@@ -577,6 +624,16 @@ def start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, 
         mr._verify_existing_baseline(baseline_path, base_sha)
 
         mr._write(directory / 'local-checks.json', d.canonical(local_checks_doc) + b'\n')
+
+        agents = _agent_snapshot(repo)  # after the approved installation: only its new files may differ
+        d.require(all(item not in agents_before
+                      and any(item == name or item.startswith(name + '/') for name in repository_changes)
+                      for item in protect.changed_entries(agents_before, agents)), 'AGENT_FILES_CHANGED')
+        agent_doc = {'contract': protect.AGENT_CONTRACT, 'files': agents}
+        mr._write(directory / 'agent-files.json', d.canonical(agent_doc) + b'\n')
+        bound_mission = _bind_mission_text(
+            _bind_agent_files(mission_text, d.digest(agent_doc)) + (AUTO_MARKER if auto else ''), local_checks_sha)
+        d.require(d.text(bound_mission), 'GRANT_INVALID')
 
         # Re-confirm full approved authorization tuple right before durable grant commit
         approved_snap = dict(snap, unborn=False, head=base_sha)
@@ -620,11 +677,16 @@ def start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, 
         'local_checks_sha256': local_checks_sha,
         'allowed_paths': allowed_sorted,
         'local_checks': checks_sorted,
+        'artifacts': patterns,
         'assurance': m.ASSURANCE,
     }
 
 
 def _load_bound_local_checks(directory, gate1):
+    return mr._parse_verify_commands(_load_bound_local_document(directory, gate1)['commands'])
+
+
+def _load_bound_local_document(directory, gate1):
     """Load and verify `<mission>/local-checks.json` against the digest bound into `grant.json['mission']`."""
     expected_digest = _extract_local_checks_digest(gate1.get('mission'))
     lc_path = directory / 'local-checks.json'
@@ -634,7 +696,7 @@ def _load_bound_local_checks(directory, gate1):
     d.require(isinstance(doc, dict) and doc.get('contract') == LOCAL_CHECKS_CONTRACT
               and isinstance(doc.get('commands'), list) and bool(doc['commands']), 'LOCAL_CHECKS_TAMPERED')
     d.require(d.digest(doc) == expected_digest, 'LOCAL_CHECKS_TAMPERED')
-    return mr._parse_verify_commands(doc['commands'])
+    return doc
 
 
 def _run_one_check(repo, mission_dir, command, argv, log_path, deadline, total_timeout):
@@ -777,6 +839,7 @@ def run_check(repo_arg='.', mission_arg=None, *, timeout=300):
     deadline = t0 + timeout
     repo = d.safe_path(repo_arg)
     d.require((repo / '.git').is_dir() and not (repo / '.git').is_symlink(), 'NOT_A_GIT_REPOSITORY')
+    protect.refuse_repository_programs(repo)
     branch = mr._branch(repo)
     directory = Path(os.path.abspath(os.path.expanduser(mission_arg))) if mission_arg else mr.default_directory(repo, branch)
     directory = _validate_mission_dir_readonly(directory, repo)
@@ -795,6 +858,7 @@ def run_check(repo_arg='.', mission_arg=None, *, timeout=300):
             allowed_paths = list(gate1['allowed_paths'])
             d.require(all(mr._literal(p) for p in allowed_paths), 'GRANT_PATH_NOT_LITERAL')
             parsed_checks = _load_bound_local_checks(directory, gate1)
+            artifacts = bound_artifacts(directory, gate1)
 
         # F-12: Isolate every verification attempt in its own immutable directory; preserve history; mark in_progress.
         evidence_dir = _create_private_dir(directory / 'evidence', repo)
@@ -821,8 +885,11 @@ def run_check(repo_arg='.', mission_arg=None, *, timeout=300):
             # The check is bound to these files only if they held still while it ran.
             if _candidate_digest(repo, base_sha) != checked_files:
                 checked_files = 'UNKNOWN'
+            protect.refuse_repository_programs(repo)  # a check command may have added one
             non_ignored_changed = rt._vs.changes_since(repo, base_sha)
             all_changed = mr._changed_since(repo, base_sha, set(baseline['baseline_ignored_paths']))
+            excused = mr._excused_artifacts(repo, base_sha, all_changed, artifacts)
+            all_changed = [path for path in all_changed if path not in excused]
             any_check_timeout = any(item.get('error') == 'timeout' for item in check_results)
             checks_passed = (bool(check_results) and not any_check_timeout
                              and all(item['exit_code'] == 0 for item in check_results))
@@ -851,6 +918,8 @@ def run_check(repo_arg='.', mission_arg=None, *, timeout=300):
                 'claimed_status': 'PASS' if checks_passed else 'BLOCKED',
                 'execution_state': 'complete',
             }
+            if artifacts:
+                result_doc['ignorable_paths'] = list(artifacts)
             result_bytes = (json.dumps(result_doc, indent=2, sort_keys=True) + '\n').encode('utf-8')
             result_path = attempt_dir / 'result.json'
             mr._write(result_path, result_bytes)
@@ -889,6 +958,7 @@ def run_check(repo_arg='.', mission_arg=None, *, timeout=300):
                 'checks': check_results,
                 'all_checks_passed': False,
                 'changed_paths': all_changed,
+                'artifacts_excused': {pattern: list(excused.values()).count(pattern) for pattern in artifacts},
                 'reasons': reasons,
                 'violation_paths': violation_paths,
                 'verifier_failure_reasons': verifier_reasons,
@@ -982,7 +1052,7 @@ def _launch_preflight(repo, auto):
     d.require(not auto or cli._supports_auto(exe), 'AUTO_MODE_UNSUPPORTED')
 
 
-def _skill_plan(repo):
+def _skill_plan(repo, mcp=False):
     """Preview the Claude Code Skill installation. Returns (paths it would create, function that creates them).
 
     The existing installer refuses to overwrite anything it does not own, and only paths that do not exist yet are
@@ -990,10 +1060,11 @@ def _skill_plan(repo):
     from . import initializer
 
     with contextlib.redirect_stdout(sys.stderr):
-        code, _ = initializer._execute(str(repo), 'preview', 'claude-code')
+        code, _ = initializer._execute(str(repo), 'preview', 'claude-code', register_mcp=mcp)
     d.require(code == 0, 'SKILL_PREPARATION_BLOCKED')
     skill = initializer._installer().SKILL_TARGETS['claude-code']
-    new = [path for path in (skill, initializer.MCP) if not os.path.lexists(str(repo / path))]
+    wanted = (skill, initializer.MCP) if mcp else (skill,)
+    new = [path for path in wanted if not os.path.lexists(str(repo / path))]
 
     def apply():
         anchor = os.open(repo.anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -1002,7 +1073,7 @@ def _skill_plan(repo):
                     initializer._directory(fd, ('.git',)) as git_dir, \
                     initializer._stage_excludes(git_dir, new, False):
                 with contextlib.redirect_stdout(sys.stderr):
-                    applied, _ = initializer._execute(str(repo), 'apply', 'claude-code')
+                    applied, _ = initializer._execute(str(repo), 'apply', 'claude-code', register_mcp=mcp)
                 d.require(applied == 0, 'SKILL_PREPARATION_FAILED')
         finally:
             os.close(anchor)
@@ -1018,6 +1089,8 @@ def _write_brief(repo, result, objective, allowed, checks, minutes, auto, contex
         'Follow the Skill at %s and the repository\'s own instructions.' % skill, '',
         '## Objective', objective, '',
         '## Scope (change nothing else)', *['- ' + item for item in allowed], '',
+        *(['## Declared build output (not part of the change)', *['- ' + item for item in result['artifacts']], '']
+          if result.get('artifacts') else []),
         '## Verification', 'Run `kw check`. It executes these bound commands and checks the scope:',
         *['- ' + item for item in checks], '',
         '## Authority',
@@ -1047,7 +1120,7 @@ def _launch_claude(values, hours):
     context = d.read(values['--context']).decode('utf-8') if '--context' in values else None
     repo = d.safe_path(values.get('--repo', '.'))
     _launch_preflight(repo, auto)
-    new, apply = _skill_plan(repo)
+    new, apply = _skill_plan(repo, bool(values.get('--mcp')))
     mission_dir = values.get('--mission') or mr.default_directory(repo, mr._branch(repo))
     # A baseline captured earlier would not contain the files about to be installed.
     d.require(not (new and d.present(Path(mission_dir) / 'baseline.json')), 'BASELINE_EXISTS')
@@ -1055,7 +1128,7 @@ def _launch_claude(values, hours):
         str(repo), values['--mission-text'], values['--allow'], values['--check'], mission_dir=mission_dir,
         approver=values.get('--approver'), hours=hours, init_baseline=bool(values.get('--init-baseline')),
         operations=('stage', 'commit') if values.get('--allow-commit') else (), auto=auto, prepare=apply,
-        repository_changes=[path.as_posix() for path in new])
+        repository_changes=[path.as_posix() for path in new], artifacts=values.get('--artifact') or ())
     relaunch = 'kw claude --repo %s --mission %s%s' % (
         shlex.quote(str(repo)), shlex.quote(result['mission_dir']), ' --auto' if auto else '')
     try:
@@ -1217,6 +1290,7 @@ def create_bundle(repo, directory):
         'check': check, 'budget_enforcement': 'NOT_ENFORCED', 'assurance': m.ASSURANCE,
     }
     objective = gate1['mission'].rsplit(LOCAL_CHECKS_BINDING, 1)[0].replace(AUTO_MARKER, '')
+    objective = objective.rsplit(protect.AGENT_BINDING, 1)[0]
     example = {'contract': REVIEW_CONTRACT, 'candidate_tree': tree, 'diff_sha256': manifest['diff_sha256'],
                'verdict': '|'.join(_VERDICTS), 'findings': [{'severity': 'P1|P2|P3', 'path': '', 'summary': ''}]}
     root = _create_private_dir(directory / 'handoff', repo)
@@ -1338,8 +1412,8 @@ def start_main(argv):
         values = mr._options(
             argv,
             ('--repo', '--mission', '--mission-text', '--approver', '--hours', '--launch', '--minutes', '--context'),
-            ('--allow', '--check'),
-            ('--init-baseline', '--json', '--auto', '--allow-commit'),
+            ('--allow', '--check', '--artifact'),
+            ('--init-baseline', '--json', '--auto', '--allow-commit', '--mcp'),
         )
         as_json = bool(values.get('--json'))
         d.require('--mission-text' in values and values['--allow'] and values['--check'], 'USAGE')
@@ -1347,7 +1421,8 @@ def start_main(argv):
         if '--launch' in values:
             d.require(values['--launch'] == 'claude' and not as_json, 'USAGE')
             return _launch_claude(values, hours)
-        d.require(not any(k in values for k in ('--auto', '--allow-commit', '--minutes', '--context')), 'USAGE')
+        d.require(not any(k in values for k in ('--auto', '--allow-commit', '--minutes', '--context', '--mcp')),
+                  'USAGE')
         res = start_local_mission(
             values.get('--repo', '.'),
             values['--mission-text'],
@@ -1357,6 +1432,7 @@ def start_main(argv):
             approver=values.get('--approver'),
             hours=hours,
             init_baseline=bool(values.get('--init-baseline')),
+            artifacts=values.get('--artifact') or (),
         )
         if as_json:
             sys.stdout.write(_ui.dump_json(res))
