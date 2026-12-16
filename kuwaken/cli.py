@@ -1220,10 +1220,20 @@ def _cmd_native(provider, rest, launch=None):
     else:
         version = _probe_copilot_version(exe)
     try:
-        # The brief pointer goes first, before any list-style flag that would otherwise swallow it.
-        mode_args = () if launch is None else (launch['prompt'], '--add-dir', launch['brief_dir'],
-                                               '--session-id', launch['session_id'])
+        from kuwaken import check as kw_check
+        # Claude gets the verified brief as its first prompt: at first launch, and again when the mission is restarted.
+        prompt, resent = None, None
+        if launch is not None:
+            prompt, _ = kw_check.brief_prompt(repo, profile['mission_dir'], launch['brief_sha256'])
+        elif provider == 'claude' and profile['mode'] == 'implement':
+            prompt, resent = kw_check.brief_prompt(repo, profile['mission_dir'])
+        # The prompt goes first, before any list-style flag that would otherwise swallow it.
+        mode_args = () if prompt is None else (prompt,)
+        if launch is not None:
+            mode_args += ('--session-id', launch['session_id'])
         argv, env = _native_invocation(provider, exe, repo, profile, kuwaken_bin, mode_args)
+        if prompt is not None:
+            kw_check.require_argument_room(argv, env)
         header = 'kw %s: mode=%s assurance=%s grant=%s skill=%s version=%s' % (
             provider, profile['mode'], profile['assurance'],
             profile['grant_sha256'][:12] if profile['grant_sha256'] else 'none',
@@ -1242,7 +1252,6 @@ def _cmd_native(provider, rest, launch=None):
         sys.stdout.flush()
         sys.stderr.flush()
         usage_before = _usage_fingerprint(profile.get('usage_file'))
-        from kuwaken import check as kw_check
         obs_token = kw_check.begin_session_observation(provider)
         mode_args_now = profile['args']
         requested = (mode_args_now[mode_args_now.index('--permission-mode') + 1]
@@ -1251,7 +1260,8 @@ def _cmd_native(provider, rest, launch=None):
             _err('permission-mode: requested=%s effective=UNKNOWN' % requested)
         # Recorded before admission, so nothing comes between the admission checks and the start of the session.
         launch_id = kw_check.record_session_start(
-            profile.get('mission_dir'), provider, profile['mode'], requested, launch)
+            profile.get('mission_dir'), provider, profile['mode'], requested,
+            launch or ({'brief_sha256': resent} if resent else None))
         try:
             _confirm_launch(provider, repo, profile, kuwaken_bin)
             completed = subprocess.run(argv, cwd=str(repo), env=env)
@@ -1267,7 +1277,8 @@ def _cmd_native(provider, rest, launch=None):
         _err('kw %s: BLOCKED: %s' % (provider, exc))
         return 2
     except OSError as exc:
-        _err('kw %s: BLOCKED: could not launch %s: %s' % (provider, provider, exc.__class__.__name__))
+        from kuwaken import check as kw_check
+        _err('kw %s: BLOCKED: could not launch %s: %s' % (provider, provider, kw_check.launch_failure(exc)))
         return 2
     if ext_writes:
         _err(_ui.format_line(

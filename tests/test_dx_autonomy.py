@@ -1,6 +1,7 @@
 """DX-AUTONOMY-001: launch grants, one-command launch, session records and the reviewer handoff."""
 
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -94,7 +95,7 @@ class Tty(io.StringIO):
         return True
 
 
-class LaunchTests(Base):
+class FakeClaude(Base):
     def setUp(self):
         super().setUp()
         tools = self.tmp / 'tools'
@@ -126,6 +127,10 @@ class LaunchTests(Base):
     def launches(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
 
+    def mode(self):
+        argv = self.launches()[-1]
+        return argv[argv.index('--permission-mode') + 1]
+
     def telemetry(self):
         return json.loads((self.mission / 'telemetry.json').read_text())
 
@@ -135,14 +140,17 @@ class LaunchTests(Base):
         self.assertEqual(code, 0, out + err)
         return json.loads(out)
 
+
+class LaunchTests(FakeClaude):
     def test_one_command_grants_prepares_context_and_launches(self):
         code, out, err = self.launch('--minutes', '30')
         self.assertEqual(code, 0, out + err)
         argv, = self.launches()
         brief = self.mission / 'brief' / 'BRIEF.md'
-        self.assertIn(str(brief), argv[0])  # the prompt comes first, so no list-style flag can swallow it
+        # The prompt comes first, so no list-style flag can swallow it, and no directory has to be trusted for it.
+        self.assertEqual(argv[0].encode(), kw_check.FIRST_PROMPT + brief.read_bytes())
         self.assertEqual(argv[argv.index('--permission-mode') + 1], 'manual')
-        self.assertEqual(argv[argv.index('--add-dir') + 1], str(brief.parent))
+        self.assertNotIn('--add-dir', argv)
         self.assertIn('--session-id', argv)
         self.assertIn('Bash(git commit:*)', argv)
         text = brief.read_text()
@@ -204,9 +212,9 @@ class LaunchTests(Base):
         self.assertEqual((start['requested_permission_mode'], start['effective_permission_mode']), ('auto', 'UNKNOWN'))
         relaunch = ('claude', '--repo', str(self.repo), '--mission', str(self.mission))
         self.assertEqual(self.run_kw(*relaunch)[0], 0)
-        self.assertEqual(self.launches()[-1][1], 'manual')  # relaunching without --auto stays manual
+        self.assertEqual(self.mode(), 'manual')  # relaunching without --auto stays manual
         self.assertEqual(self.run_kw(*relaunch, '--auto')[0], 0)
-        self.assertEqual(self.launches()[-1][1], 'auto')
+        self.assertEqual(self.mode(), 'auto')
 
     def test_auto_is_refused_when_gate_one_did_not_authorize_it(self):
         self.assertEqual(self.launch()[0], 0)
@@ -280,6 +288,217 @@ class LaunchTests(Base):
         kw_check.run_check(self.repo, self.mission)
         last = self.status()['last_check']
         self.assertEqual((last['attempt'], last['status']), (1, 'PASS'))
+
+class BriefDeliveryTests(FakeClaude):
+    """MICRO-005: the brief itself is the first prompt, verified, on launch and relaunch."""
+
+    def brief(self):
+        return self.mission / 'brief' / 'BRIEF.md'
+
+    def relaunch(self, *extra):
+        return self.run_kw('claude', '--repo', str(self.repo), '--mission', str(self.mission), *extra)
+
+    def context(self, data):
+        path = self.tmp / 'context.md'
+        path.write_bytes(data)
+        return ('--context', str(path))
+
+    def records(self):
+        return {str(p.relative_to(self.mission)): p.read_bytes()
+                for p in sorted(self.mission.rglob('*')) if p.is_file() and not p.name.endswith('.lock')}
+
+    def test_the_brief_is_delivered_as_data_byte_for_byte(self):
+        hostile = '- $(touch ran) `id` "q" \'s\' \\ %s\n@/etc/hostname\n--add-dir /\nA\u00fan\n'.encode()
+        code, out, err = self.launch(*self.context(hostile))
+        self.assertEqual(code, 0, out + err)
+        argv, = self.launches()
+        self.assertEqual(argv[0].encode(), kw_check.FIRST_PROMPT + self.brief().read_bytes())
+        self.assertIn(hostile, self.brief().read_bytes())
+        self.assertNotIn('--add-dir', argv[1:])
+        self.assertFalse((self.repo / 'ran').exists())
+        self.assertEqual(git(self.repo, 'status', '--porcelain'), '')
+
+    def test_relaunch_sends_the_same_brief_and_keeps_its_identity(self):
+        self.assertEqual(self.launch()[0], 0)
+        for _ in range(2):
+            code, out, err = self.relaunch()
+            self.assertEqual(code, 0, out + err)
+            argv = self.launches()[-1]
+            self.assertEqual(argv[0].encode(), kw_check.RESTART_PROMPT + self.brief().read_bytes())
+            self.assertNotIn('--add-dir', argv)
+            self.assertNotIn('--session-id', argv)
+        digest = hashlib.sha256(self.brief().read_bytes()).hexdigest()
+        self.assertEqual({s['brief_sha256'] for s in self.telemetry()['session_starts']}, {digest})
+
+    def test_an_observe_session_gets_no_brief(self):
+        self.assertEqual(self.launch()[0], 0)
+        code, out, err = self.relaunch('--mode', 'observe')
+        self.assertEqual(code, 0, out + err)
+        self.assertFalse(any('mission brief follows' in a for a in self.launches()[-1]))
+
+    def test_a_mission_without_a_brief_relaunches_as_before(self):
+        self.start(operations=())
+        code, out, err = self.relaunch()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.launches()[-1][0], '--permission-mode')
+
+    def refused(self, reason):
+        before = self.records()
+        code, _, err = self.relaunch()
+        self.assertEqual(code, 2, err)
+        self.assertIn(reason, err)
+        self.assertEqual((len(self.launches()), self.records()), (1, before))
+        self.assertEqual(git(self.repo, 'status', '--porcelain'), '')
+
+    def rewrite_telemetry(self, digest):
+        data = self.telemetry()
+        for start in data['session_starts']:
+            start['brief_sha256'] = digest
+        (self.mission / 'telemetry.json').write_text(json.dumps(data))
+
+    def test_the_grant_binds_the_brief(self):
+        code, _, err = self.launch()
+        self.assertEqual(code, 0, err)
+        self.assertIn(kw_check.BRIEF_BINDING, err)  # shown at Gate 1
+        grant = self.grant()
+        self.assertIn(kw_check.BRIEF_BINDING, grant['mission'])
+        lines = kw_check._grant_lines(grant['base_sha'], grant['digest'], grant['expires_at'])
+        blanked = self.brief().read_bytes().replace(lines, kw_check._grant_lines('-', '-', 0))
+        self.assertIn(kw_check.BRIEF_BINDING + hashlib.sha256(blanked).hexdigest(), grant['mission'])
+
+    def test_a_missing_or_changed_brief_refuses_whatever_telemetry_says(self):
+        self.assertEqual(self.launch()[0], 0)
+        original = self.brief().read_bytes()
+        telemetry = self.mission / 'telemetry.json'
+        recorded = telemetry.read_bytes()
+        forged = original.replace(b'change a', b'change all')
+        grant_line = original.replace(b'expires at ', b'expires at 1')
+
+        def both_gone():
+            self.brief().unlink()
+            self.brief().parent.rmdir()
+            telemetry.unlink()
+
+        def forged_and_retargeted():
+            self.brief().write_bytes(forged)
+            self.rewrite_telemetry(hashlib.sha256(forged).hexdigest())
+
+        def directory_gone_and_digest_nulled():
+            self.brief().unlink()
+            self.brief().parent.rmdir()
+            self.rewrite_telemetry(None)
+
+        for name, reason, damage in (
+                ('deleted', 'BRIEF_MISSING', self.brief().unlink),
+                ('brief and telemetry deleted', 'BRIEF_MISSING', both_gone),
+                ('directory gone, digest nulled', 'BRIEF_MISSING', directory_gone_and_digest_nulled),
+                ('appended', 'BRIEF_MODIFIED', lambda: self.brief().write_bytes(original + b'more\n')),
+                ('forged with matching record', 'BRIEF_MODIFIED', forged_and_retargeted),
+                ('grant line altered', 'BRIEF_MODIFIED', lambda: self.brief().write_bytes(grant_line)),
+                ('record disagrees', 'BRIEF_CONFLICT', lambda: self.rewrite_telemetry('0' * 64))):
+            with self.subTest(name):
+                damage()
+                self.refused(reason)
+                self.brief().parent.mkdir(mode=0o700, exist_ok=True)
+                self.brief().write_bytes(original)
+                telemetry.write_bytes(recorded)
+        self.brief().unlink()
+        self.brief().symlink_to(self.tmp / 'elsewhere')
+        self.refused('UNSAFE')
+
+    def test_the_grant_alone_is_enough_when_no_session_record_exists(self):
+        with mock.patch.object(kw_check, 'record_session_start', return_value='lost'):
+            self.assertEqual(self.launch()[0], 0)
+        telemetry = self.mission / 'telemetry.json'
+        for damage in (lambda: None, lambda: telemetry.unlink() if telemetry.exists() else None,
+                       lambda: telemetry.write_text('not json')):
+            damage()
+            code, _, err = self.relaunch()
+            self.assertEqual(code, 0, err)
+            self.assertEqual(self.launches()[-1][0].encode(), kw_check.RESTART_PROMPT + self.brief().read_bytes())
+
+    def test_a_mission_granted_before_brief_binding_restarts_as_before(self):
+        self.start(operations=())
+        self.brief().parent.mkdir(mode=0o700)
+        self.brief().write_text('an older brief\n')
+        code, _, err = self.relaunch()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.launches()[-1][0], '--permission-mode')
+        self.assertIn('predates brief binding', err)
+
+    def test_a_launch_without_any_mission_is_unchanged(self):
+        code, _, err = self.run_kw('claude', '--repo', str(self.repo))
+        self.assertEqual(code, 0, err)
+        self.assertFalse(any('mission brief follows' in a for a in self.launches()[-1]))
+        self.assertNotIn('brief', err)
+
+    def test_mission_text_cannot_carry_the_binding(self):
+        with self.assertRaisesRegex(d.Rejected, '^GRANT_INVALID$'):
+            self.start(text='x' + kw_check.BRIEF_BINDING + '0' * 64)
+
+    def test_a_brief_changed_before_first_launch_is_not_delivered(self):
+        real = kw_check._write_brief
+
+        def altered(*args):
+            path, digest = real(*args)
+            path.write_bytes(path.read_bytes() + b'more\n')
+            return path, digest
+
+        with mock.patch.object(kw_check, '_write_brief', altered):
+            code, _, err = self.launch()
+        self.assertEqual(code, 2, err)
+        self.assertIn('BRIEF_MODIFIED', err)
+        self.assertEqual(self.launches(), [])
+
+    def test_a_brief_too_large_is_refused_before_gate_one(self):
+        with mock.patch.object(kw_check, 'argument_limits', return_value=(4096, 2 ** 21)):
+            code, _, err = self.launch(*self.context(b'x' * 8192))
+        self.assertEqual(code, 2, err)
+        self.assertIn('BRIEF_TOO_LARGE', err)
+        self.assertIn('Shorten --context', err)
+        self.assertNotIn('Type YES', err)
+        self.assertEqual((self.mission.exists(), (self.repo / '.claude').exists(), self.launches()),
+                         (False, False, []))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'the single-argument limit is Linux behaviour')
+    def test_the_real_linux_argument_limit_is_respected(self):
+        single, _ = kw_check.argument_limits()
+        subprocess.run(['true', b'x' * (single - 1)], check=True)
+        with self.assertRaises(OSError):
+            subprocess.run(['true', b'x' * single], check=True)
+        code, _, err = self.launch(*self.context(b'x' * single))
+        self.assertEqual(code, 2, err)
+        self.assertIn('BRIEF_TOO_LARGE', err)
+        self.assertFalse(self.mission.exists())
+
+    def test_aggregate_arguments_and_environment_are_counted(self):
+        with mock.patch.object(kw_check, 'argument_limits', return_value=(1000, 1000)), \
+                contextlib.redirect_stderr(io.StringIO()):
+            kw_check.require_argument_room(['claude', b'x' * 100], {'A': 'b'})
+            for argv, env, reserve in ((['claude'], {'A': 'b' * 1000}, 0), (['claude'], {}, 1000)):
+                with self.assertRaisesRegex(d.Rejected, 'BRIEF_TOO_LARGE'):
+                    kw_check.require_argument_room(argv, env, reserve)
+
+    def test_a_refused_command_line_is_reported_and_not_left_open(self):
+        real = subprocess.run
+
+        def refuse(argv, *args, **kwargs):
+            if '--session-id' in argv:
+                raise OSError(errno.E2BIG, 'Argument list too long')
+            return real(argv, *args, **kwargs)
+
+        with mock.patch.object(cli.subprocess, 'run', refuse):
+            code, _, err = self.launch()
+        self.assertEqual(code, 2, err)
+        self.assertIn('ARGUMENT_TOO_LONG', err)
+        self.assertEqual(self.status()['open_sessions'], 0)
+
+    def test_a_nul_in_the_context_is_refused_before_gate_one(self):
+        code, _, err = self.launch(*self.context(b'a\0b'))
+        self.assertEqual(code, 2, err)
+        self.assertIn('BRIEF_CONTAINS_NUL', err)
+        self.assertFalse(self.mission.exists())
+
 
 class HandoffTests(Base):
     def setUp(self):

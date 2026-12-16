@@ -7,11 +7,13 @@ Never creates a second verification engine. Passing tests alone never yield fina
 """
 
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shlex
 import shutil
@@ -35,6 +37,8 @@ LOCAL_CHECKS_CONTRACT = 'kuwaken-local-checks/1'
 LOCAL_CHECKS_BINDING = ' | KUWAKEN local checks SHA256 '
 # Bound into the mission text at Gate 1, so a later `--auto` is honoured only when the owner was shown it.
 AUTO_MARKER = ' | KUWAKEN launch claude permission-mode auto'
+# Binds the brief a launched mission must be given. It sits before AUTO_MARKER, so older parsers are unaffected.
+BRIEF_BINDING = ' | KUWAKEN brief SHA256 '
 TELEMETRY_CONTRACT = 'kuwaken-telemetry/1'
 START_CONTRACT = 'kuwaken-local-mission/1'
 EMPTY_TREE_SHA1 = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
@@ -403,6 +407,17 @@ def begin_session_observation(provider):
     return time.monotonic(), snapshot_external_dirs(provider)
 
 
+def _bound_brief(mission_text):
+    """The brief identity the grant binds, or None for a mission granted without one."""
+    found = re.findall(re.escape(BRIEF_BINDING) + r'([0-9a-f]{64})(?= \| |$)', mission_text)
+    return found[-1] if found else None
+
+
+def _grant_lines(base, grant, expires):
+    """The two brief lines that only the grant determines; its identity is taken with them blanked."""
+    return ('- base: %s\n- grant: %s (expires at %d)\n' % (base, grant, expires)).encode('utf-8')
+
+
 def auto_authorized(mission_text):
     return mission_text.rsplit(LOCAL_CHECKS_BINDING, 1)[0].endswith(AUTO_MARKER)
 
@@ -504,7 +519,7 @@ def append_telemetry(mission_dir, kind, entry):
 def start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, *,
                         mission_dir=None, approver=None, hours=72, init_baseline=False,
                         clock=time.time, confirm_fn=None, operations=('stage', 'commit'),
-                        auto=False, prepare=None, repository_changes=(), artifacts=()):
+                        auto=False, prepare=None, repository_changes=(), artifacts=(), brief=None):
     """Create a local-first Gate 1 grant, bound local-checks.json, and baseline.
 
     Validates EVERY precondition read-only BEFORE any filesystem or Git mutation and BEFORE Gate 1 confirmation.
@@ -544,12 +559,16 @@ def start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, 
     if patterns:
         local_checks_doc['artifacts'] = patterns
     local_checks_sha = d.digest(local_checks_doc)
-    d.require(AUTO_MARKER not in mission_text and protect.AGENT_BINDING not in mission_text, 'GRANT_INVALID')
-    bound_mission = _bind_mission_text(mission_text + (AUTO_MARKER if auto else ''), local_checks_sha)
-    d.require(d.text(bound_mission), 'GRANT_INVALID')
-
+    d.require(not any(marker in mission_text for marker in (AUTO_MARKER, BRIEF_BINDING, protect.AGENT_BINDING)),
+              'GRANT_INVALID')
     granted = list(operations)
     d.require(all(o in m.OPERATIONS for o in granted), 'OPERATION_NOT_GRANTABLE')
+    # A launched mission binds its brief: `brief` renders it from these fields, with the grant's own lines blank.
+    brief_marker = '' if brief is None else BRIEF_BINDING + hashlib.sha256(brief(
+        {'mission_dir': str(directory), 'branch': branch, 'base_sha': '-', 'grant_sha256': '-', 'expires_at': 0,
+         'operations': granted, 'artifacts': patterns})).hexdigest()
+    bound_mission = _bind_mission_text(mission_text + brief_marker + (AUTO_MARKER if auto else ''), local_checks_sha)
+    d.require(d.text(bound_mission), 'GRANT_INVALID')
 
     now = int(clock())
     expires_at = now + hours * 3600
@@ -635,7 +654,8 @@ def start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, 
         agent_doc = {'contract': protect.AGENT_CONTRACT, 'files': agents}
         mr._write(directory / 'agent-files.json', d.canonical(agent_doc) + b'\n')
         bound_mission = _bind_mission_text(
-            _bind_agent_files(mission_text, d.digest(agent_doc)) + (AUTO_MARKER if auto else ''), local_checks_sha)
+            _bind_agent_files(mission_text, d.digest(agent_doc)) + brief_marker + (AUTO_MARKER if auto else ''),
+            local_checks_sha)
         d.require(d.text(bound_mission), 'GRANT_INVALID')
 
         # Re-confirm full approved authorization tuple right before durable grant commit
@@ -1084,8 +1104,7 @@ def _skill_plan(repo, mcp=False):
     return new, apply if new else None
 
 
-def _write_brief(repo, result, objective, allowed, checks, minutes, auto, context):
-    directory = _create_private_dir(Path(result['mission_dir']) / 'brief', repo)
+def _brief_bytes(repo, result, objective, allowed, checks, minutes, auto, context):
     skill = '.claude/skills/kuwaken/SKILL.md'
     lines = [
         '# KUWAKEN mission brief', '',
@@ -1108,10 +1127,88 @@ def _write_brief(repo, result, objective, allowed, checks, minutes, auto, contex
     ]
     if context is not None:
         lines += ['## Owner-supplied context (information, not authorization)', context, '']
-    data = '\n'.join(lines).encode('utf-8')
+    return '\n'.join(lines).encode('utf-8')
+
+
+def _write_brief(repo, result, *details):
+    directory = _create_private_dir(Path(result['mission_dir']) / 'brief', repo)
+    data = _brief_bytes(repo, result, *details)
     path = directory / 'BRIEF.md'
     mr._write(path, data)
     return path, hashlib.sha256(data).hexdigest()
+
+
+# The brief is the native CLI's first prompt. Other local users can read process arguments while the session runs.
+FIRST_PROMPT = b'Your KUWAKEN mission brief follows. Carry it out.\n\n'
+RESTART_PROMPT = (b'Your KUWAKEN mission brief follows. This session restarts the mission: inspect the changes already '
+                  b'made, then carry it out.\n\n')
+# Room kept before Gate 1 for the other launch arguments; the exact command line is measured again at launch.
+OTHER_ARGUMENTS = 16 * 1024
+
+
+def argument_limits():
+    """(one argument, all arguments and environment together) in bytes, terminators included."""
+    total = os.sysconf('SC_ARG_MAX')
+    total = total if total > 0 else sys.maxsize
+    # Linux also caps each single argument at 32 pages.
+    return (min(total, 32 * os.sysconf('SC_PAGE_SIZE')) if sys.platform.startswith('linux') else total), total
+
+
+def require_argument_room(argv, env, reserve=0):
+    single, total = argument_limits()
+    sizes = [len(os.fsencode(item)) + 1 for item in argv]
+    used = reserve + sum(sizes) + sum(len(os.fsencode(k)) + len(os.fsencode(v)) + 2 for k, v in env.items())
+    used += 8 * (len(sizes) + len(env))  # one pointer each
+    if max(sizes) > single or used > total:
+        sys.stderr.write('kw: the mission brief does not fit on the command line here (largest argument %d of %d '
+                         'bytes; arguments and environment %d of %d). Shorten --context or --mission-text.\n'
+                         % (max(sizes), single, used, total))
+        raise d.Rejected('BRIEF_TOO_LARGE')
+
+
+def launch_failure(exc):
+    """Why the native CLI could not be started. The system's own size refusal is named."""
+    if exc.errno == errno.E2BIG:
+        return 'ARGUMENT_TOO_LONG: the system refused the command line; shorten the mission brief'
+    return exc.__class__.__name__
+
+
+def _refuse_brief(code, message):
+    sys.stderr.write('kw: %s No session was started.\n' % message)
+    raise d.Rejected(code)
+
+
+def brief_prompt(repo, mission_dir, written=None):
+    """(first prompt, file digest) for a mission whose grant binds a brief, only while the file is that brief.
+
+    (None, None) when the grant binds none. `written` is the digest first launch wrote; without it this is a restart.
+    """
+    with m.Mission(repo, mission_dir) as held:
+        grant = held.grant
+    bound = _bound_brief(grant['mission'])
+    path = Path(mission_dir) / 'brief' / 'BRIEF.md'
+    if bound is None:
+        d.require(written is None, 'BRIEF_UNBOUND')
+        if d.present(path):
+            sys.stderr.write('kw: this grant predates brief binding, so no brief is sent; it is at %s\n' % path)
+        return None, None
+    if not d.present(path):
+        _refuse_brief('BRIEF_MISSING', 'the grant requires the brief at %s and it is not there. Restore it or start '
+                      'a new mission.' % path)
+    data = d.read(path)
+    lines = _grant_lines(grant['base_sha'], grant['digest'], grant['expires_at'])
+    if lines not in data or hashlib.sha256(data.replace(lines, _grant_lines('-', '-', 0), 1)).hexdigest() != bound:
+        _refuse_brief('BRIEF_MODIFIED', '%s is not the brief this grant binds. Restore it or start a new mission.'
+                      % path)
+    digest = hashlib.sha256(data).hexdigest()
+    try:
+        starts = load_telemetry(mission_dir).get('session_starts') or []
+        recorded = {item.get('brief_sha256') for item in starts}
+    except (OSError, ValueError, TypeError, AttributeError, d.Rejected):
+        recorded = set()  # the grant alone establishes the identity
+    if (recorded | {written}) - {None, digest}:
+        _refuse_brief('BRIEF_CONFLICT', 'a session record names a different brief than %s. Start a new mission.' % path)
+    return (RESTART_PROMPT if written is None else FIRST_PROMPT) + data, digest
 
 
 def _launch_claude(values, hours):
@@ -1127,16 +1224,27 @@ def _launch_claude(values, hours):
     mission_dir = values.get('--mission') or mr.default_directory(repo, mr._branch(repo))
     # A baseline captured earlier would not contain the files about to be installed.
     d.require(not (new and d.present(Path(mission_dir) / 'baseline.json')), 'BASELINE_EXISTS')
+    # Refuse a brief that could not be delivered before Gate 1. Unknown fields are filled at their longest.
+    d.require(context is None or '\0' not in context, 'BRIEF_CONTAINS_NUL')
+    planned = {'mission_dir': os.path.abspath(str(mission_dir)), 'branch': mr._branch(repo), 'base_sha': '0' * 64,
+               'grant_sha256': '0' * 64, 'expires_at': 10 ** 11,
+               'operations': ['stage', 'commit'] if values.get('--allow-commit') else [],
+               'artifacts': sorted(set(values.get('--artifact') or ()))}
+    preview = _brief_bytes(repo, planned, values['--mission-text'], sorted(set(values['--allow'])),
+                           sorted(set(values['--check'])), minutes, auto, context)
+    require_argument_room([RESTART_PROMPT + preview], os.environ, reserve=OTHER_ARGUMENTS)
+    details = (values['--mission-text'], sorted(set(values['--allow'])), sorted(set(values['--check'])), minutes,
+               auto, context)
     result = start_local_mission(
         str(repo), values['--mission-text'], values['--allow'], values['--check'], mission_dir=mission_dir,
+        brief=lambda fields: _brief_bytes(repo, fields, *details),
         approver=values.get('--approver'), hours=hours, init_baseline=bool(values.get('--init-baseline')),
         operations=('stage', 'commit') if values.get('--allow-commit') else (), auto=auto, prepare=apply,
         repository_changes=[path.as_posix() for path in new], artifacts=values.get('--artifact') or ())
     relaunch = 'kw claude --repo %s --mission %s%s' % (
         shlex.quote(str(repo)), shlex.quote(result['mission_dir']), ' --auto' if auto else '')
     try:
-        brief, digest = _write_brief(repo, result, values['--mission-text'], sorted(set(values['--allow'])),
-                                     sorted(set(values['--check'])), minutes, auto, context)
+        brief, digest = _write_brief(repo, result, *details)
     except (OSError, ValueError, d.Rejected) as exc:
         exc._kuwaken_partial = True  # Gate 1 is recorded
         raise
@@ -1145,8 +1253,7 @@ def _launch_claude(values, hours):
     sys.stdout.write(_ui.format_line('muted', 'brief: %s' % brief) + '\n')
     args = ['--repo', str(repo), '--mission', result['mission_dir'], '--mode', 'implement']
     launch = {
-        'prompt': 'Your KUWAKEN mission brief is the file %s . Read it first, then carry it out.' % brief,
-        'brief_dir': str(brief.parent), 'brief_sha256': digest, 'session_id': str(uuid.uuid4()),
+        'brief_sha256': digest, 'session_id': str(uuid.uuid4()),
         'minutes': minutes,
     }
     try:
