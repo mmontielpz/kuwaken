@@ -307,6 +307,29 @@ This release is `supervised` and `POLICY_ONLY`: KUWAKEN records your decisions a
 - `--mode observe` gives a session no authority from a grant. A grant that is present must still be valid for the session to start. It is not a filesystem boundary: what the agent can write is decided by its own permissions.
 - Every grant records at least one delivery operation; there is no implementation-only grant.
 
+### Successive missions on one branch
+
+```sh
+kw mission end --outcome COMPLETED     # at a terminal; asks for YES
+kw mission start --mission-text "Next task" --allow src/ ...
+```
+
+`mission start` picks the mission directory: the first mission of a repository and branch uses the default one, later ones are numbered siblings (`<id>-2`, `<id>-3`). Nothing is moved, deleted or rewritten. A new mission starts only when the earlier ones are **ended** (`kw mission end`) or **closed** (Gate 2 closure receipt). An expired or interrupted mission is not superseded: end it.
+
+Without `--mission`, commands use the one unfinished mission, or the latest if all are finished. With two or more they refuse (`MISSION_AMBIGUOUS`) and print the directories.
+
+| Outcome | Meaning (your declaration only) |
+|---|---|
+| `COMPLETED` | you are done with it |
+| `ABANDONED` | you are dropping it; the only choice for an unfinished operation or an unreadable or partial mission |
+| `INTEGRATED_OUTSIDE` | the work was integrated without KUWAKEN acceptance |
+
+An end record is **not** acceptance, verified integration or evidence that checks passed. It records the HEAD, tree, clean state and last check it saw, contacts no remote and cannot be undone. An ended or closed mission can still be read (`kw mission status --mission DIR`) but cannot be launched, checked, handed off or delivered.
+
+Limits (`POLICY_ONLY`): the in-session refusal relies on an environment variable, and typed `YES` does not authenticate you against another process of your user, which can also edit or remove records. Missions in `--mission` directories of your own are not discovered, so one left unfinished there does not block a new one. One working tree runs one mission at a time.
+
+**Do not run an older `kw` on a branch that has ended missions.** It ignores end records and always reads the first directory: its `check` can report `PASS` against that old grant. Such a result is not evidence. If you must roll back, pass `--mission` with the newest directory to every command.
+
 ## 6. Interpreting Outcomes
 
 | Status | Exit Code | Meaning |

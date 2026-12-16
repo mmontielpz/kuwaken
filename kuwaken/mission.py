@@ -287,6 +287,9 @@ class Mission:
         return self.journal.append(event, grant_sha256=self.grant['digest'], **fields)
 
     def _live(self):
+        """Every use of authority passes here: a mission the owner ended, or that closed, has none left."""
+        d.require(not d.present(self.directory / 'end.json'), 'MISSION_ENDED')
+        d.require(not d.present(self.directory / 'closure-receipt.json'), 'MISSION_CLOSED')
         d.require(self.clock() < self.grant['expires_at'], 'GRANT_EXPIRED')
 
     def check_plan(self, plan, attempt, delivery_journal):
@@ -432,11 +435,15 @@ def _status_target(flags):
         directory = os.environ.get('KUWAKEN_MISSION_DIR') or None
     if directory is None:
         resolved = d.safe_path(repo)
-        directory = mission_run.default_directory(resolved, mission_run._branch(resolved))
+        directory = mission_run.current_directory(resolved, mission_run._branch(resolved))
     return repo, directory
 
 
 def main(argv):
+    if argv and argv[0] == 'end':
+        from . import mission_run
+
+        return mission_run.main(argv)
     if argv and argv[0] in ('start', 'handoff'):
         from . import check
 
@@ -447,7 +454,14 @@ def main(argv):
         return mission_run.main(argv)
     try:
         if len(argv) == 9 and argv[0] == 'grant' and argv[1::2] == ['--repo', '--envelope', '--mission', '--approver']:
-            grant = capture(argv[2], d.load(argv[4]), argv[6], argv[8])
+            from . import mission_run
+
+            repo, envelope = d.safe_path(argv[2]), d.load(argv[4])
+            with mission_run.slot_lock(repo):
+                branch = envelope.get('branch') if isinstance(envelope, dict) else None
+                if d.text(branch):
+                    mission_run.require_startable(repo, branch, Path(os.path.abspath(os.path.expanduser(argv[6]))))
+                grant = capture(argv[2], envelope, argv[6], argv[8])
             print(json.dumps({'contract': GRANT_CONTRACT, 'status': 'GRANTED', 'grant_sha256': grant['digest'],
                               'assurance': ASSURANCE, 'acceptance': 'PENDING'}, sort_keys=True))
             return 0

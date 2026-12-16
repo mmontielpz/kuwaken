@@ -31,7 +31,7 @@ EXPECTED_MODULES = frozenset((
     'test_adapter_contract', 'test_autonomous_governance_dev3', 'test_cli', 'test_codex_adapter',
     'test_controlled_autonomy', 'test_delivery', 'test_delivery_execute_cli', 'test_delivery_executor',
     'test_delivery_native_integration', 'test_delivery_recover_cli', 'test_delivery_reporting',
-    'test_distribution', 'test_dx_autonomy', 'test_dx_refinement', 'test_experience_cli', 'test_experience_events', 'test_experience_journal',
+    'test_distribution', 'test_dx_autonomy', 'test_dx_refinement', 'test_mission_lifecycle', 'test_experience_cli', 'test_experience_events', 'test_experience_journal',
     'test_experience_record', 'test_experience_record_verify', 'test_first_five_minutes', 'test_godot_adapter',
     'test_impact',
     'test_init', 'test_init_claude_target', 'test_init_journal', 'test_init_mcp', 'test_init_task_targets', 'test_install_skill',

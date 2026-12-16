@@ -582,8 +582,17 @@ def _status(rest):
     if located is not None and payload['branch'] and payload['branch'] != '(detached)':
         from . import mission as m
         from . import mission_run
-        default_mdir = mission_run.default_directory(repo, payload['branch'])
-        inspected = m.inspect_status(repo, default_mdir, branch=payload['branch'], head=payload['head'])
+        from .delivery import Rejected
+        try:
+            default_mdir = mission_run.current_directory(repo, payload['branch'])
+            state = mission_run.mission_state(repo, default_mdir)
+            inspected = m.inspect_status(repo, default_mdir, branch=payload['branch'], head=payload['head'])
+        except Rejected as error:
+            default_mdir, inspected, state = mission_run.default_directory(repo, payload['branch']), None, None
+            mission_info = {'status': str(error), 'directory': str(default_mdir.parent)}
+            lines.append(_ui.format_line('warn', 'mission: %s (select one with --mission)' % error))
+        if inspected is not None and state in ('ENDED', 'CLOSED'):
+            inspected = (state, None)
         if inspected is not None:
             grant_state, grant_reason = inspected
             mission_info = {'status': grant_state, 'directory': str(default_mdir)}
@@ -591,7 +600,7 @@ def _status(rest):
                 mission_info['binding'] = 'UNVERIFIED'
             if grant_reason:
                 mission_info['reason'] = grant_reason
-            kind = 'ok' if grant_state == 'GRANT_RECORDED' else 'warn'
+            kind = 'ok' if grant_state in ('GRANT_RECORDED', 'ENDED', 'CLOSED') else 'warn'
             detail = f' ({grant_reason})' if grant_reason and grant_state != 'GRANT_EXPIRED' else ''
             binding_note = ' [binding=UNVERIFIED]' if grant_state == 'GRANT_RECORDED' else ''
             lines.append(_ui.format_line(kind, f'mission: {grant_state}{binding_note}{detail} ({default_mdir})'))
@@ -852,7 +861,10 @@ def _resolve_profile(provider, args, allow_mode_and_format=False):
     if mission_arg is not None:
         mission_dir = Path(os.path.abspath(os.path.expanduser(mission_arg)))
     elif branch is not None:
-        mission_dir = mission_run.default_directory(repo, branch)
+        try:
+            mission_dir = mission_run.current_directory(repo, branch)
+        except (delivery.Rejected, OSError) as exc:
+            return None, None, None, None, '%s: select a mission with --mission' % exc
 
     grant_present = False
     if mission_dir is not None:
@@ -868,6 +880,11 @@ def _resolve_profile(provider, args, allow_mode_and_format=False):
             return None, None, None, None, 'invalid mission path (not a directory; no fallback)'
 
     grant_data = None
+    if grant_present and any(delivery.present(mission_dir / name) for name in ('end.json', 'closure-receipt.json')):
+        # A finished mission is history: it is never launched for implementation, and never selected silently for it.
+        if mission_arg is not None or mode_arg == 'implement':
+            return None, None, None, None, 'MISSION_ENDED or CLOSED: its records stay readable; start a new mission'
+        grant_present = False
     if grant_present:
         try:
             with mission.Mission(repo, mission_dir) as held:
