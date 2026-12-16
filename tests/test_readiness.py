@@ -97,7 +97,7 @@ class FilterTests(Readiness):
 
 
 class ArtifactTests(Readiness):
-    ARTIFACTS = ('dist/**', 'build.tsbuildinfo')
+    ARTIFACTS = ('dist/**/*.js', 'build.tsbuildinfo')
 
     def mission_with_artifacts(self, **kwargs):
         return self.start(artifacts=self.ARTIFACTS, **kwargs)
@@ -115,7 +115,7 @@ class ArtifactTests(Readiness):
         self.write('build.tsbuildinfo')
         report = self.check()
         self.assertEqual(report['status'], 'PASS', report)
-        self.assertEqual(report['artifacts_excused'], {'build.tsbuildinfo': 1, 'dist/**': 1})
+        self.assertEqual(report['artifacts_excused'], {'build.tsbuildinfo': 1, 'dist/**/*.js': 1})
         self.assertNotIn('dist/app/main.js', report['changed_paths'])
         self.assertEqual(self.verify(report)['status'], 'PASS')
 
@@ -143,17 +143,106 @@ class ArtifactTests(Readiness):
         self.assert_blocked(report, 'local/state.json')
         self.assertIn('node_modules/.cache/x', report['violation_paths'])
 
+    def fresh(self, artifacts):
+        if self.mission.exists():
+            shutil.rmtree(self.mission)
+        shutil.rmtree(self.repo / 'dist', ignore_errors=True)
+        self.start(artifacts=artifacts)
+
     def test_protected_files_inside_an_artifact_directory_are_not_hidden(self):
-        for path in ('dist/AGENTS.md', 'dist/CLAUDE.md', 'dist/.claude/settings.local.json', 'dist/.mcp.json',
-                     'dist/.env', 'dist/.env.local', 'dist/data.sqlite', 'dist/app.db-wal', 'dist/server.pem',
-                     'dist/node_modules/x.js'):
+        for path, kind in (('dist/AGENTS.md', 'md'), ('dist/CLAUDE.md', 'md'),
+                           ('dist/.claude/settings.local.json', 'json'), ('dist/.mcp.json', 'json'),
+                           ('dist/credentials.json', 'json'), ('dist/secrets.prod.yaml', 'yaml'),
+                           ('dist/.env.js', 'js'), ('dist/node_modules/x.js', 'js'), ('dist/.envrc', 'envrc')):
             with self.subTest(path=path):
-                if self.mission.exists():
-                    shutil.rmtree(self.mission)
-                shutil.rmtree(self.repo / 'dist', ignore_errors=True)
-                self.mission_with_artifacts()
+                self.fresh(['dist/**/*.' + kind])
                 self.write(path)
                 self.assert_blocked(self.check(), path)
+
+    def test_the_three_reported_cases_are_blocked(self):  # DXA-023
+        with self.subTest('credentials.txt'):
+            self.fresh(['dist/**/*.txt'])
+            self.write('dist/credentials.txt')
+            self.assert_blocked(self.check(), 'dist/credentials.txt')
+        with self.subTest('.envrc'):
+            self.fresh(['dist/**/*.envrc', 'dist/**/*.js'])
+            self.write('dist/.envrc')
+            self.assert_blocked(self.check(), 'dist/.envrc')
+        with self.subTest('linked.js'):
+            self.fresh(['dist/**/*.js'])
+            (self.repo / 'dist').mkdir()
+            os.symlink(self.repo / 'AGENTS.md', self.repo / 'dist' / 'linked.js')
+            report = self.check()
+            self.assert_blocked(report, 'dist/linked.js')
+            self.assertIn('ARTIFACT_OBJECT_UNSAFE', report['reasons'])
+
+    def test_generated_web_build_output_of_declared_types_passes(self):
+        self.fresh(['dist/**/*.js', 'dist/**/*.js.map', 'dist/**/*.css', 'dist/**/*.html', 'dist/**/*.d.ts',
+                    'build.tsbuildinfo'])
+        for path in ('dist/assets/index-4f2a.js', 'dist/assets/index-4f2a.js.map', 'dist/assets/index.css',
+                     'dist/index.html', 'dist/types/main.d.ts', 'build.tsbuildinfo'):
+            self.write(path)
+        (self.repo / 'dist' / 'assets' / 'index-4f2a.js').chmod(0o755)  # permission bits are not judged
+        report = self.check()
+        self.assertEqual(report['status'], 'PASS', report)
+        self.assertEqual(sum(report['artifacts_excused'].values()), 6)
+
+    def test_a_type_that_was_not_declared_is_blocked(self):
+        self.fresh(['dist/**/*.js'])
+        self.write('dist/notes.txt')
+        self.write('dist/a.js.map')
+        report = self.check()
+        self.assert_blocked(report, 'dist/notes.txt')
+        self.assertIn('dist/a.js.map', report['violation_paths'])
+
+    def test_links_and_special_objects_in_declared_places_block(self):
+        def pipe():
+            os.mkfifo(self.repo / 'dist' / 'pipe.js')
+
+        def folder_link():
+            os.symlink(self.tmp, self.repo / 'dist' / 'linked-folder')
+
+        def dangling():
+            os.symlink(self.tmp / 'nowhere', self.repo / 'dist' / 'gone.js')
+
+        for name, make in (('pipe', pipe), ('folder link', folder_link), ('dangling', dangling)):
+            with self.subTest(name):
+                self.fresh(['dist/**/*.js'])
+                (self.repo / 'dist').mkdir()
+                make()
+                self.assertIn('ARTIFACT_OBJECT_UNSAFE', self.check()['reasons'])
+        with self.subTest('exact file'):
+            self.fresh(['build.tsbuildinfo'])
+            os.symlink(self.repo / 'AGENTS.md', self.repo / 'build.tsbuildinfo')
+            self.assertIn('ARTIFACT_OBJECT_UNSAFE', self.check()['reasons'])
+
+    def test_a_hard_linked_file_is_not_excused(self):
+        self.fresh(['dist/**/*.js'])
+        (self.repo / 'dist').mkdir()
+        os.link(self.repo / 'AGENTS.md', self.repo / 'dist' / 'copy.js')
+        self.assert_blocked(self.check(), 'dist/copy.js')
+
+    @unittest.skipIf(os.geteuid() == 0, 'root reads every folder')
+    def test_an_unreadable_artifact_folder_never_passes(self):
+        self.fresh(['dist/**/*.js'])
+        self.write('dist/inner/a.js')
+        (self.repo / 'dist' / 'inner').chmod(0)
+        self.addCleanup((self.repo / 'dist' / 'inner').chmod, 0o700)
+        report = self.check()
+        self.assertEqual(report['status'], 'BLOCKED')
+        self.assertIn('ARTIFACT_INVENTORY_INCOMPLETE', report['reasons'])
+
+    def test_a_grant_with_an_untyped_folder_pattern_excuses_nothing(self):
+        with mock.patch.object(kw_check.protect, 'artifact_patterns', lambda values, tracked: ['dist/**']):
+            self.start(artifacts=['dist/**'])
+        self.write('dist/a.js')
+        self.assert_blocked(self.check(), 'dist/a.js')
+
+    def test_a_malformed_bound_list_is_refused(self):
+        with mock.patch.object(kw_check.protect, 'artifact_patterns', lambda values, tracked: 'dist'):
+            self.start(artifacts=['x'])
+        with self.assertRaisesRegex(d.Rejected, 'LOCAL_CHECKS_TAMPERED'):
+            self.check()
 
     def test_source_outside_the_grant_still_blocks(self):
         self.mission_with_artifacts()
@@ -172,7 +261,9 @@ class ArtifactTests(Readiness):
         self.assert_blocked(self.check())
 
     def test_patterns_that_could_hide_source_or_sensitive_files_are_refused(self):
-        for pattern in ('**', '*', '**/*.js', 'dist/*', 'dist/', '*.log', '.claude/**', '.agents/**', '.github/**',
+        for pattern in ('**', '*', '**/*.js', 'dist/*', 'dist/', '*.log', 'dist/**', 'dist/**/*', 'dist/**/*.',
+                        'dist/*.js', 'dist/**/*.pem', 'dist/**/*.env', 'dist/**/*.sqlite', 'src/**/*.js',
+                        '.claude/**/*.md', 'node_modules/**/*.js', '.claude/**', '.agents/**', '.github/**',
                         'node_modules/**', 'x/node_modules/**', '.env', '.env.local', 'data.sqlite', 'AGENTS.md',
                         '.mcp.json', '.gitignore', '../dist/**', '/dist/**', 'src/**', 'src/x.ts', 'a.txt', 'a.txt/**',
                         'dist/[a]/**'):
@@ -184,7 +275,7 @@ class ArtifactTests(Readiness):
         self.mission_with_artifacts()
         path = self.mission / 'local-checks.json'
         doc = json.loads(path.read_text())
-        doc['artifacts'] = ['dist/**', 'local/**']
+        doc['artifacts'] = ['dist/**/*.js', 'local/**/*.json']
         path.write_bytes(d.canonical(doc) + b'\n')
         with self.assertRaisesRegex(d.Rejected, 'LOCAL_CHECKS_TAMPERED'):
             self.check()
@@ -194,7 +285,7 @@ class ArtifactTests(Readiness):
         report = self.check()
         result = self.tmp / 'result.json'
         doc = json.loads(open(report['result_path']).read())
-        doc['ignorable_paths'] = ['local/**']
+        doc['ignorable_paths'] = ['local/**/*.json']
         result.write_text(json.dumps(doc))
         result.chmod(0o600)
         self.assertEqual(self.verify({'result_path': str(result)})['reasons'], ['RESULT_SCOPE_MISMATCH'])
@@ -204,7 +295,7 @@ class ArtifactTests(Readiness):
         with mock.patch('sys.stdin', Tty('YES\n')), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = cli.main(['mission', 'start', '--repo', str(self.repo), '--mission', str(self.mission),
                              '--mission-text', 'change a', '--allow', 'a.txt', '--check', '%s -c pass' % sys.executable,
-                             '--artifact', 'dist/**', '--artifact', 'build.tsbuildinfo'])
+                             '--artifact', 'dist/**/*.js', '--artifact', 'build.tsbuildinfo'])
         self.assertEqual(code, 0, out.getvalue() + err.getvalue())
         self.write('dist/main.js')
         self.assertEqual(self.check()['status'], 'PASS')
@@ -214,7 +305,7 @@ class LifecycleTests(Readiness):
     """What a `kw mission start` mission with build output can reach after `kw check`."""
 
     def candidate(self):
-        self.start(artifacts=['dist/**'], operations=('stage', 'commit'))
+        self.start(artifacts=['dist/**/*.js'], operations=('stage', 'commit'))
         self.write('a.txt', 'two\n')
         self.write('dist/main.js')
         self.assertEqual(self.check()['status'], 'PASS')

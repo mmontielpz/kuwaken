@@ -1698,7 +1698,7 @@ def _excused_artifacts(repo, base, changed, patterns):
     ignored = {p for p in _git(repo, 'ls-files', '-o', '-i', '--exclude-standard', '-z').split('\0') if p}
     recorded = set(_tree(repo, base)) | set(_tree(repo, 'HEAD'))
     found = {path: protect.artifact_of(path, patterns) for path in changed
-             if path in ignored and path not in recorded}
+             if path in ignored and path not in recorded and protect.plain_file(repo, path)}
     return {path: pattern for path, pattern in found.items() if pattern}
 
 
@@ -1714,14 +1714,16 @@ def _require_reconciled(repo, gate1, declaration, baseline, artifacts=()):
               'BASELINE_IGNORED_UNAVAILABLE')
     changed = _changed_since(repo, gate1['base_sha'], set(baseline['baseline_ignored_paths']))
     excused = _excused_artifacts(repo, gate1['base_sha'], changed, artifacts)
-    changed = [path for path in changed if path not in excused]
+    unsafe = protect.unsafe_objects(repo, artifacts)
+    changed = sorted(set(changed).difference(excused).union(unsafe))
     reported = declaration.get('modified_paths')
     reported = set(reported) if _strings(reported) else set()
     outside = [path for path in changed if not _covered(path, gate1['allowed_paths'])]
     unreported = [path for path in changed if path not in reported]
     reasons = ['CHANGE_OUTSIDE_GRANT'] * bool(outside) + ['CHANGE_NOT_REPORTED'] * bool(unreported)
+    reasons += ['ARTIFACT_OBJECT_UNSAFE'] * bool(unsafe)
     if reasons:
-        raise _Unreconciled(reasons, sorted(set(outside + unreported)))
+        raise _Unreconciled(reasons, sorted(set(outside + unreported + unsafe)))
     return changed
 
 

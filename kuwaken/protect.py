@@ -1,7 +1,8 @@
 """Mission protections beside the grant: repository Git programs, declared build artifacts and agent files.
 
 POLICY_ONLY: these detect and refuse; they contain nothing. Global and system Git filters stay trusted, and changes
-inside already-ignored files other than agent files are not seen."""
+inside already-ignored files other than agent files are not seen. The contents of excused build output are never read:
+a declared, generated file may hold anything, secrets included."""
 
 from __future__ import annotations
 
@@ -25,10 +26,12 @@ _AGENT_DIRS = frozenset(('.claude', '.agents', '.codex', '.gemini', '.cursor'))
 # Never excused as build output, wherever they are: instructions, settings, dependencies and secrets.
 _NEVER_DIRS = _AGENT_DIRS | {'.git', '.github', '.githooks', '.vscode', '.ssh', '.aws', 'node_modules'}
 _NEVER_NAMES = _INSTRUCTIONS | {'.mcp.json', '.gitignore', '.gitattributes', '.gitmodules', 'security.md',
-                                'codeowners', '.npmrc', '.netrc', '.pypirc', '.git-credentials', 'credentials',
-                                'credentials.json', 'secrets.json', 'secrets.yml', 'secrets.yaml'}
-_NEVER_GLOBS = ('.env', '.env.*', '*.pem', '*.key', '*.p12', '*.pfx', '*.kdbx', 'id_rsa*', 'id_ed25519*',
+                                'codeowners', '.npmrc', '.netrc', '.pypirc', '.git-credentials'}
+_NEVER_STEMS = frozenset(('credentials', 'secrets'))  # whatever the extension
+_NEVER_GLOBS = ('.env*', '*.env', '*.pem', '*.key', '*.p12', '*.pfx', '*.kdbx', 'id_rsa*', 'id_ed25519*',
                 '*.db', '*.db-*', '*.sqlite', '*.sqlite-*', '*.sqlite3', '*.sqlite3-*')
+# One declared type under one literal folder; anything else with a wildcard is unsupported.
+_TYPED = re.compile(r'([^*?\[\]{}]+)/\*\*/\*\.([A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)')
 
 
 def refuse_repository_programs(repo):
@@ -43,17 +46,28 @@ def refuse_repository_programs(repo):
 
 def never_artifact(path):
     parts = path.lower().split('/')
-    return (any(part in _NEVER_DIRS or part in _NEVER_NAMES for part in parts)
+    return (any(part in _NEVER_DIRS or part in _NEVER_NAMES or part.lstrip('.').split('.')[0] in _NEVER_STEMS
+                for part in parts)
             or any(fnmatch.fnmatchcase(part, glob) for part in parts for glob in _NEVER_GLOBS))
 
 
+def _parse(pattern):
+    """(folder, extension) for `folder/**/*.extension`, (file, None) for a literal file, else None."""
+    typed = _TYPED.fullmatch(pattern)
+    if typed:
+        return typed.group(1), typed.group(2)
+    return None if any(c in pattern for c in '*?[]{}') else (pattern, None)
+
+
 def artifact_patterns(values, tracked):
-    """Validated, sorted patterns: a literal file, or a literal directory followed by `/**`, holding nothing tracked."""
+    """Validated, sorted patterns: a literal file, or one file type under a literal folder, holding nothing tracked."""
     patterns = sorted(set(values))
     for pattern in patterns:
-        base = pattern[:-3] if isinstance(pattern, str) and pattern.endswith('/**') else pattern
-        d.require(isinstance(base, str) and d.relative(base) and not base.startswith('/')
-                  and not any(c in base for c in '*?[]{}') and not never_artifact(base)
+        parsed = _parse(pattern) if isinstance(pattern, str) else None
+        d.require(parsed is not None, 'ARTIFACT_PATTERN_REFUSED')
+        base, extension = parsed
+        d.require(d.relative(base) and not base.startswith('/') and not never_artifact(base)
+                  and not (extension and never_artifact('x.' + extension))
                   and not any(path == base or path.startswith(base + '/') or base.startswith(path + '/')
                               for path in tracked),
                   'ARTIFACT_PATTERN_REFUSED')
@@ -61,13 +75,65 @@ def artifact_patterns(values, tracked):
 
 
 def artifact_of(path, patterns):
-    """The pattern that excuses this new ignored file, or None. A directory entry was never listed, so never excused."""
+    """The pattern that names this new ignored file, or None. A directory entry was never listed, so never named."""
     if path.endswith('/') or never_artifact(path):
         return None
     for pattern in patterns:
-        if pattern.endswith('/**') and path.startswith(pattern[:-2]) or path == pattern:
+        parsed = _parse(pattern)
+        if parsed is None:  # an untyped folder pattern from an earlier grant excuses nothing
+            continue
+        base, extension = parsed
+        if (path == base if extension is None else
+                path.startswith(base + '/') and path.endswith('.' + extension)):
             return pattern
     return None
+
+
+def plain_file(repo, path):
+    """A regular file with one name: not a link, special object or second name for another file."""
+    try:
+        info = os.lstat(os.path.join(str(repo), path))
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+
+
+def _incomplete(error):
+    raise d.Rejected('ARTIFACT_INVENTORY_INCOMPLETE')
+
+
+def unsafe_objects(repo, patterns):
+    """Links and special objects at, above or inside every declared place. Git does not list all of them."""
+    found = set()
+    for pattern in patterns:
+        parsed = _parse(pattern)
+        if parsed is None:
+            continue
+        base, extension = parsed
+        parts = base.split('/')
+        try:
+            for index in range(len(parts)):
+                name = '/'.join(parts[:index + 1])
+                try:
+                    mode = os.lstat(os.path.join(str(repo), name)).st_mode
+                except FileNotFoundError:
+                    break
+                is_file = extension is None and index == len(parts) - 1
+                if not (stat.S_ISREG if is_file else stat.S_ISDIR)(mode):
+                    found.add(name)
+                    break
+            else:
+                if extension is None:
+                    continue
+                for folder, folders, files in os.walk(os.path.join(str(repo), base), onerror=_incomplete):
+                    for item in folders + files:
+                        full = os.path.join(folder, item)
+                        mode = os.lstat(full).st_mode
+                        if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                            found.add(os.path.relpath(full, str(repo)))
+        except OSError:
+            _incomplete(None)
+    return sorted(found)
 
 
 def is_agent_path(path):

@@ -53,8 +53,9 @@ START_USAGE = (
     '--minutes is recorded in the brief and is NOT_ENFORCED. --mcp also registers the KUWAKEN MCP server (its\n'
     'tools are fixture-only); by default none is registered.\n'
     '\n'
-    '--artifact declares build or test output that may appear: a file, or a folder written as dir/**. It excuses\n'
-    'only new, untracked, ignored files, never instructions, settings, dependencies or secrets.\n'
+    '--artifact declares build or test output that may appear: a file, or one file type under a folder, written\n'
+    'dir/**/*.js. It excuses only new, untracked, ignored regular files, never instructions, settings, dependencies\n'
+    'or known secret files. What the excused files contain is not examined.\n'
     '\n'
     'Prepare a local-first mission grant, bound local-checks.json, and baseline outside the repository.\n'
     'In a fresh repository with no commits (unborn HEAD), pass --init-baseline to include creating one\n'
@@ -247,7 +248,9 @@ def bound_artifacts(directory, gate1):
     """The artifact patterns shown at Gate 1; () for a mission without them."""
     if _extract_local_checks_digest(gate1.get('mission')) is None:
         return ()
-    return tuple(_load_bound_local_document(directory, gate1).get('artifacts', ()))
+    bound = _load_bound_local_document(directory, gate1).get('artifacts', [])
+    d.require(mr._strings(bound), 'LOCAL_CHECKS_TAMPERED')
+    return tuple(bound)
 
 
 def agent_changes(repo, directory, gate1):
