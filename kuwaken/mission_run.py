@@ -175,6 +175,229 @@ def default_directory(repo, branch):
     return Path(os.path.abspath(state)) / 'kuwaken' / 'missions' / key
 
 
+# ---- successive missions ----
+# A branch's first mission keeps its default directory; later ones are numbered siblings. States are read from the
+# records each mission already has. An end record is the owner's declaration, never acceptance or check evidence.
+
+END_CONTRACT = 'kuwaken-mission-end/1'
+END_OUTCOMES = ('COMPLETED', 'ABANDONED', 'INTEGRATED_OUTSIDE')
+END_KEYS = 'contract mission_directory grant_file_sha256 outcome unsettled head tree worktree_clean last_check ts digest'
+FINISHED = ('ENDED', 'CLOSED', 'VACANT')
+AFTER_BASELINE = ('local-checks.json', 'agent-files.json', 'context.json', 'brief', 'telemetry.json')
+
+
+def slot_directories(repo, branch):
+    """The default mission directories of this repository and branch, oldest first."""
+    base = default_directory(repo, branch)
+    pattern = re.compile(re.escape(base.name) + r'(?:-([2-9]|[1-9][0-9]+))?')
+    try:
+        names = os.listdir(str(base.parent))
+    except FileNotFoundError:
+        return []
+    found = sorted((int(match.group(1) or 1), name) for name in names for match in [pattern.fullmatch(name)] if match)
+    return [base.parent / name for _, name in found]
+
+
+def _file_sha256(path):
+    return hashlib.sha256(d.read(path)).hexdigest() if d.present(path) else None
+
+
+def _end_record(directory):
+    """The validated end record, bound to this directory and to the grant file it ended."""
+    value = _private(directory / 'end.json', 'MISSION_END_INVALID')
+    d.keys(value, END_KEYS)
+    d.require(value['contract'] == END_CONTRACT and value['outcome'] in END_OUTCOMES
+              and value['mission_directory'] == str(directory)
+              and value['digest'] == d.digest({k: v for k, v in value.items() if k != 'digest'})
+              and value['grant_file_sha256'] == _file_sha256(directory / 'grant.json'), 'MISSION_END_INVALID')
+    return value
+
+
+def _closed(directory, gate1):
+    receipt, accepted = d.load(directory / 'closure-receipt.json'), d.load(directory / 'acceptance.json')
+    return (receipt.get('contract') == LIFECYCLE_CONTRACT and receipt.get('status') == 'CLOSED'
+            and receipt.get('gate1_sha256') == gate1['digest'] and receipt.get('gate2_sha256') == accepted['digest'])
+
+
+def mission_state(repo, directory):
+    """VACANT, OPEN, EXPIRED, PARTIAL, UNREADABLE, UNSAFE, ENDED or CLOSED. Only the last two are terminal."""
+    try:
+        if not d.present(directory):
+            return 'VACANT'
+        if not stat.S_ISDIR(directory.lstat().st_mode):
+            return 'UNSAFE'
+        if d.present(directory / 'end.json'):
+            try:
+                _end_record(directory)
+            except (d.Rejected, OSError, ValueError, TypeError, KeyError):
+                return 'UNSAFE'
+            return 'ENDED'
+        records = [d.present(directory / name) for name in ('grant.json', 'mission.jsonl')]
+        if not any(records):
+            return 'PARTIAL' if any(d.present(directory / name) for name in AFTER_BASELINE) else 'VACANT'
+        if not all(records):
+            return 'PARTIAL'
+        with m.Mission(repo, directory, readonly=True) as held:
+            gate1 = held.grant
+        if d.present(directory / 'closure-receipt.json'):
+            return 'CLOSED' if _closed(directory, gate1) else 'UNREADABLE'
+        return 'EXPIRED' if time.time() >= gate1['expires_at'] else 'OPEN'
+    except (d.Rejected, OSError, ValueError, TypeError, KeyError, AttributeError, UnicodeError, RecursionError):
+        return 'UNREADABLE'
+
+
+def _unfinished(repo, branch):
+    return [p for p in slot_directories(repo, branch) if mission_state(repo, p) not in FINISHED]
+
+
+def _name_unfinished(paths):
+    for path in paths:
+        print('unfinished mission: %s' % path, file=sys.stderr)
+
+
+def current_directory(repo, branch):
+    """The one unfinished mission; with none, the latest. Two or more must be chosen with --mission."""
+    unfinished = _unfinished(repo, branch)
+    if len(unfinished) > 1:
+        _name_unfinished(unfinished)
+        raise d.Rejected('MISSION_AMBIGUOUS')
+    if unfinished:
+        return unfinished[0]
+    found = slot_directories(repo, branch)
+    return found[-1] if found else default_directory(repo, branch)
+
+
+def next_directory(repo, branch):
+    """Where a new mission goes. An unfinished one is returned as it is, so that recording over it is refused."""
+    found = slot_directories(repo, branch)
+    current = current_directory(repo, branch)
+    state = mission_state(repo, current)
+    if state not in ('ENDED', 'CLOSED'):
+        return current
+    base = default_directory(repo, branch)
+    number = 1 if found[-1] == base else int(found[-1].name.rsplit('-', 1)[1])
+    return base.parent / ('%s-%d' % (base.name, number + 1))
+
+
+def require_startable(repo, branch, directory):
+    """Refuse before Gate 1, and again before recording, a second unfinished mission or a used directory."""
+    d.require(not directory.is_symlink(), 'UNSAFE_PATH')
+    d.require(not d.present(directory / 'end.json'), 'MISSION_ENDED')
+    d.require(not d.present(directory / 'grant.json') and not d.present(directory / 'mission.jsonl'), 'GRANT_EXISTS')
+    d.require(not any(d.present(directory / name) for name in AFTER_BASELINE), 'MISSION_INCOMPLETE')
+    others = [p for p in _unfinished(repo, branch) if p != directory]
+    _name_unfinished(others)
+    d.require(not others, 'MISSION_UNFINISHED')
+
+
+@contextlib.contextmanager
+def slot_lock(repo):
+    """One mission creation or end at a time for a checkout. A cooperating-process lock on .git; no file is added."""
+    if not (repo / '.git').is_dir():
+        yield  # the caller's own repository checks refuse
+        return
+    fd = os.open(str(repo / '.git'), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise d.Rejected('MISSION_START_LOCKED') from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def _end_facts(repo, directory, outcome, held):
+    """What can be read about the mission being ended. Nothing here is verified remotely."""
+    from . import check
+
+    unsettled = []
+    if held is None:
+        unsettled.append('mission:UNREADABLE_OR_INCOMPLETE')
+    else:
+        unsettled.extend(e['operation'] for e in held.unsettled())
+    if d.present(directory / 'closure.jsonl'):
+        try:
+            events = [json.loads(line) for line in d.read(directory / 'closure.jsonl').splitlines()]
+            done = {e.get('step') for e in events if e.get('event') == 'done'}
+            unsettled.extend('closure:%s' % e['step'] for e in events
+                             if e.get('event') == 'begin' and e['step'] not in done)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            unsettled.append('closure:UNREADABLE')
+    head = _line(repo, 'rev-parse', '--verify', '--quiet', 'HEAD', ok=(0, 1))
+    value = dict(contract=END_CONTRACT, mission_directory=str(directory),
+                 grant_file_sha256=_file_sha256(directory / 'grant.json'), outcome=outcome, unsettled=unsettled,
+                 head=head, tree=_line(repo, 'rev-parse', '--verify', 'HEAD^{tree}') if head else '',
+                 worktree_clean=not _changed(repo), last_check=check.status_summary(directory).get('last_check'))
+    d.require(outcome == 'ABANDONED' or not unsettled, 'MISSION_OUTCOME_UNRESOLVED')
+    return value
+
+
+@contextlib.contextmanager
+def _ending(repo, directory):
+    """The mission held exclusively, so that no running check or delivery step is cut across. Yields None for a mission
+    that cannot be read, which only ABANDONED can end; one that is merely in use is refused."""
+    lock, fd, held = directory / '.check.lock', None, None
+    try:
+        if d.present(lock):
+            fd = os.open(str(lock), os.O_RDWR | os.O_NOFOLLOW)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise d.Rejected('MISSION_BUSY') from None
+        try:
+            held = m.Mission(repo, directory)
+        except d.Rejected as error:
+            d.require(str(error) != 'JOURNAL_LOCKED', 'MISSION_BUSY')
+        except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError):
+            pass
+        yield held
+    finally:
+        if held is not None:
+            held.close()
+        if fd is not None:
+            os.close(fd)
+
+
+def end_mission(repo, directory, outcome):
+    """Write the owner's write-once terminal record. It deletes nothing, accepts nothing and contacts no remote.
+
+    POLICY_ONLY: the session marker and typed YES do not authenticate the owner against a same-user process."""
+    d.require(os.environ.get('KUWAKEN_SESSION') != '1', 'MISSION_END_IN_SESSION')
+    m.require_terminal()
+    d.require(outcome in END_OUTCOMES, 'USAGE')
+    d.require(d.present(directory) and stat.S_ISDIR(directory.lstat().st_mode), 'MISSION_DIRECTORY_UNSAFE')
+    d.safe_path(directory)
+    d.require(repo not in directory.parents and directory != repo, 'JOURNAL_INSIDE_REPOSITORY')
+    d.require(not d.present(directory / 'end.json'), 'MISSION_ENDED')
+    d.require(not d.present(directory / 'closure-receipt.json'), 'MISSION_CLOSED')
+    d.require(mission_state(repo, directory) != 'VACANT', 'GRANT_MISSING')
+    with _ending(repo, directory) as held:
+        shown = _end_facts(repo, directory, outcome, held)
+    print(json.dumps(shown, sort_keys=True, indent=2), file=sys.stderr)
+    print('This ends the mission permanently. It is an owner declaration: not acceptance, not verified integration and '
+          'not evidence that checks passed.', file=sys.stderr)
+    m.confirm('Type YES to end this mission: ')
+    with slot_lock(repo), _mission_lock(directory), _ending(repo, directory) as held:
+        d.require(_end_facts(repo, directory, outcome, held) == shown, 'MISSION_CHANGED')
+        value = dict(shown, ts=int(time.time()))
+        value['digest'] = d.digest(value)
+        pending = directory / ('.end-%d.pending' % os.getpid())
+        fd = os.open(str(pending), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(d.canonical(value) + b'\n')
+                stream.flush()
+                os.fsync(stream.fileno())
+            try:
+                os.link(str(pending), str(directory / 'end.json'))  # never replaces a record
+            except FileExistsError:
+                raise d.Rejected('MISSION_ENDED') from None
+        finally:
+            os.unlink(str(pending))
+    return value
+
+
 UNAVAILABLE_COMMAND = ('unavailable: this installation cannot be identified, so no command is printed. '
                        'Use kw from a uv tool install')
 GUIDED_LAUNCHER_RECOVERY = ('No worker ran and nothing was delivered. Restore the installed kw (see kw doctor), then '
@@ -648,15 +871,16 @@ def grant(repo, directory, text, allowed, checks, base=None, approver=None, hour
     """Derive the envelope from repository facts and capture it through the existing terminal backend."""
     repo, envelope, name, email = _envelope(repo, text, allowed, checks, base, hours, clock, attempts, guided_checks)
     branch = envelope['branch']
-    default = default_directory(repo, branch)
-    if directory is None:
-        directory = default
-    else:
-        directory = Path(os.path.abspath(os.path.expanduser(str(directory))))
-    if directory == default:
-        _init_default_directory(repo, directory)
-    captured = m.capture(repo, envelope, directory, approver or name, clock=clock)
-    _context_file(directory, captured, name, email, guided_checks)
+    with slot_lock(repo):
+        if directory is None:
+            directory = next_directory(repo, branch)
+        else:
+            directory = Path(os.path.abspath(os.path.expanduser(str(directory))))
+        require_startable(repo, branch, directory)
+        if directory.parent == default_directory(repo, branch).parent:
+            _init_default_directory(repo, directory)
+        captured = m.capture(repo, envelope, directory, approver or name, clock=clock)
+        _context_file(directory, captured, name, email, guided_checks)
     return captured, directory
 
 
@@ -921,6 +1145,7 @@ def accept_native(repo, directory, retire=False, hours=24, proposed=None, clock=
 def _accept(repo, directory, retire, approver, hours, clock, security_checks, trunk_security_checks, adapter, proposed):
     repo, directory = d.safe_path(repo), Path(os.path.abspath(str(directory)))
     acceptance, journal = directory / 'acceptance.json', directory / 'closure.jsonl'
+    d.require(not d.present(directory / 'end.json'), 'MISSION_ENDED')
     d.require(not d.present(acceptance), 'GRANT_EXISTS')
     real = clock
     if adapter:
@@ -992,6 +1217,7 @@ def _accept(repo, directory, retire, approver, hours, clock, security_checks, tr
         m.confirm('Type YES to accept: ')
     # The human approval above stays outside the lock; what follows is checked again and published under it.
     with _mission_lock(directory):
+        d.require(not d.present(directory / 'end.json'), 'MISSION_ENDED')
         d.require(not d.present(acceptance), 'GRANT_EXISTS')  # a record that appeared meanwhile owns the journal
         # A correction started while the question was open makes what was shown stale.
         d.require(_plan(directory, gate1['digest'], repo)[1]['digest'] == plan['digest'], 'ACCEPTANCE_STALE')
@@ -1279,6 +1505,7 @@ class Closure:
 def resume(repo, directory, message=None, body='', executor=None):
     repo, directory = d.safe_path(repo), Path(os.path.abspath(str(directory)))
     d.require(directory.is_dir(), 'GRANT_MISSING')
+    d.require(not d.present(directory / 'end.json'), 'MISSION_ENDED')
     if executor is not None:
         d.require(d.text(executor), 'USAGE')
         with m.Mission(repo, directory):
@@ -1506,7 +1733,9 @@ def prepare(source, target, branch, start=None, base=None, directory=None, provi
               'PREPARE_CHECKOUT_UNSAFE')
     _require_external_dir(target.parent, 'PREPARE_CHECKOUT_UNSAFE')
 
-    default = default_directory(target, branch)
+    default = current_directory(target, branch)
+    if mission_state(target, default) in ('ENDED', 'CLOSED'):
+        default = next_directory(target, branch)
     if directory is None:
         mission_dir = default
     else:
@@ -1516,6 +1745,7 @@ def prepare(source, target, branch, start=None, base=None, directory=None, provi
         mission_dir = Path(os.path.abspath(os.path.expanduser(raw_dir)))
     is_default = mission_dir == default
     d.require(is_default or mission_dir.parent != default.parent, 'PREPARE_IDENTITY_MISMATCH')
+    d.require(not d.present(mission_dir / 'end.json'), 'MISSION_ENDED')
     _check_prepare_directory(source, target, mission_dir, is_default)
     bound = _check_mission_binding(target, branch, start, origin, mission_dir) if d.present(mission_dir) else False
     baseline_path = mission_dir / 'baseline.json'
@@ -2583,9 +2813,39 @@ def _hours(raw, default):
     return int(raw)
 
 
+END_USAGE = ('usage: kw mission end --outcome COMPLETED|ABANDONED|INTEGRATED_OUTSIDE [--repo PATH] [--mission DIR]\n'
+             '\nEnd a mission so that another can start on the same branch. Owner only, at a terminal. No record is\n'
+             'deleted and nothing is accepted.\n')
+
+
+def end_main(argv):
+    try:
+        values = _options(argv, ('--repo', '--mission', '--outcome'))
+        d.require(values.get('--outcome') in END_OUTCOMES, 'USAGE')
+        repo = d.safe_path(values.get('--repo', '.'))
+        directory = values.get('--mission')
+        directory = (current_directory(repo, _branch(repo)) if directory is None
+                     else Path(os.path.abspath(os.path.expanduser(directory))))
+        value = end_mission(repo, directory, values['--outcome'])
+    except d.Rejected as error:
+        if str(error) == 'USAGE':
+            print(END_USAGE, file=sys.stderr)
+        else:
+            print(json.dumps(dict(phase='BLOCKED', reasons=[str(error)]), sort_keys=True))
+        return 2
+    except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError, KeyboardInterrupt):
+        print(json.dumps(dict(phase='UNKNOWN', reasons=['MISSION_UNREADABLE_OR_INTERRUPTED']), sort_keys=True))
+        return 3
+    print(json.dumps(dict(phase='ENDED', outcome=value['outcome'], mission=str(directory), unsettled=value['unsettled'],
+                          note='Owner declaration only: not acceptance.'), sort_keys=True))
+    return 0
+
+
 def main(argv):
     for name in DROPPED_ENVIRONMENT:
         os.environ.pop(name, None)
+    if argv[0] == 'end':
+        return end_main(argv[1:])
     action, repo, directory, failure, facts = argv[0], None, None, None, None
     guided = False
     try:
@@ -2643,13 +2903,14 @@ def main(argv):
             repo = target
             directory = values.get('--mission')
             if directory is None:
-                directory = default_directory(repo, _branch(repo))
+                directory = next_directory(repo, _branch(repo))
             directory = Path(os.path.abspath(os.path.expanduser(str(directory))))
             result = _guided(repo, directory, values, seconds)
         else:
             directory = values.get('--mission')
             if directory is None:
-                directory = default_directory(repo, _branch(repo))
+                find = next_directory if action == 'grant' else current_directory
+                directory = find(repo, _branch(repo))
             directory = Path(os.path.abspath(os.path.expanduser(str(directory))))
             if action == 'grant':
                 captured, directory = grant(repo, directory, values['--mission-text'], values['--allow'], values['--check'],
@@ -2687,7 +2948,9 @@ def main(argv):
     except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError, KeyboardInterrupt) as error:
         result, code = dict(phase='UNKNOWN', reasons=['MISSION_UNREADABLE_OR_INTERRUPTED']), 3
         failure = type(error).__name__  # the class only: messages may carry untrusted bytes
-    if result['phase'] in ('HANDOFF', 'UNKNOWN', 'BLOCKED') and repo is not None and directory is not None:
+    over = {'MISSION_ENDED', 'MISSION_CLOSED', 'MISSION_AMBIGUOUS', 'MISSION_UNFINISHED', 'MISSION_INCOMPLETE'}
+    if result['phase'] in ('HANDOFF', 'UNKNOWN', 'BLOCKED') and repo is not None and directory is not None \
+            and not over & set(result['reasons']):  # repeating a command cannot help there
         if action == 'grant':
             unsafe = {'UNSAFE_PATH', 'JOURNAL_INSIDE_REPOSITORY', 'JOURNAL_OUTSIDE_REPOSITORIES_REQUIRED',
                       'NATIVE_PRIVATE_JOURNAL_REQUIRED'}

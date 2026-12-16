@@ -528,7 +528,14 @@ def append_telemetry(mission_dir, kind, entry):
         mr._write(directory / 'telemetry.json', (json.dumps(data, indent=2, sort_keys=True) + '\n').encode('utf-8'))
 
 
-def start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, *,
+def start_local_mission(repo_arg, *args, **kwargs):
+    """Gate 1 for a local mission, one at a time for a checkout from the first check to the recorded grant."""
+    repo = d.safe_path(repo_arg)
+    with mr.slot_lock(repo):
+        return _start_local_mission(repo, *args, **kwargs)
+
+
+def _start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, *,
                         mission_dir=None, approver=None, hours=72, init_baseline=False,
                         clock=time.time, confirm_fn=None, operations=('stage', 'commit'),
                         auto=False, prepare=None, repository_changes=(), artifacts=(), brief=None,
@@ -556,9 +563,9 @@ def start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, 
     d.require(type(hours) is int and 1 <= hours <= m.MAX_LIFETIME // 3600, 'GRANT_EXPIRY_INVALID')
 
     # F-06 & F-13: read-only preflight of mission dir (ZERO mkdir/chmod before validation & Gate 1 YES!)
-    target_dir = Path(mission_dir) if mission_dir is not None else mr.default_directory(repo, branch)
+    target_dir = Path(mission_dir) if mission_dir is not None else mr.next_directory(repo, branch)
     directory = _validate_mission_dir_readonly(target_dir, repo)
-    d.require(not d.present(directory / 'grant.json') and not d.present(directory / 'mission.jsonl'), 'GRANT_EXISTS')
+    mr.require_startable(repo, branch, directory)
 
     # F-03: require clean working tree uniformly on unborn and committed repos
     _require_clean_snapshot(snap, init_baseline=init_baseline)
@@ -645,7 +652,7 @@ def start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, 
     # uniformly for BOTH unborn and committed repos BEFORE any mutation!
     _verify_auth_snapshot_unchanged(repo, snap, init_baseline=init_baseline)
     directory = _validate_mission_dir_readonly(target_dir, repo)
-    d.require(not d.present(directory / 'grant.json') and not d.present(directory / 'mission.jsonl'), 'GRANT_EXISTS')
+    mr.require_startable(repo, branch, directory)
     d.require(_agent_snapshot(repo) == agents_before, 'AGENT_FILES_CHANGED')
     d.require(protect.project_entries(repo) == configured, 'PROJECT_CONFIG_CHANGED')
 
@@ -889,7 +896,7 @@ def run_check(repo_arg='.', mission_arg=None, *, timeout=300):
     d.require((repo / '.git').is_dir() and not (repo / '.git').is_symlink(), 'NOT_A_GIT_REPOSITORY')
     protect.refuse_repository_programs(repo)
     branch = mr._branch(repo)
-    directory = Path(os.path.abspath(os.path.expanduser(mission_arg))) if mission_arg else mr.default_directory(repo, branch)
+    directory = Path(os.path.abspath(os.path.expanduser(mission_arg))) if mission_arg else mr.current_directory(repo, branch)
     directory = _validate_mission_dir_readonly(directory, repo)
     d.require(directory.is_dir(), 'MISSION_DIRECTORY_UNSAFE')
 
@@ -1280,7 +1287,7 @@ def _launch_claude(values, hours, project, effective):
     repo = d.safe_path(values.get('--repo', '.'))
     _launch_preflight(repo, auto)
     new, apply = _skill_plan(repo, bool(values.get('--mcp')))
-    mission_dir = values.get('--mission') or mr.default_directory(repo, mr._branch(repo))
+    mission_dir = values.get('--mission') or mr.next_directory(repo, mr._branch(repo))
     # A baseline captured earlier would not contain the files about to be installed.
     d.require(not (new and d.present(Path(mission_dir) / 'baseline.json')), 'BASELINE_EXISTS')
     # Refuse a brief that could not be delivered before Gate 1. Unknown fields are filled at their longest.
@@ -1639,6 +1646,9 @@ def start_main(argv):
             if partial:
                 sys.stderr.write('Initialization stopped after partial mutation. Inspect git log and the mission '
                                  'directory before retrying in a fresh mission directory.\n')
+            elif reason in ('GRANT_EXISTS', 'MISSION_UNFINISHED', 'MISSION_INCOMPLETE'):
+                sys.stderr.write('A mission is still recorded here. Continue it, or end it with `kw mission end '
+                                 '--outcome COMPLETED|ABANDONED|INTEGRATED_OUTSIDE [--mission DIR]`.\n')
             elif reason == 'UNBORN_HEAD_REQUIRES_BASELINE_AUTH':
                 sys.stderr.write('Repository has no commits yet. Re-run with --init-baseline to authorize creating '
                                  'one initial empty baseline commit.\n')
