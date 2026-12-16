@@ -289,6 +289,119 @@ class LaunchTests(FakeClaude):
         last = self.status()['last_check']
         self.assertEqual((last['attempt'], last['status']), (1, 'PASS'))
 
+class UnicodeMissionTests(FakeClaude):
+    """MICRO-006: the owner's objective may be written in any language; nothing else about a grant widens."""
+
+    ACCEPTED = {
+        'ascii': 'Fix "season" totals: {"a": "b\\c"} \\u00e9 & <x>',
+        'spanish': 'Corregir el cálculo del año: ¿señal? ¡Sí! «cuota» — 10€',
+        'scripts': 'Ελληνικά привет שלום '
+                   'می‌شود क्‍ष 修复错误',
+        'supplementary': '\U0001f680 \U0001d518 \U00020b9f \U0001f469‍\U0001f4bb',
+        'composed': 'año café',
+        'decomposed': 'año café',
+    }
+    REFUSED = ('a\x00b', 'a\x1fb', 'a\x7fb', 'a\x85b', 'a\nb', 'a\tb', 'a b', 'a b', 'a‮b', 'a⁦b',
+               'a‎b', 'a﻿b', 'a\udcc3b', 'ab', 'a￿b', 'a\U000e0041b', '', 'ñ' * 4097)
+
+    def records(self):
+        return {str(p.relative_to(self.mission)): p.read_bytes()
+                for p in sorted(self.mission.rglob('*')) if p.is_file() and not p.name.endswith('.lock')}
+
+    def launch_text(self, text):
+        return self.run_kw('mission', 'start', '--repo', str(self.repo), '--mission', str(self.mission),
+                           '--mission-text', text, '--allow', 'a.txt', '--check', '%s -c pass' % sys.executable,
+                           '--launch', 'claude')
+
+    def relaunch(self):
+        return self.run_kw('claude', '--repo', str(self.repo), '--mission', str(self.mission))
+
+    def test_the_exact_text_survives_the_whole_mission(self):
+        digests = {}
+        for index, (name, text) in enumerate(sorted(self.ACCEPTED.items())):
+            with self.subTest(name):
+                self.mission = self.tmp / ('mission-%d' % index)
+                code, out, err = self.launch_text(text)
+                self.assertEqual(code, 0, out + err)
+                grant = self.grant()  # loading verifies the digest and the journal
+                self.assertEqual(grant['mission'].split(kw_check.BRIEF_BINDING)[0].split(' | KUWAKEN agent files')[0], text)
+                digests[name] = grant['digest']
+                brief = (self.mission / 'brief' / 'BRIEF.md').read_bytes()
+                self.assertIn(text.encode('utf-8'), brief)
+                self.assertEqual(self.launches()[-1][0].encode('utf-8'), kw_check.FIRST_PROMPT + brief)
+                self.assertEqual(self.status()['grant_sha256'], grant['digest'])
+                self.assertEqual(kw_check.run_check(self.repo, self.mission)['status'], 'PASS')
+                code, out, err = self.relaunch()
+                self.assertEqual(code, 0, out + err)
+                self.assertEqual(self.launches()[-1][0].encode('utf-8'), kw_check.RESTART_PROMPT + brief)
+                code, out, err = self.run_kw('mission', 'handoff', '--repo', str(self.repo), '--mission',
+                                             str(self.mission))
+                self.assertEqual(code, 0, out + err)
+                prompt, = (self.mission / 'handoff').glob('bundle-*/REVIEW-PROMPT.md')
+                self.assertIn('- objective: ' + text, prompt.read_bytes().decode('utf-8'))
+        self.assertEqual(len(digests), len(self.ACCEPTED))
+
+    def test_gate_one_shows_the_objective_as_written(self):
+        text = self.ACCEPTED['spanish']
+        code, _, err = self.launch_text(text)
+        self.assertEqual(code, 0, err)
+        shown = err.split('Type YES')[0]
+        self.assertIn('Mission objective as written: %s\n' % text, shown)
+
+    def test_an_ascii_preview_is_unchanged(self):
+        code, _, err = self.launch_text('change a')
+        self.assertEqual(code, 0, err)
+        self.assertNotIn('as written', err)
+
+    def test_unsafe_characters_and_sizes_are_still_refused_before_gate_one(self):
+        for text in self.REFUSED:
+            with self.subTest(repr(text[:8])):
+                seen = []
+                with self.assertRaises(d.Rejected) as caught:
+                    kw_check.start_local_mission(self.repo, text, ['a.txt'], ['true'], mission_dir=self.mission,
+                                                 approver='owner', confirm_fn=seen.append)
+                self.assertEqual(str(caught.exception), 'GRANT_INVALID')
+                self.assertEqual((seen, self.mission.exists()), ([], False))
+        self.assertTrue(m.mission_text('ñ' * 4096))
+        self.assertFalse(m.mission_text(b'change a'))
+
+    def test_no_other_grant_field_is_widened(self):
+        for kwargs in ({'approver': 'José'}, {'approver': 'owner', 'allowed': ['año.txt']}):
+            with self.subTest(kwargs):
+                with self.assertRaises(d.Rejected):
+                    kw_check.start_local_mission(self.repo, 'change a', kwargs.get('allowed', ['a.txt']), ['true'],
+                                                 mission_dir=self.mission, approver=kwargs['approver'],
+                                                 confirm_fn=lambda _: None)
+
+    def test_changed_objective_text_is_refused_even_when_it_looks_identical(self):
+        self.assertEqual(self.launch_text(self.ACCEPTED['composed'])[0], 0)
+        path = self.mission / 'grant.json'
+        original = path.read_bytes()
+        self.assertIn(b'a\\u00f1o', original)
+        path.write_bytes(original.replace(b'a\\u00f1o', b'an\\u0303o'))
+        code, _, err = self.relaunch()
+        self.assertEqual(code, 2, err)
+        self.assertIn('GRANT_ALTERED', err)
+        self.assertEqual(len(self.launches()), 1)
+
+    def test_a_changed_or_missing_unicode_brief_is_refused(self):
+        self.assertEqual(self.launch_text(self.ACCEPTED['composed'])[0], 0)
+        brief = self.mission / 'brief' / 'BRIEF.md'
+        original = brief.read_bytes()
+        for reason, data in (('BRIEF_MODIFIED', original.replace('año'.encode(), 'año'.encode())),
+                             ('BRIEF_MISSING', None)):
+            with self.subTest(reason):
+                if data is None:
+                    brief.unlink()
+                else:
+                    brief.write_bytes(data)
+                before = self.records()
+                code, _, err = self.relaunch()
+                self.assertEqual(code, 2, err)
+                self.assertIn(reason, err)
+                self.assertEqual((len(self.launches()), self.records()), (1, before))
+
+
 class BriefDeliveryTests(FakeClaude):
     """MICRO-005: the brief itself is the first prompt, verified, on launch and relaunch."""
 

@@ -527,7 +527,7 @@ def start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, 
     repo = d.safe_path(repo_arg)
     snap = _capture_auth_snapshot(repo)
     branch, repo_id, unborn = snap['branch'], snap['repo_id'], snap['unborn']
-    d.require(d.text(mission_text), 'GRANT_INVALID')
+    d.require(m.mission_text(mission_text), 'GRANT_INVALID')
     d.require(isinstance(allowed_paths, list) and bool(allowed_paths), 'GRANT_INVALID')
     d.require(isinstance(required_checks, list) and bool(required_checks), 'GRANT_INVALID')
     allowed_sorted = sorted(set(allowed_paths))
@@ -568,7 +568,7 @@ def start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, 
         {'mission_dir': str(directory), 'branch': branch, 'base_sha': '-', 'grant_sha256': '-', 'expires_at': 0,
          'operations': granted, 'artifacts': patterns})).hexdigest()
     bound_mission = _bind_mission_text(mission_text + brief_marker + (AUTO_MARKER if auto else ''), local_checks_sha)
-    d.require(d.text(bound_mission), 'GRANT_INVALID')
+    d.require(m.mission_text(bound_mission), 'GRANT_INVALID')
 
     now = int(clock())
     expires_at = now + hours * 3600
@@ -611,6 +611,8 @@ def start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, 
     if confirm_fn is None:
         m.require_terminal()
         print(json.dumps(preview_doc, sort_keys=True, indent=2), file=sys.stderr)
+        if not mission_text.isascii():  # the JSON above escapes it; the owner approves the words, not the escapes
+            print('Mission objective as written: %s' % mission_text, file=sys.stderr)
         extra = ('\nUnborn HEAD: authorizing YES also creates one initial empty baseline commit '
                  '(no existing files will be staged).' if unborn else '')
         m.confirm('Assurance is POLICY_ONLY. This is Gate 1 for local work and verification only, not acceptance.'
@@ -656,7 +658,7 @@ def start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, 
         bound_mission = _bind_mission_text(
             _bind_agent_files(mission_text, d.digest(agent_doc)) + brief_marker + (AUTO_MARKER if auto else ''),
             local_checks_sha)
-        d.require(d.text(bound_mission), 'GRANT_INVALID')
+        d.require(m.mission_text(bound_mission), 'GRANT_INVALID')
 
         # Re-confirm full approved authorization tuple right before durable grant commit
         approved_snap = dict(snap, unborn=False, head=base_sha)

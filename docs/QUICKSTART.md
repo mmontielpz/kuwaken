@@ -221,6 +221,8 @@ kw check [--verbose] [--json]
 
 `kw mission start` validates a clean working tree and non-shell check commands before Gate 1 `YES`, creates the approved unborn branch ref conditionally when `--init-baseline` is authorized, binds `local-checks.json` by SHA-256 into `grant.json['mission']`, and captures and validates `baseline.json` outside the repository. `kw check` runs those bound commands with a sanitized environment, writes each run into its own immutable attempt directory `<mission>/evidence/attempts/attempt-NNNN/` (`check-<i>.log`, `result.json`, `check-report.json`, and `attempt-state.json`), and runs `mission_run._grant_verification` plus Frozen Core `scripts/verify_scope.py`. Passing tests alone never yield `PASS`.
 
+The mission text can be written in any language and is stored exactly as typed, never normalized; control and format characters, including direction overrides, are refused (a few invisible letters and variation marks are not). Paths, checks, branch and approver names stay printable ASCII. Runtimes without this support refuse such a grant with `GRANT_INVALID`.
+
 #### One-command launch and reviewer handoff (experimental)
 
 ```bash
