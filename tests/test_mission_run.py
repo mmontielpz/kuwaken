@@ -444,6 +444,24 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual((code, result['phase']), (0, 'AWAITING_GATE_2'), result)
             self.fresh()
 
+    def test_a_replacement_ref_refuses_initial_delivery_before_any_delivery_artifact(self):
+        for packed in (False, True):
+            with self.subTest(packed=packed):
+                self.grant()
+                head = self.replacement(packed)
+                before = sorted(p.name for p in self.directory.iterdir())
+                self.blocked('UNSAFE_GIT_STATE', 'resume', '--message', 'Change a')
+                self.assertEqual(sorted(p.name for p in self.directory.iterdir()), before)
+                self.assertFalse((self.directory / 'plan.json').exists())
+                self.assertFalse((self.directory / 'delivery.jsonl').exists())
+                last = json.loads((self.directory / 'mission.jsonl').read_text().splitlines()[-1])
+                self.assertEqual((last['event'], last['reason']), ('stop', 'UNSAFE_GIT_STATE'))  # the refusal is recorded
+                self.assertEqual(self.host.mutations, [])
+                self.remove_replacement(head)
+                code, result, _ = self.here('resume', '--message', 'Change a')  # control: healthy
+                self.assertEqual((code, result['phase']), (0, 'AWAITING_GATE_2'), result)
+            self.fresh()
+
     def test_a_replacement_ref_packed_after_the_commit_stops_the_push(self):
         self.grant()
         from kuwaken.delivery_executor import Executor
@@ -2696,7 +2714,7 @@ class LifecycleTests(unittest.TestCase):
         seen_argv = []
         runner_outputs = []
         real_popen = subprocess.Popen
-        check_cmd = '%s -B -c "import os; print(\'VERIFIED_PY_OK\', os.environ.get(\'EVIL_VAR\'), os.environ.get(\'PYTHONPATH\'))"' % sys.executable
+        check_cmd = '%s -B -c "import os; print(\'VERIFIED_PY_OK\', os.environ.get(\'EVIL_VAR\'), os.environ.get(\'PYTHONPATH\')); import sys; print(\'PYC_PREFIXED\', bool(sys.pycache_prefix))"' % sys.executable
         evil_dir = Path(self.tmp.name) / 'evil-env'
         evil_dir.mkdir(mode=0o700)
         (evil_dir / 'sitecustomize.py').write_text('print("EVIL_PYTHONPATH_CANARY")\n', encoding='utf-8')
@@ -2770,6 +2788,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn('shell(%s)' % runner, seen_argv)
         self.assertNotIn('shell(%s:*)' % runner, seen_argv)
         self.assertFalse(any(a.startswith('shell(python') for a in seen_argv))
+        self.assertIn('PYC_PREFIXED True', runner_outputs[1][2])  # PF-KW-001, guided verification
         self.assertEqual(runner_outputs[0][1], 2)
         self.assertNotIn('VERIFIED_PY_OK', runner_outputs[0][2])
         self.assertIn('unauthorized arguments rejected', runner_outputs[0][3])

@@ -1549,5 +1549,62 @@ class DXClosure001InvariantTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(log_bytes).hexdigest(), rep['checks'][0]['sha256'])
 
 
+class Optimization001BytecodeTests(unittest.TestCase):
+    """PF-KW-001: a check reads source, not bytecode left beside it. Not a claim of isolation."""
+
+    GOOD = 'def add(a, b):\n    return a + b\n'
+    BAD = 'def add(a, b):\n    return a - b\n'  # same size as GOOD, so a timestamp header can match
+
+    def _verdict(self, source, planted, *, flags='', kind='UNCHECKED_HASH', at_baseline=True):
+        import importlib.util
+        import py_compile
+        from kuwaken import check as kw_check
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / 'proj'
+            repo.mkdir()
+            _git(repo, 'init', '-q', '-b', 'main')
+            _git(repo, 'config', 'user.name', 'Test Owner')
+            _git(repo, 'config', 'user.email', 'owner@example.test')
+            (repo / '.gitignore').write_text('__pycache__/\n', encoding='utf-8')
+            (repo / 'add.py').write_text(source, encoding='utf-8')
+            (repo / 'check_add.py').write_text(
+                "import sys\nsys.path.insert(0, '.')\nimport add\nassert add.add(2, 3) == 5\n", encoding='utf-8')
+            _git(repo, 'add', '-A')
+            _git(repo, 'commit', '-q', '-m', 'init')
+            pyc = Path(importlib.util.cache_from_source(str(repo / 'add.py')))
+            if at_baseline:
+                py_compile.compile(str(repo / 'add.py'), cfile=str(pyc), doraise=True)
+            mdir = Path(tmp) / 'mission'
+            command = '%s %s check_add.py' % (sys.executable, flags)
+            kw_check.start_local_mission(
+                repo, 'bytecode', ['add.py'], [command], mission_dir=mdir, approver='owner',
+                confirm_fn=lambda _: None)
+            other = Path(tmp) / 'other.py'
+            other.write_text(planted, encoding='utf-8')
+            stamp = os.stat(repo / 'add.py')
+            os.utime(other, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            py_compile.compile(str(other), cfile=str(pyc), dfile=str(repo / 'add.py'), doraise=True,
+                               invalidation_mode=getattr(py_compile.PycInvalidationMode, kind))
+            before = pyc.read_bytes()
+            report = kw_check.run_check(str(repo), str(mdir))
+            self.assertEqual(pyc.read_bytes(), before)  # user artifacts are left as they were
+            return report['status'], report['all_checks_passed']
+
+    def test_planted_bytecode_cannot_make_wrong_source_pass(self):
+        for flags in ('', '-I', '-E'):
+            for kind in ('UNCHECKED_HASH', 'TIMESTAMP'):
+                with self.subTest(flags=flags, kind=kind):
+                    self.assertEqual(self._verdict(self.BAD, self.GOOD, flags=flags, kind=kind), ('BLOCKED', False))
+
+    def test_stale_bytecode_does_not_fail_correct_source(self):
+        for flags in ('', '-I', '-E'):
+            with self.subTest(flags=flags):
+                self.assertEqual(self._verdict(self.GOOD, self.BAD, flags=flags), ('PASS', True))
+
+    def test_bytecode_new_since_the_baseline_is_still_reported(self):
+        self.assertEqual(self._verdict(self.GOOD, self.GOOD, at_baseline=False), ('BLOCKED', True))
+
+
 if __name__ == '__main__':
     unittest.main()

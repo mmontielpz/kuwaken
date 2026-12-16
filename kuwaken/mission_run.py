@@ -746,6 +746,12 @@ def _deliver(repo, directory, message, body):
         attempt, sealed = held.attempt, held._events('sealed')
         observed = held._events('observed')
         path = directory / _names(attempt)[0]
+        if message is not None and not sealed:
+            try:  # before verification, the plan or the delivery journal exist
+                refuse_replacements(repo / '.git', lambda *args: _git(repo, *args))
+            except d.Rejected as error:
+                held.stop(str(error))
+                raise
         if 'security_checks' in context and message is not None and not sealed:
             _verify_guided(repo, directory, gate1, context)
         if sealed:
@@ -1894,6 +1900,16 @@ _DISALLOWED_VERIFY_SHELLS = frozenset(('sh', 'bash', 'dash', 'zsh', 'fish', 'ksh
 _VERIFY_ENV_ALLOWLIST = ('HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TMPDIR', 'TERM')
 
 
+def _without_repository_bytecode(argv, env, cache):
+    """Point a check at the empty `cache` so Python compiles source instead of reading bytecode left beside it.
+
+    The variable reaches child interpreters. `-I` and `-E` ignore it, so a directly invoked interpreter also gets
+    the `-X` option. Not isolation: a nested `-I`/`-E` interpreter, sourceless modules and other caches remain."""
+    if re.fullmatch(r'(python|pypy)[0-9.]*', os.path.basename(argv[0])):
+        argv = [argv[0], '-X', 'pycache_prefix=' + cache, *argv[1:]]
+    return argv, dict(env, PYTHONPYCACHEPREFIX=cache)
+
+
 def _parse_verify_commands(commands):
     d.require(isinstance(commands, list) and bool(commands), 'GUIDED_VERIFY_COMMAND_UNSAFE')
     parsed = []
@@ -2195,7 +2211,9 @@ def run_verify_runner(expected_runner, expected_mission, expected_repo, expected
         sys.stdout.write('$ %s\n' % raw)
         sys.stdout.flush()
         try:
-            done = subprocess.run(argv, cwd=str(repo), env=clean_env, stdin=subprocess.DEVNULL, shell=False)
+            with tempfile.TemporaryDirectory(prefix='kw-pyc-') as cache:
+                run_argv, run_env = _without_repository_bytecode(argv, clean_env, cache)
+                done = subprocess.run(run_argv, cwd=str(repo), env=run_env, stdin=subprocess.DEVNULL, shell=False)
         except FileNotFoundError:
             sys.stderr.write('verify-runner: authorized executable not found\n')
             return 127
