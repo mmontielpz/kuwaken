@@ -12,7 +12,7 @@ requires-python = ">=3.9"
 dependencies = []
 
 [project.urls]
-Homepage = "https://mmontielpz.github.io/kuwaken/"
+Homepage = "https://miguelmontiel.com/kuwaken/"
 Repository = "https://github.com/mmontielpz/kuwaken"
 
 [project.scripts]

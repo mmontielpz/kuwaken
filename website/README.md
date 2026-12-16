@@ -1,6 +1,6 @@
 # Website
 
-The official KUWAKEN website: Astro with Starlight, static output, published at <https://mmontielpz.github.io/kuwaken/>. It is independent of the Python package.
+The official KUWAKEN website: Astro with Starlight, static output, published at <https://miguelmontiel.com/kuwaken/>. It is independent of the Python package.
 
 ## Run it
 
