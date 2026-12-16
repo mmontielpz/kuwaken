@@ -68,7 +68,7 @@ USAGE = (
     '           [--security-check NAME ...] (required for imported delivery) [--trunk-security-check NAME ...]\n'
     '       kw mission reconcile --repo PATH --mission DIR --delivery DIR --authorization FILE --candidate SHA\n'
     '       kw mission grant --repo PATH --envelope FILE --mission DIR --approver NAME\n'
-    '       kw mission status --repo PATH --mission DIR')
+    '       kw mission status [--repo PATH] [--mission DIR]')
 GRANT_VERIFICATION_CONTRACT = 'kuwaken-grant-verification/1'
 
 

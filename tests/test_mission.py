@@ -232,6 +232,7 @@ class MissionTests(unittest.TestCase):
                  ('GRANT_BRANCH_MISMATCH', dict(pr_base='release')),
                  ('GRANT_PATH_OUTSIDE', dict(allowed_paths=['docs/'])),
                  ('OPERATION_NOT_GRANTED', dict(operations=['stage', 'commit'])),
+                 ('OPERATION_NOT_GRANTED', dict(operations=[])),
                  ('GRANT_CHECKS_MISMATCH', dict(required_checks=[])))
         for index, (reason, changes) in enumerate(cases):
             directory = self.private / ('case%d' % index)

@@ -27,7 +27,8 @@ SOURCES = ('local-journal', 'local-git', 'remote-readback')
 USAGE = ('usage: kw mission start|prepare|grant|resume|accept (see docs/DELIVERY_EXECUTOR.md)\n'
          '       kw mission start --mission-text TEXT --allow PATH ... --check CMD ... [--init-baseline]\n'
          '       kw mission grant --repo PATH --envelope FILE --mission DIR --approver NAME\n'
-         '       kw mission status --repo PATH --mission DIR')
+         '       kw mission status [--repo PATH] [--mission DIR]\n'
+         '       kw mission handoff [--record] [--repo PATH] [--mission DIR]')
 
 
 def validate_envelope(value):
@@ -42,8 +43,8 @@ def validate_envelope(value):
               and all(isinstance(p, str) and d.relative(p[:-1] if p.endswith('/') else p) for p in paths)
               and paths == sorted(set(paths)), 'GRANT_INVALID')
     operations = value['operations']
-    d.require(isinstance(operations, list) and operations
-              and all(o in OPERATIONS for o in operations), 'OPERATION_NOT_GRANTABLE')
+    # An empty list is a grant for work and verification only: every delivery operation then refuses it.
+    d.require(isinstance(operations, list) and all(o in OPERATIONS for o in operations), 'OPERATION_NOT_GRANTABLE')
     d.require(len(operations) == len(set(operations)), 'GRANT_INVALID')
     local_only = ('push' not in operations and 'pull_request' not in operations)
     d.require(local_only or value['branch'] != value['pr_base'], 'GRANT_INVALID')
@@ -405,11 +406,26 @@ def inspect_status(repo, directory, *, branch=None, head=None, clock=time.time):
         return ('GRANT_INVALID', 'GRANT_UNREADABLE')
 
 
+def _status_target(flags):
+    """Explicit flags first, then the launched session's environment, then this branch's default directory."""
+    from . import mission_run
+
+    session_repo = os.environ.get('KUWAKEN_REPO') or ''
+    repo = flags.get('--repo') or session_repo or '.'
+    directory = flags.get('--mission')
+    if directory is None and '--repo' not in flags:
+        directory = os.environ.get('KUWAKEN_MISSION_DIR') or None
+    if directory is None:
+        resolved = d.safe_path(repo)
+        directory = mission_run.default_directory(resolved, mission_run._branch(resolved))
+    return repo, directory
+
+
 def main(argv):
-    if argv and argv[0] == 'start':
+    if argv and argv[0] in ('start', 'handoff'):
         from . import check
 
-        return check.start_main(argv[1:])
+        return (check.start_main if argv[0] == 'start' else check.handoff_main)(argv[1:])
     if argv and (argv[0] in ('prepare', 'resume', 'accept') or (argv[0] == 'grant' and '--envelope' not in argv)):
         from . import mission_run
 
@@ -420,9 +436,15 @@ def main(argv):
             print(json.dumps({'contract': GRANT_CONTRACT, 'status': 'GRANTED', 'grant_sha256': grant['digest'],
                               'assurance': ASSURANCE, 'acceptance': 'PENDING'}, sort_keys=True))
             return 0
-        if len(argv) == 5 and argv[0] == 'status' and argv[1::2] == ['--repo', '--mission']:
-            with Mission(argv[2], argv[4]) as mission:
-                print(json.dumps(mission.declarations(), sort_keys=True))
+        flags = dict(zip(argv[1::2], argv[2::2]))
+        if (argv and argv[0] == 'status' and len(argv) % 2 == 1 and set(flags) <= {'--repo', '--mission'}
+                and len(flags) == len(argv) // 2):
+            from . import check
+
+            repo, directory = _status_target(flags)
+            with Mission(repo, directory) as mission:
+                report = mission.declarations()
+            print(json.dumps(dict(report, **check.status_summary(directory)), sort_keys=True))
             return 0
         print(USAGE, file=sys.stderr)
         return 2

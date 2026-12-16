@@ -221,6 +221,24 @@ kw check [--verbose] [--json]
 
 `kw mission start` validates a clean working tree and non-shell check commands before Gate 1 `YES`, creates the approved unborn branch ref conditionally when `--init-baseline` is authorized, binds `local-checks.json` by SHA-256 into `grant.json['mission']`, and captures and validates `baseline.json` outside the repository. `kw check` runs those bound commands with a sanitized environment, writes each run into its own immutable attempt directory `<mission>/evidence/attempts/attempt-NNNN/` (`check-<i>.log`, `result.json`, `check-report.json`, and `attempt-state.json`), and runs `mission_run._grant_verification` plus Frozen Core `scripts/verify_scope.py`. Passing tests alone never yield `PASS`.
 
+#### One-command launch and reviewer handoff (experimental)
+
+```bash
+kw mission start --mission-text "Fix the parser" --allow src/parser.py \
+  --check "python3 -m unittest discover -s tests" --launch claude [--auto] [--minutes 30] [--allow-commit] [--context notes.md]
+kw mission status                 # inside the launched session, or on the mission branch
+kw mission handoff                # writes a reviewer bundle and prints the file to give the reviewer
+kw mission handoff --record       # validates the verdict.json the reviewer left in that bundle
+```
+
+`--launch claude` checks the native CLI, previews the Claude Code Skill installation, and asks one Gate 1 `YES` that covers both the grant and the listed files. Existing files are never overwritten; a conflicting Skill blocks before the question. Only newly created paths are added to `.git/info/exclude`. It then writes a mission brief outside the repository and starts Claude Code with a prompt naming it. Claude Code may still ask you to trust the folder or approve the project MCP server.
+
+- **Git operations:** a launched mission grants none. `--allow-commit` grants `stage` and `commit`. A mission with no operations cannot be externally reconciled or accepted as an imported delivery. Plain `mission start` is unchanged.
+- **Auto Mode:** `--auto` needs a CLI that lists it and is bound into the grant. A later `kw claude` needs `--auto` again. KUWAKEN records the mode it **requested**; the effective mode is `UNKNOWN`, and Claude Code may start in Manual instead. Its classifier replaces per-action approval; scope is still checked only afterwards by `kw check`.
+- **Time budget:** `--minutes` is recorded and `NOT_ENFORCED`.
+- **Sessions:** `telemetry.json` records each start and end. A start with no end is reported as open.
+- **Handoff:** the bundle names the candidate tree and diff digest, and says whether the latest `kw check` belongs to these files. Building it adds Git objects but changes no index, ref or file. A recorded verdict has reviewer independence `UNVERIFIED` and is **not** acceptance. No reviewer is launched.
+
 #### Attempt layout and evidence publication
 
 There is no `latest.json`. Each `kw check` invocation allocates the next `<mission>/evidence/attempts/attempt-NNNN/` directory and preserves earlier attempts unchanged. `attempt-state.json`, written last, is the single authoritative commit record for that attempt. The highest-numbered attempt is current; an incomplete or indeterminate newer attempt never falls back to an earlier `PASS`. Every failure after an attempt exists exits non-zero and names the attempt in both JSON and text output.
