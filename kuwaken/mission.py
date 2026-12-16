@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 import time
+import unicodedata
 
 from . import delivery as d
 from .native_git import REASON, Journal, clean
@@ -31,11 +32,25 @@ USAGE = ('usage: kw mission start|prepare|grant|resume|accept (see docs/DELIVERY
          '       kw mission handoff [--record] [--repo PATH] [--mission DIR]')
 
 
+def mission_text(value):
+    """The owner's objective, in any language. Every other grant string stays printable ASCII (`delivery.text`).
+
+    Letters, marks, numbers, punctuation, symbols and spaces are accepted as written, never normalized. Control,
+    line-separator, surrogate, private-use and unassigned code points are refused, as are format characters (they
+    can reorder or hide what Gate 1 shows) except the two joiners that ordinary words and emoji need. Invisible
+    letters and variation selectors are not format characters and are accepted."""
+    return (isinstance(value, str) and 0 < len(value) <= 4096
+            and all(32 <= ord(c) < 127 if ord(c) < 128 else
+                    unicodedata.category(c)[0] in 'LMNPS' or unicodedata.category(c) == 'Zs' or c in '\u200c\u200d'
+                    for c in value))
+
+
 def validate_envelope(value):
     d.keys(value, ENVELOPE)
     d.require(value['contract'] == GRANT_CONTRACT, 'GRANT_CONTRACT_UNSUPPORTED')
     d.require(value['gate'] == 'gate1' and value['tier'] == 'supervised', 'GRANT_GATE_MISMATCH')
-    d.require(all(d.text(value[k]) for k in ('mission', 'repository', 'branch', 'pr_base')), 'GRANT_INVALID')
+    d.require(mission_text(value['mission'])
+              and all(d.text(value[k]) for k in ('repository', 'branch', 'pr_base')), 'GRANT_INVALID')
     d.require(d.ref('refs/heads/' + value['branch']) and d.ref('refs/heads/' + value['pr_base']), 'GRANT_INVALID')
     d.require(d.oid(value['base_sha']), 'GRANT_INVALID')
     paths = value['allowed_paths']
@@ -159,7 +174,7 @@ def derive_grant(repo, envelope, directory, approver, clock, backend):
     d.require(d.text(approver), 'GRANT_INVALID')
     grant = dict(envelope, backend=backend, assurance=ASSURANCE, approver=approver, captured_at=now,
                  mission_directory=str(directory))
-    clean(grant)
+    clean({k: v for k, v in grant.items() if k != 'mission'})  # `mission` passed `mission_text` above
     grant['digest'] = d.digest(grant)
     return repo, grant, grant_path, journal_path
 
