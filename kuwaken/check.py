@@ -13,10 +13,12 @@ import json
 import os
 from pathlib import Path
 import select
+import shutil
 import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 from . import _ui
@@ -600,11 +602,13 @@ def _run_one_check(repo, mission_dir, command, argv, log_path, deadline, total_t
             output_chunks.append(chunk)
             captured_bytes += len(chunk)
 
+    cache = tempfile.mkdtemp(prefix='kw-pyc-')
     try:
+        argv_run, env_run = mr._without_repository_bytecode(argv, env, cache)
         proc = subprocess.Popen(
-            argv,
+            argv_run,
             cwd=str(repo),
-            env=env,
+            env=env_run,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -673,6 +677,8 @@ def _run_one_check(repo, mission_dir, command, argv, log_path, deadline, total_t
         output_chunks = [('kw check: execution error: %s\n' % type(exc).__name__).encode('utf-8')]
         exit_code = 2
         err_kind = 'os_error'
+    finally:
+        shutil.rmtree(cache, ignore_errors=True)
 
     if truncated:
         output_chunks.append(b'\nkw check: output truncated at 2 MiB limit\n')
