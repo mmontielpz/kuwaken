@@ -22,6 +22,9 @@ from . import _ui
 ROOT = framework_root()
 USAGE = ('usage: kw init [--dry-run] [--json]\n'
          '       kw init --repo PATH [--target agents|claude-code] [--dry-run | --apply | --check | --upgrade [--dry-run] | --uninstall [--dry-run]]\n'
+         '       kw init [--repo PATH] [--show-defaults] [--set-agent claude] [--set-permission-mode manual|auto]\n'
+         '               [--set-check CMD ...] [--set-artifact PATTERN ...] [--set-minutes N] [--unset NAME|all ...]\n'
+         'The last form only shows or changes mission preferences in .git/config; a --set replaces that setting.\n'
          'Without --repo, initialize or safely upgrade intact KUWAKEN bundles in the current repository using providers on PATH; --dry-run previews, --json emits JSON.\n'
          'It writes project-local Skill folders (.agents/skills/kuwaken, and .claude/skills/kuwaken with .mcp.json when\n'
          'Claude Code is on PATH) and adds them to .git/info/exclude, so Git does not show them.\n'
@@ -1020,8 +1023,66 @@ def _execute(repo, mode, target, register_mcp=True):
         return (1 if started else 2), {'ok': False, 'reason': JOURNAL_REASON.get(reason, reason), 'partial': started}
 
 
+_PREFERENCE_FLAGS = ('--show-defaults', '--unset') + tuple('--set-' + name for name in (
+    'agent', 'permission-mode', 'check', 'artifact', 'minutes'))
+
+
+def _preferences(args):
+    """Show, replace or remove project defaults in the repository's local Git configuration. Nothing else is touched."""
+    from . import delivery as d
+    from . import mission_run as mr
+    from . import protect
+
+    try:
+        values = mr._options(args, ('--repo', '--set-agent', '--set-permission-mode', '--set-minutes'),
+                             ('--set-check', '--set-artifact', '--unset'), ('--show-defaults',))
+        start = d.safe_path(values.get('--repo', '.'))
+        repo = d.safe_path(mr._line(start, 'rev-parse', '--show-toplevel'))
+        d.require((repo / '.git').is_dir() and not (repo / '.git').is_symlink(), 'NOT_A_GIT_REPOSITORY')
+        wanted = {}
+        for name, (key, repeatable) in protect.PROJECT_KEYS.items():
+            given = values.get('--set-' + name)
+            if given:
+                wanted[name] = given if repeatable else [given]
+        unset = set(values['--unset'])
+        d.require(unset <= set(protect.PROJECT_KEYS) | {'all'}, 'USAGE')
+        d.require(not wanted or not unset & (set(wanted) | {'all'}), 'USAGE')
+        if wanted or unset:
+            d.require(os.environ.get('KUWAKEN_SESSION') != '1', 'PROJECT_CONFIG_LOCKED_IN_SESSION')
+            protect.project_defaults([['kuwaken.' + protect.PROJECT_KEYS[name][0], value]
+                                      for name, items in wanted.items() for value in items])
+            tracked = [p for p in mr._git(repo, 'ls-files', '-z').split('\0') if p]
+            protect.artifact_patterns(wanted.get('artifact', ()), tracked)
+            if 'all' in unset:
+                remove = {entry[0] for entry in protect.project_entries(repo)}
+            else:
+                remove = {'kuwaken.' + protect.PROJECT_KEYS[name][0] for name in unset | set(wanted)}
+            for key in sorted(remove):
+                mr._git(repo, 'config', '--local', '--unset-all', key, ok=(0, 5))
+            for name, items in wanted.items():
+                for value in items:
+                    mr._git(repo, 'config', '--local', '--add', 'kuwaken.' + protect.PROJECT_KEYS[name][0], value)
+        entries = protect.project_entries(repo)
+        sys.stdout.write('Project defaults (local Git configuration; preferences, not authorization):\n')
+        for entry in entries:
+            sys.stdout.write('  %s = %s\n' % (ascii(entry[0])[1:-1], ascii(entry[-1])[1:-1]))
+        if not entries:
+            sys.stdout.write('  none\n')
+        protect.project_defaults(entries)
+        if wanted or unset:
+            sys.stdout.write('A mission already granted here is BLOCKED by `kw check` while these differ from what it '
+                             'was authorized with.\n')
+        return 0
+    except (d.Rejected, OSError, ValueError) as exc:
+        reason = str(exc) if isinstance(exc, d.Rejected) else type(exc).__name__
+        sys.stderr.write('BLOCKED: %s\n' % reason + (USAGE if reason == 'USAGE' else ''))
+        return 2
+
+
 def main(argv):
     args = list(argv)
+    if any(arg in _PREFERENCE_FLAGS for arg in args):
+        return _preferences(args)
     if args in (['--help'], ['-h']):
         sys.stdout.write(USAGE)
         return 0

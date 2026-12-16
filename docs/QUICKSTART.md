@@ -223,6 +223,20 @@ kw check [--verbose] [--json]
 
 The mission text can be written in any language and is stored exactly as typed, never normalized; control and format characters, including direction overrides, are refused (a few invisible letters and variation marks are not). Paths, checks, branch and approver names stay printable ASCII. Runtimes without this support refuse such a grant with `GRANT_INVALID`.
 
+#### Project defaults
+
+Set once what you would otherwise retype; the values live in this repository's own `.git/config` (`kuwaken.*`), are not committed and do not arrive with a clone:
+
+```bash
+kw init --set-agent claude --set-check 'npm test' --set-check 'npm run build' --set-artifact 'dist/**/*.js'
+kw mission start --mission-text "Fix the parser" --allow src/parser.py   # checks, artifacts and launch from defaults
+kw init --show-defaults        # --set-* replaces a setting; --unset check (or all) removes it
+```
+
+Settings: `--set-agent claude`, `--set-permission-mode manual|auto`, `--set-check`, `--set-artifact`, `--set-minutes`. A command-line value replaces the default (lists are not merged); `--no-defaults`, `--no-launch` and `--no-auto` suppress them. Gate 1 shows each effective value and where it came from. Defaults are preferences, not authorization: task scope, Git operations and grant expiry cannot be stored.
+
+Every mission fingerprints the `kuwaken.*` entries before Gate 1. A change during authorization grants nothing; a later change blocks `kw check` and `kw mission handoff` until the authorized values are restored (nothing is restored for you). This also applies to your own edits and to other missions of the same repository. It is detection (`POLICY_ONLY`): a same-user process can change a value and change it back unseen, or rewrite the mission records.
+
 #### One-command launch and reviewer handoff (experimental)
 
 ```bash

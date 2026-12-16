@@ -51,6 +51,10 @@ START_USAGE = (
     '           [--repo PATH] [--mission DIR] [--approver NAME] [--hours 1-168] [--init-baseline] [--json]\n'
     '           [--artifact PATTERN ...]\n'
     '           [--launch claude [--auto] [--allow-commit] [--minutes N] [--context FILE] [--mcp]]\n'
+    '           [--no-defaults] [--no-launch] [--no-auto]\n'
+    '\n'
+    'Project defaults (kw init --set-*) may supply --check, --artifact, --launch, --auto and --minutes. A value given\n'
+    'here replaces the default; --check is required when none is configured.\n'
     '\n'
     '--launch installs the Skill, records Gate 1, writes a mission brief and starts Claude Code. It grants no Git\n'
     'operation unless --allow-commit is given. --auto requests native Auto Mode; the mode in effect is not observed.\n'
@@ -267,8 +271,16 @@ def agent_changes(repo, directory, gate1):
     doc = mr._private(path, 'AGENT_FILES_MANIFEST_INVALID')
     d.require(isinstance(doc, dict) and doc.get('contract') == protect.AGENT_CONTRACT
               and d.digest(doc) == bound, 'AGENT_FILES_MANIFEST_INVALID')
-    return [item for item in protect.changed_entries(doc['files'], _agent_snapshot(repo))
-            if not mr._covered(item, gate1['allowed_paths'])]
+    changed = [item for item in protect.changed_entries(doc['files'], _agent_snapshot(repo))
+               if not mr._covered(item, gate1['allowed_paths'])]
+    # No allowed path can cover it. A mission recorded before project defaults has no fingerprint to compare.
+    if 'project_config' in doc and d.digest(protect.project_entries(repo)) != doc['project_config']:
+        changed.append(protect.PROJECT_PATH)
+    return changed
+
+
+def _require_project_config(repo, directory, gate1):
+    d.require(protect.PROJECT_PATH not in agent_changes(repo, directory, gate1), 'PROJECT_CONFIG_CHANGED')
 
 
 def _capture_auth_snapshot(repo):
@@ -519,7 +531,8 @@ def append_telemetry(mission_dir, kind, entry):
 def start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, *,
                         mission_dir=None, approver=None, hours=72, init_baseline=False,
                         clock=time.time, confirm_fn=None, operations=('stage', 'commit'),
-                        auto=False, prepare=None, repository_changes=(), artifacts=(), brief=None):
+                        auto=False, prepare=None, repository_changes=(), artifacts=(), brief=None,
+                        project=None, effective=None):
     """Create a local-first Gate 1 grant, bound local-checks.json, and baseline.
 
     Validates EVERY precondition read-only BEFORE any filesystem or Git mutation and BEFORE Gate 1 confirmation.
@@ -554,6 +567,9 @@ def start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, 
     tracked = [p for p in mr._git(repo, 'ls-files', '-z').split('\0') if p]
     patterns = protect.artifact_patterns(artifacts, tracked)
     agents_before = _agent_snapshot(repo)
+    # Fingerprinted whether or not any value was used; it must be what the defaults were resolved from.
+    configured = protect.project_entries(repo)
+    d.require(project is None or project == configured, 'PROJECT_CONFIG_CHANGED')
 
     local_checks_doc = {'contract': LOCAL_CHECKS_CONTRACT, 'commands': checks_sorted}
     if patterns:
@@ -608,11 +624,16 @@ def start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, 
     if auto:
         preview_doc['permission_mode'] = ('auto requested: Claude Code\'s classifier replaces per-action approval; '
                                           'the mode in effect is not observed')
+    if effective:
+        preview_doc['effective_configuration'] = effective
     if confirm_fn is None:
         m.require_terminal()
         print(json.dumps(preview_doc, sort_keys=True, indent=2), file=sys.stderr)
         if not mission_text.isascii():  # the JSON above escapes it; the owner approves the words, not the escapes
             print('Mission objective as written: %s' % mission_text, file=sys.stderr)
+        if auto and effective and effective['permission_mode']['source'] == 'project default':
+            print('Auto Mode is requested by a project default (kuwaken.permissionMode). It replaces per-action '
+                  'approval; --no-auto keeps manual.', file=sys.stderr)
         extra = ('\nUnborn HEAD: authorizing YES also creates one initial empty baseline commit '
                  '(no existing files will be staged).' if unborn else '')
         m.confirm('Assurance is POLICY_ONLY. This is Gate 1 for local work and verification only, not acceptance.'
@@ -626,6 +647,7 @@ def start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, 
     directory = _validate_mission_dir_readonly(target_dir, repo)
     d.require(not d.present(directory / 'grant.json') and not d.present(directory / 'mission.jsonl'), 'GRANT_EXISTS')
     d.require(_agent_snapshot(repo) == agents_before, 'AGENT_FILES_CHANGED')
+    d.require(protect.project_entries(repo) == configured, 'PROJECT_CONFIG_CHANGED')
 
     # Authorized mutations begin ONLY here; any failure after this point reports PARTIAL with recovery guidance
     mutated = False
@@ -653,7 +675,8 @@ def start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, 
         d.require(all(item not in agents_before
                       and any(item == name or item.startswith(name + '/') for name in repository_changes)
                       for item in protect.changed_entries(agents_before, agents)), 'AGENT_FILES_CHANGED')
-        agent_doc = {'contract': protect.AGENT_CONTRACT, 'files': agents}
+        d.require(protect.project_entries(repo) == configured, 'PROJECT_CONFIG_CHANGED')
+        agent_doc = {'contract': protect.AGENT_CONTRACT, 'files': agents, 'project_config': d.digest(configured)}
         mr._write(directory / 'agent-files.json', d.canonical(agent_doc) + b'\n')
         bound_mission = _bind_mission_text(
             _bind_agent_files(mission_text, d.digest(agent_doc)) + brief_marker + (AUTO_MARKER if auto else ''),
@@ -1213,7 +1236,41 @@ def brief_prompt(repo, mission_dir, written=None):
     return (RESTART_PROMPT if written is None else FIRST_PROMPT) + data, digest
 
 
-def _launch_claude(values, hours):
+def _resolve_defaults(values):
+    """Apply command line, then project defaults, then built-ins. Returns (configuration read, what to show)."""
+    repo = d.safe_path(values.get('--repo', '.'))
+    entries = protect.project_entries(repo) if (repo / '.git').is_dir() else None
+    d.require(not ('--launch' in values and values.get('--no-launch')), 'USAGE')
+    d.require(not (values.get('--auto') and values.get('--no-auto')), 'USAGE')
+    defaults = {} if values.get('--no-defaults') or not entries else protect.project_defaults(entries)
+    shown = {}
+
+    def pick(name, given, key, builtin):
+        source = 'command line' if given else 'project default' if key in defaults else 'built-in'
+        value = given or defaults.get(key, builtin)
+        shown[name] = {'value': value, 'source': source}
+        return value
+
+    for flag, key, name in (('--check', 'check', 'checks'), ('--artifact', 'artifact', 'artifacts')):
+        values[flag] = pick(name, values[flag], key, [])
+    launch = values.get('--launch')
+    if launch is None and not values.get('--no-launch') and not values.get('--json'):
+        launch = defaults.get('agent')
+    shown['agent'] = {'value': launch or 'none', 'source': 'command line' if '--launch' in values
+                      or values.get('--no-launch') else 'project default' if launch else 'built-in'}
+    if launch:
+        values['--launch'] = launch
+        if values.get('--no-auto'):
+            shown['permission_mode'] = {'value': 'manual', 'source': 'command line'}
+        elif pick('permission_mode', 'auto' if values.get('--auto') else None, 'permissionmode', 'manual') == 'auto':
+            values['--auto'] = True
+        minutes = pick('minutes', values.get('--minutes'), 'minutes', None)
+        if minutes:
+            values['--minutes'] = minutes
+    return entries, shown if entries else None
+
+
+def _launch_claude(values, hours, project, effective):
     """`mission start --launch claude`: preflight, Skill preview, Gate 1, brief, native launch."""
     from . import cli
 
@@ -1242,7 +1299,8 @@ def _launch_claude(values, hours):
         brief=lambda fields: _brief_bytes(repo, fields, *details),
         approver=values.get('--approver'), hours=hours, init_baseline=bool(values.get('--init-baseline')),
         operations=('stage', 'commit') if values.get('--allow-commit') else (), auto=auto, prepare=apply,
-        repository_changes=[path.as_posix() for path in new], artifacts=values.get('--artifact') or ())
+        repository_changes=[path.as_posix() for path in new], artifacts=values.get('--artifact') or (),
+        project=project, effective=effective)
     relaunch = 'kw claude --repo %s --mission %s%s' % (
         shlex.quote(str(repo)), shlex.quote(result['mission_dir']), ' --auto' if auto else '')
     try:
@@ -1388,6 +1446,7 @@ def create_bundle(repo, directory):
     with m.Mission(repo, directory) as held:
         mr._require_live_binding(repo, held)
         gate1 = held.grant
+    _require_project_config(repo, directory, gate1)
     tree, diff, paths = _candidate(repo, gate1['base_sha'])
     allowed = gate1['allowed_paths']
     check, report = _check_evidence(directory, _candidate_digest(repo, gate1['base_sha']))
@@ -1463,6 +1522,8 @@ def record_review(repo, directory):
         mr._require_live_binding(repo, held)
         base = held.grant['base_sha']
         d.require(held.grant['digest'] == manifest['grant_sha256'], 'BUNDLE_ALTERED')
+        gate1 = held.grant
+    _require_project_config(repo, directory, gate1)
     after, current_diff, _ = _candidate(repo, base)
     unchanged = after == manifest['candidate_tree']
     # A bundle rewritten as a whole still has to describe the diff these files produce.
@@ -1525,14 +1586,17 @@ def start_main(argv):
             argv,
             ('--repo', '--mission', '--mission-text', '--approver', '--hours', '--launch', '--minutes', '--context'),
             ('--allow', '--check', '--artifact'),
-            ('--init-baseline', '--json', '--auto', '--allow-commit', '--mcp'),
+            ('--init-baseline', '--json', '--auto', '--allow-commit', '--mcp', '--no-defaults', '--no-launch',
+             '--no-auto'),
         )
         as_json = bool(values.get('--json'))
-        d.require('--mission-text' in values and values['--allow'] and values['--check'], 'USAGE')
+        d.require('--mission-text' in values and values['--allow'], 'USAGE')
+        project, effective = _resolve_defaults(values)
+        d.require(values['--check'] or project is None, 'USAGE')
         hours = mr._hours(values.get('--hours'), 72)
         if '--launch' in values:
             d.require(values['--launch'] == 'claude' and not as_json, 'USAGE')
-            return _launch_claude(values, hours)
+            return _launch_claude(values, hours, project, effective)
         d.require(not any(k in values for k in ('--auto', '--allow-commit', '--minutes', '--context', '--mcp')),
                   'USAGE')
         res = start_local_mission(
@@ -1545,6 +1609,8 @@ def start_main(argv):
             hours=hours,
             init_baseline=bool(values.get('--init-baseline')),
             artifacts=values.get('--artifact') or (),
+            project=project,
+            effective=effective,
         )
         if as_json:
             sys.stdout.write(_ui.dump_json(res))

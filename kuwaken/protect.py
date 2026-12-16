@@ -192,3 +192,55 @@ def agent_digest(mission_text):
     """The manifest digest the grant binds, or None for a mission recorded without one."""
     found = re.findall(re.escape(AGENT_BINDING) + r'([0-9a-f]{64})(?= \| |$)', mission_text or '')
     return found[-1] if found else None
+
+
+# ---- project defaults: preferences in the repository's local Git configuration, never authorization ----
+
+# Shown as the changed path when the configuration fingerprinted at Gate 1 no longer matches.
+PROJECT_PATH = '.git/config [kuwaken]'
+# command-line name: (configuration key, repeatable)
+PROJECT_KEYS = {'agent': ('agent', False), 'permission-mode': ('permissionmode', False), 'check': ('check', True),
+                'artifact': ('artifact', True), 'minutes': ('minutes', False)}
+
+
+def project_entries(repo):
+    """Every `kuwaken.*` entry of this repository's own configuration file, in order: no global, system, included or
+    command-line value."""
+    from . import mission_run as mr
+
+    out = mr._git(repo, 'config', '--local', '--no-includes', '--null', '--get-regexp', r'^kuwaken\.', ok=(0, 1))
+    return [item.split('\n', 1) for item in out.split('\0') if item]
+
+
+def _valid_default(name, value):
+    from . import mission_run as mr
+
+    if name == 'agent':
+        return value == 'claude'
+    if name == 'permissionmode':
+        return value in ('manual', 'auto')
+    if name == 'minutes':
+        return re.fullmatch(r'[0-9]{1,4}', value) is not None and 1 <= int(value) <= 24 * 60
+    if not d.text(value) or value.startswith('-'):
+        return False
+    try:
+        mr._parse_verify_commands([value]) if name == 'check' else artifact_patterns([value], ())
+    except d.Rejected:
+        return False
+    return True
+
+
+def project_defaults(entries):
+    """{key: value, or list of values for check and artifact}; an unknown, repeated or unusable entry is refused."""
+    repeatable = dict(PROJECT_KEYS.values())
+    found = {}
+    for entry in entries:
+        key = entry[0]
+        name = key[len('kuwaken.'):]
+        d.require(len(entry) == 2 and name in repeatable and _valid_default(name, entry[1])
+                  and (repeatable[name] or name not in found), 'PROJECT_CONFIG_INVALID %s' % ascii(key)[1:-1])
+        if repeatable[name]:
+            found.setdefault(name, []).append(entry[1])
+        else:
+            found[name] = entry[1]
+    return found
