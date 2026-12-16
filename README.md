@@ -16,7 +16,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)](https://github.com/mmontielpz/kuwaken/blob/main/pyproject.toml)
 
-[**Website**](https://mmontielpz.github.io/kuwaken/) · [**Quickstart**](docs/QUICKSTART.md) · [**Architecture**](https://github.com/mmontielpz/kuwaken/blob/main/ARCHITECTURE.md) · [**Methodology**](WORKFLOW.md) · [**Docs**](https://github.com/mmontielpz/kuwaken/blob/main/docs/README.md) · [**Qualification**](QUALIFICATION_MATRIX.md) · [**Roadmap**](https://github.com/mmontielpz/kuwaken/blob/main/docs/PUBLIC_ROADMAP.md)
+[**Website**](https://miguelmontiel.com/kuwaken/) · [**Quickstart**](docs/QUICKSTART.md) · [**Architecture**](https://github.com/mmontielpz/kuwaken/blob/main/ARCHITECTURE.md) · [**Methodology**](WORKFLOW.md) · [**Docs**](https://github.com/mmontielpz/kuwaken/blob/main/docs/README.md) · [**Qualification**](QUALIFICATION_MATRIX.md) · [**Roadmap**](https://github.com/mmontielpz/kuwaken/blob/main/docs/PUBLIC_ROADMAP.md)
 
 </div>
 

@@ -1,4 +1,4 @@
-export const siteOrigin = 'https://mmontielpz.github.io';
+export const siteOrigin = 'https://miguelmontiel.com';
 export const basePath = process.env.SITE_BASE_PATH || '/kuwaken';
 export const repoUrl = 'https://github.com/mmontielpz/kuwaken';
 /** Canonical document on the default branch. The static check requires the file and anchor to exist. */

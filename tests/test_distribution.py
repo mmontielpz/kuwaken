@@ -733,7 +733,7 @@ class RepositoryPublicIdentityTest(unittest.TestCase):
         self.assertIn('https://github.com/mmontielpz/kuwaken/security/advisories/new', security)
         self.assertIn('2.0.0a1', security)
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')
-        self.assertIn('https://mmontielpz.github.io/kuwaken/', readme)
+        self.assertIn('https://miguelmontiel.com/kuwaken/', readme)
         self.assertIn('kw verify --repo', readme)
 
 
