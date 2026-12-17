@@ -35,8 +35,18 @@ CHECK_CONTRACT = 'kuwaken-check/1'
 ATTEMPT_STATE_CONTRACT = 'kuwaken-attempt-state/1'
 LOCAL_CHECKS_CONTRACT = 'kuwaken-local-checks/1'
 LOCAL_CHECKS_BINDING = ' | KUWAKEN local checks SHA256 '
-# Bound into the mission text at Gate 1, so a later `--auto` is honoured only when the owner was shown it.
+# Bound into the mission text at Gate 1, so a later `--auto` is honoured only when the owner was shown it
+# for that exact provider (Claude markers never authorize AGY and AGY markers never authorize Claude).
 AUTO_MARKER = ' | KUWAKEN launch claude permission-mode auto'
+AGY_AUTO_MARKER = ' | KUWAKEN launch agy mode auto'
+AUTO_MARKERS = {
+    'claude': AUTO_MARKER,
+    'agy': AGY_AUTO_MARKER,
+}
+_LAUNCH_PROVIDERS = {
+    'claude': {'target': 'claude-code', 'skill': '.claude/skills/kuwaken/SKILL.md', 'mcp': True, 'auto_check': False},
+    'agy': {'target': 'agents', 'skill': '.agents/skills/kuwaken/SKILL.md', 'mcp': False, 'auto_check': True},
+}
 # Binds the brief a launched mission must be given. It sits before AUTO_MARKER, so older parsers are unaffected.
 BRIEF_BINDING = ' | KUWAKEN brief SHA256 '
 TELEMETRY_CONTRACT = 'kuwaken-telemetry/1'
@@ -50,16 +60,17 @@ START_USAGE = (
     'usage: kw mission start --mission-text TEXT --allow PATH [--allow PATH ...] --check CMD [--check CMD ...]\n'
     '           [--repo PATH] [--mission DIR] [--approver NAME] [--hours 1-168] [--init-baseline] [--json]\n'
     '           [--artifact PATTERN ...]\n'
-    '           [--launch claude [--auto] [--allow-commit] [--minutes N] [--context FILE] [--mcp]]\n'
+    '           [--launch claude|agy [--auto] [--allow-commit] [--minutes N] [--context FILE] [--mcp]]\n'
     '           [--no-defaults] [--no-launch] [--no-auto]\n'
     '\n'
     'Project defaults (kw init --set-*) may supply --check, --artifact, --launch, --auto and --minutes. A value given\n'
     'here replaces the default; --check is required when none is configured.\n'
     '\n'
-    '--launch installs the Skill, records Gate 1, writes a mission brief and starts Claude Code. It grants no Git\n'
-    'operation unless --allow-commit is given. --auto requests native Auto Mode; the mode in effect is not observed.\n'
-    '--minutes is recorded in the brief and is NOT_ENFORCED. --mcp also registers the KUWAKEN MCP server (its\n'
-    'tools are fixture-only); by default none is registered.\n'
+    '--launch installs the Skill, records Gate 1, writes a mission brief and starts the native provider (Claude Code\n'
+    'or AGY). It grants no Git operation unless --allow-commit is given. --auto requests native Auto Mode for that\n'
+    'exact provider; the mode in effect is not observed. --minutes is recorded in the brief and is NOT_ENFORCED.\n'
+    '--mcp (Claude Code only) also registers the KUWAKEN MCP server (fixture-only); by default none is registered.\n'
+    'For AGY, after a clean reconciled session exit, KUWAKEN automatically runs outer deterministic `kw check`.\n'
     '\n'
     '--artifact declares build or test output that may appear: a file, or one file type under a folder, written\n'
     'dir/**/*.js. It excuses only new, untracked, ignored regular files, never instructions, settings, dependencies\n'
@@ -430,13 +441,14 @@ def _grant_lines(base, grant, expires):
     return ('- base: %s\n- grant: %s (expires at %d)\n' % (base, grant, expires)).encode('utf-8')
 
 
-def auto_authorized(mission_text):
-    return mission_text.rsplit(LOCAL_CHECKS_BINDING, 1)[0].endswith(AUTO_MARKER)
+def auto_authorized(mission_text, provider='claude'):
+    marker = AUTO_MARKERS.get(provider)
+    return bool(marker) and mission_text.rsplit(LOCAL_CHECKS_BINDING, 1)[0].endswith(marker)
 
 
 def record_session_start(mission_dir, provider, mode, requested, launch=None):
     """Record a session before it starts, so one that never ends stays visible. Returns its correlation id."""
-    launch_id = uuid.uuid4().hex
+    launch_id = (launch or {}).get('launch_id') or uuid.uuid4().hex
     minutes = (launch or {}).get('minutes')
     if mission_dir:
         try:
@@ -538,8 +550,8 @@ def start_local_mission(repo_arg, *args, **kwargs):
 def _start_local_mission(repo_arg, mission_text, allowed_paths, required_checks, *,
                         mission_dir=None, approver=None, hours=72, init_baseline=False,
                         clock=time.time, confirm_fn=None, operations=('stage', 'commit'),
-                        auto=False, prepare=None, repository_changes=(), artifacts=(), brief=None,
-                        project=None, effective=None):
+                        auto=False, auto_provider='claude', prepare=None, repository_changes=(), artifacts=(),
+                        brief=None, project=None, effective=None):
     """Create a local-first Gate 1 grant, bound local-checks.json, and baseline.
 
     Validates EVERY precondition read-only BEFORE any filesystem or Git mutation and BEFORE Gate 1 confirmation.
@@ -582,15 +594,17 @@ def _start_local_mission(repo_arg, mission_text, allowed_paths, required_checks,
     if patterns:
         local_checks_doc['artifacts'] = patterns
     local_checks_sha = d.digest(local_checks_doc)
-    d.require(not any(marker in mission_text for marker in (AUTO_MARKER, BRIEF_BINDING, protect.AGENT_BINDING)),
+    d.require(not any(marker in mission_text for marker in (*AUTO_MARKERS.values(), BRIEF_BINDING, protect.AGENT_BINDING)),
               'GRANT_INVALID')
+    d.require(not auto or auto_provider in AUTO_MARKERS, 'GRANT_INVALID')
+    auto_marker = AUTO_MARKERS[auto_provider] if auto else ''
     granted = list(operations)
     d.require(all(o in m.OPERATIONS for o in granted), 'OPERATION_NOT_GRANTABLE')
     # A launched mission binds its brief: `brief` renders it from these fields, with the grant's own lines blank.
     brief_marker = '' if brief is None else BRIEF_BINDING + hashlib.sha256(brief(
         {'mission_dir': str(directory), 'branch': branch, 'base_sha': '-', 'grant_sha256': '-', 'expires_at': 0,
          'operations': granted, 'artifacts': patterns})).hexdigest()
-    bound_mission = _bind_mission_text(mission_text + brief_marker + (AUTO_MARKER if auto else ''), local_checks_sha)
+    bound_mission = _bind_mission_text(mission_text + brief_marker + auto_marker, local_checks_sha)
     d.require(m.mission_text(bound_mission), 'GRANT_INVALID')
 
     now = int(clock())
@@ -629,8 +643,12 @@ def _start_local_mission(repo_arg, mission_text, allowed_paths, required_checks,
         preview_doc['repository_changes'] = [
             'create %s and hide it with an anchored rule in .git/info/exclude' % name for name in repository_changes]
     if auto:
-        preview_doc['permission_mode'] = ('auto requested: Claude Code\'s classifier replaces per-action approval; '
-                                          'the mode in effect is not observed')
+        if auto_provider == 'agy':
+            preview_doc['permission_mode'] = ('auto requested: AGY native Auto Mode replaces per-action approval; '
+                                              'the mode in effect is not observed')
+        else:
+            preview_doc['permission_mode'] = ('auto requested: Claude Code\'s classifier replaces per-action approval; '
+                                              'the mode in effect is not observed')
     if effective:
         preview_doc['effective_configuration'] = effective
     if confirm_fn is None:
@@ -686,7 +704,7 @@ def _start_local_mission(repo_arg, mission_text, allowed_paths, required_checks,
         agent_doc = {'contract': protect.AGENT_CONTRACT, 'files': agents, 'project_config': d.digest(configured)}
         mr._write(directory / 'agent-files.json', d.canonical(agent_doc) + b'\n')
         bound_mission = _bind_mission_text(
-            _bind_agent_files(mission_text, d.digest(agent_doc)) + brief_marker + (AUTO_MARKER if auto else ''),
+            _bind_agent_files(mission_text, d.digest(agent_doc)) + brief_marker + auto_marker,
             local_checks_sha)
         d.require(m.mission_text(bound_mission), 'GRANT_INVALID')
 
@@ -1094,31 +1112,36 @@ def run_check(repo_arg='.', mission_arg=None, *, timeout=300):
         return report
 
 
-def _launch_preflight(repo, auto):
+def _launch_preflight(repo, auto, provider='claude'):
     """Everything that would stop the launch, checked before Gate 1 is asked."""
     from . import cli, initializer
 
+    d.require(provider in _LAUNCH_PROVIDERS, 'USAGE')
     d.require(os.environ.get('KUWAKEN_SESSION') != '1', 'NESTED_NATIVE_LAUNCH')
     d.require(cli._resolve_kuwaken_bin(), 'LAUNCHER_NOT_IDENTIFIED')
-    exe = cli._native_executable('claude')
+    exe = cli._native_executable(provider)
     d.require(exe, 'NATIVE_EXECUTABLE_NOT_FOUND')
     d.require(sys.stdin.isatty() and sys.stdout.isatty(), 'INTERACTIVE_TERMINAL_REQUIRED')
-    d.require(initializer.mcp_problem(repo) is None, 'MCP_RUNTIME_MISMATCH')
-    d.require(not auto or cli._supports_auto(exe), 'AUTO_MODE_UNSUPPORTED')
+    if provider == 'claude':
+        d.require(initializer.mcp_problem(repo) is None, 'MCP_RUNTIME_MISMATCH')
+    d.require(not auto or cli._supports_auto(exe, provider), 'AUTO_MODE_UNSUPPORTED')
 
 
-def _skill_plan(repo, mcp=False):
-    """Preview the Claude Code Skill installation. Returns (paths it would create, function that creates them).
+def _skill_plan(repo, mcp=False, provider='claude'):
+    """Preview the provider Skill installation. Returns (paths it would create, function that creates them).
 
     The existing installer refuses to overwrite anything it does not own, and only paths that do not exist yet are
     hidden from Git, so nothing already in the repository is changed or hidden."""
     from . import initializer
 
+    spec = _LAUNCH_PROVIDERS[provider]
+    target = spec['target']
+    use_mcp = bool(mcp and spec['mcp'])
     with contextlib.redirect_stdout(sys.stderr):
-        code, _ = initializer._execute(str(repo), 'preview', 'claude-code', register_mcp=mcp)
+        code, _ = initializer._execute(str(repo), 'preview', target, register_mcp=use_mcp)
     d.require(code == 0, 'SKILL_PREPARATION_BLOCKED')
-    skill = initializer._installer().SKILL_TARGETS['claude-code']
-    wanted = (skill, initializer.MCP) if mcp else (skill,)
+    skill = initializer._installer().SKILL_TARGETS[target]
+    wanted = (skill, initializer.MCP) if use_mcp else (skill,)
     new = [path for path in wanted if not os.path.lexists(str(repo / path))]
 
     def apply():
@@ -1128,7 +1151,7 @@ def _skill_plan(repo, mcp=False):
                     initializer._directory(fd, ('.git',)) as git_dir, \
                     initializer._stage_excludes(git_dir, new, False):
                 with contextlib.redirect_stdout(sys.stderr):
-                    applied, _ = initializer._execute(str(repo), 'apply', 'claude-code', register_mcp=mcp)
+                    applied, _ = initializer._execute(str(repo), 'apply', target, register_mcp=use_mcp)
                 d.require(applied == 0, 'SKILL_PREPARATION_FAILED')
         finally:
             os.close(anchor)
@@ -1136,8 +1159,9 @@ def _skill_plan(repo, mcp=False):
     return new, apply if new else None
 
 
-def _brief_bytes(repo, result, objective, allowed, checks, minutes, auto, context):
-    skill = '.claude/skills/kuwaken/SKILL.md'
+def _brief_bytes(repo, result, objective, allowed, checks, minutes, auto, context, provider='claude'):
+    skill = _LAUNCH_PROVIDERS[provider]['skill']
+    mode_label = 'auto' if auto else ('manual' if provider == 'claude' else 'provider-default')
     lines = [
         '# KUWAKEN mission brief', '',
         'Follow the Skill at %s and the repository\'s own instructions.' % skill, '',
@@ -1150,7 +1174,7 @@ def _brief_bytes(repo, result, objective, allowed, checks, minutes, auto, contex
         '## Authority',
         '- Git operations granted: %s' % (', '.join(result['operations']) or 'none'),
         '- No push, pull request or merge. Stop before Gate 2; acceptance is the owner\'s.',
-        '- Permission mode requested: %s; effective: UNKNOWN' % ('auto' if auto else 'manual'),
+        '- Permission mode requested: %s; effective: UNKNOWN' % mode_label,
         '- Time budget: %s (NOT_ENFORCED)' % ('%d minutes' % minutes if minutes else 'none recorded'), '',
         '## Identity',
         '- repository: %s' % repo, '- branch: %s' % result['branch'], '- base: %s' % result['base_sha'],
@@ -1277,16 +1301,184 @@ def _resolve_defaults(values):
     return entries, shown if entries else None
 
 
-def _launch_claude(values, hours, project, effective):
-    """`mission start --launch claude`: preflight, Skill preview, Gate 1, brief, native launch."""
+def _reconcile_session_telemetry(mission_dir, launch_id, provider, expected_code):
+    """Verify telemetry.json exists, is uncorrupted, has no open/contradictory sessions, and matches expected_code."""
+    telemetry_path = Path(mission_dir) / 'telemetry.json'
+    d.require(d.present(telemetry_path) and not telemetry_path.is_symlink(), 'SESSION_TELEMETRY_MISSING')
+    try:
+        data = load_telemetry(mission_dir)
+    except (OSError, ValueError, TypeError):
+        raise d.Rejected('SESSION_STATE_UNRECONCILED') from None
+    starts = data.get('session_starts')
+    sessions = data.get('sessions')
+    d.require(isinstance(starts, list) and isinstance(sessions, list), 'SESSION_STATE_UNRECONCILED')
+    d.require(all(isinstance(item, dict) and isinstance(item.get('launch_id'), str) and item['launch_id']
+                  for item in starts), 'SESSION_STATE_UNRECONCILED')
+    d.require(all(isinstance(item, dict) and isinstance(item.get('launch_id'), str) and item['launch_id']
+                  for item in sessions), 'SESSION_STATE_UNRECONCILED')
+    start_ids = [item['launch_id'] for item in starts]
+    end_ids = [item['launch_id'] for item in sessions]
+    d.require(len(start_ids) == len(set(start_ids)) and len(end_ids) == len(set(end_ids)), 'SESSION_STATE_UNRECONCILED')
+    d.require(set(start_ids) == set(end_ids), 'SESSION_STATE_UNRECONCILED')
+    started = [item for item in starts if item['launch_id'] == launch_id]
+    ended = [item for item in sessions if item['launch_id'] == launch_id]
+    d.require(len(started) == 1 and len(ended) == 1, 'SESSION_STATE_UNRECONCILED')
+    start, end = started[0], ended[0]
+    d.require(start.get('provider') == provider and end.get('provider') == provider
+              and start.get('mode') == 'implement' and end.get('mode') == 'implement', 'SESSION_STATE_UNRECONCILED')
+    state, recorded_code = end.get('state'), end.get('exit_code')
+    if expected_code == 0:
+        d.require(state == 'ENDED' and type(recorded_code) is int and recorded_code == 0, 'SESSION_STATE_UNRECONCILED')
+    elif expected_code == 130:
+        ok = ((state == 'INTERRUPTED' and recorded_code == 'UNKNOWN')
+              or (state == 'ENDED' and type(recorded_code) is int and recorded_code == 130))
+        d.require(ok, 'SESSION_STATE_UNRECONCILED')
+    elif expected_code == 2:
+        ok = ((state == 'SIGNALLED' and type(recorded_code) is int and recorded_code < 0)
+              or (state == 'LAUNCH_FAILED' and recorded_code == 'UNKNOWN')
+              or (state == 'ENDED' and type(recorded_code) is int and recorded_code == 2))
+        d.require(ok, 'SESSION_STATE_UNRECONCILED')
+    else:
+        d.require(state == 'ENDED' and type(recorded_code) is int and recorded_code == expected_code,
+                  'SESSION_STATE_UNRECONCILED')
+
+
+def _validate_mission_live(repo, mission_dir, expected_grant_sha256, *, check_brief=False, verify_scope=False):
+    """Verify the exact mission is OPEN, unexpired, bound to this checkout, and (optionally) in-scope."""
+    mission_path = Path(mission_dir)
+    state = mr.mission_state(repo, mission_path)
+    if state in ('ENDED', 'CLOSED'):
+        raise d.Rejected('MISSION_' + state)
+    if state == 'EXPIRED':
+        raise d.Rejected('GRANT_EXPIRED')
+    d.require(state == 'OPEN', 'MISSION_STATE_' + state)
+    with m.Mission(repo, mission_path) as held:
+        held._live()
+        d.require(held.grant['digest'] == expected_grant_sha256, 'GRANT_BINDING_CHANGED')
+        mr._require_live_binding(repo, held)
+        _load_bound_local_checks(mission_path, held.grant)
+        _require_project_config(repo, mission_path, held.grant)
+        protect.project_defaults(protect.project_entries(repo))
+        if verify_scope:
+            protect.refuse_repository_programs(repo)
+            baseline_path = mission_path / 'baseline.json'
+            d.require(d.present(baseline_path), 'BASELINE_MISSING')
+            baseline = mr._verify_existing_baseline(baseline_path, held.base)
+            d.require(not baseline.get('baseline_ignored_truncated')
+                      and mr._strings(baseline.get('baseline_ignored_paths')), 'BASELINE_IGNORED_UNAVAILABLE')
+            allowed_paths = list(held.grant['allowed_paths'])
+            d.require(all(mr._literal(p) for p in allowed_paths), 'GRANT_PATH_NOT_LITERAL')
+            artifacts = bound_artifacts(mission_path, held.grant)
+            d.require(not protect.unsafe_objects(repo, artifacts), 'ARTIFACT_UNSAFE_OBJECT')
+            d.require(not agent_changes(repo, mission_path, held.grant), 'AGENT_FILES_CHANGED')
+            all_changed = mr._changed_since(repo, held.base, set(baseline['baseline_ignored_paths']))
+            excused = mr._excused_artifacts(repo, held.base, all_changed, artifacts)
+            unexcused = [path for path in all_changed if path not in excused]
+            d.require(not [path for path in unexcused if not mr._covered(path, allowed_paths)], 'OUTSIDE_SCOPE')
+    if check_brief:
+        brief_prompt(repo, mission_path)
+
+
+def _emit_relaunch_guidance(repo, mission_dir, expected_grant_sha256, relaunch, *,
+                            launch_id=None, provider=None, expected_code=None, report=None):
+    """Suggest relaunch ONLY after session telemetry, mission validity, and repository scope are verified."""
+    try:
+        if launch_id is not None and provider is not None and expected_code is not None:
+            _reconcile_session_telemetry(mission_dir, launch_id, provider, expected_code)
+        _validate_mission_live(repo, mission_dir, expected_grant_sha256, check_brief=True, verify_scope=True)
+    except (d.Rejected, OSError, ValueError, KeyError, TypeError) as exc:
+        reason = str(exc) if isinstance(exc, d.Rejected) else type(exc).__name__
+        if reason in ('MISSION_ENDED', 'MISSION_CLOSED'):
+            sys.stderr.write(_ui.format_line(
+                'fail', 'kw mission start: BLOCKED (relaunch withheld: %s; mission is terminal; start a new mission)'
+                % reason, stream=sys.stderr) + '\n')
+        elif reason == 'GRANT_EXPIRED':
+            sys.stderr.write(_ui.format_line(
+                'fail', 'kw mission start: BLOCKED (relaunch withheld: GRANT_EXPIRED; end this mission and start a new one)',
+                stream=sys.stderr) + '\n')
+        elif reason in ('SESSION_TELEMETRY_MISSING', 'SESSION_STATE_UNRECONCILED'):
+            sys.stderr.write(_ui.format_line(
+                'fail', 'kw mission start: BLOCKED (relaunch withheld: %s; inspect telemetry.json and mission state '
+                'before continuing or ending the mission)' % reason, stream=sys.stderr) + '\n')
+        elif reason in ('OUTSIDE_SCOPE', 'AGENT_FILES_CHANGED', 'ARTIFACT_UNSAFE_OBJECT', 'executable_git_config'):
+            sys.stderr.write(_ui.format_line(
+                'fail', 'kw mission start: BLOCKED (relaunch withheld: %s; inspect and revert unauthorized changes '
+                'before continuing or running `kw check`)' % reason, stream=sys.stderr) + '\n')
+        elif reason in ('PROJECT_CONFIG_CHANGED', 'PROJECT_CONFIG_INVALID') or reason.startswith('PROJECT_CONFIG_INVALID '):
+            sys.stderr.write(_ui.format_line(
+                'fail', 'kw mission start: BLOCKED (relaunch withheld: %s; restore the authorized configuration or end '
+                'this mission before starting a new one)' % reason, stream=sys.stderr) + '\n')
+        else:
+            sys.stderr.write(_ui.format_line(
+                'fail', 'kw mission start: BLOCKED (relaunch withheld: %s; inspect the mission state or end it with '
+                '`kw mission end --outcome ABANDONED` before starting a new one)' % reason, stream=sys.stderr) + '\n')
+        return
+    if report is not None and (report.get('violation_paths') or any(
+            r in ('AGENT_FILES_CHANGED', 'OUTSIDE_SCOPE', 'LOCAL_CHECKS_TAMPERED')
+            for r in report.get('reasons', ()))):
+        sys.stderr.write(_ui.format_line(
+            'fail', 'kw mission start: BLOCKED (relaunch withheld: %s; revert unauthorized changes before continuing '
+            'or running `kw check` again)' % ', '.join(report.get('reasons') or ['SCOPE_VIOLATION']),
+            stream=sys.stderr) + '\n')
+        return
+    sys.stderr.write('The mission is granted. To start the session again: %s\n' % relaunch)
+
+
+def _emit_post_session_outcome(report, repo, mission_dir, expected_grant_sha256, relaunch, *,
+                               launch_id=None, provider=None):
+    """Emit compact, actionable outer verification outcome after a native session ends."""
+    passed = report['status'] == 'PASS'
+    header = (
+        'kw mission start: verification PASS (attempt %d, %.2fs) — deterministic check only, NOT Gate 2 acceptance'
+        % (report['attempt'], report['duration_seconds'])
+        if passed else
+        'kw mission start: verification BLOCKED (attempt %d, %.2fs) — agent exit 0 is not engineering completion'
+        % (report['attempt'], report['duration_seconds'])
+    )
+    lines = [_ui.format_line('ok' if passed else 'fail', header)]
+    for item in report['checks']:
+        ok = item['exit_code'] == 0
+        lines.append(_ui.format_line('ok' if ok else 'fail',
+                                     'check: %s (exit=%d, %.2fs)'
+                                     % (item['command'], item['exit_code'], item['duration_seconds'])))
+    lines.append(_ui.format_line('ok' if not report['violation_paths'] and passed else 'warn',
+                                 'changed: %d file(s)%s' % (
+                                     len(report['changed_paths']),
+                                     (' (' + ', '.join(report['changed_paths'][:5])
+                                      + (', ...' if len(report['changed_paths']) > 5 else '') + ')')
+                                     if report['changed_paths'] else '')))
+    for reason in report['reasons']:
+        lines.append(_ui.format_line('fail', 'reason: ' + reason))
+    for path in report['violation_paths']:
+        lines.append(_ui.format_line('fail', 'violation: ' + ascii(path)))
+    for vr in report['verifier_failure_reasons']:
+        lines.append(_ui.format_line('fail', 'verifier: ' + str(vr)))
+    lines.append(_ui.format_line('muted', 'result_sha256: ' + report['result_sha256']))
+    lines.append(_ui.format_line('warn', 'scope: repository verification only; execution confinement is UNKNOWN (POLICY_ONLY)'))
+    if passed:
+        lines.append(_ui.format_line(
+            'ok',
+            'next: run mandatory independent candidate review via `kw mission handoff --repo %s --mission %s` before Gate 2 acceptance'
+            % (shlex.quote(str(repo)), shlex.quote(str(mission_dir)))))
+    sys.stdout.write('\n'.join(lines) + '\n')
+    if not passed:
+        _emit_relaunch_guidance(repo, mission_dir, expected_grant_sha256, relaunch,
+                                launch_id=launch_id, provider=provider, expected_code=0, report=report)
+
+
+def _launch_native(provider, values, hours, project, effective):
+    """`mission start --launch claude|agy`: preflight, Skill preview, Gate 1, brief, native launch."""
     from . import cli
 
+    spec = _LAUNCH_PROVIDERS[provider]
+    mcp = bool(values.get('--mcp'))
+    d.require(not mcp or spec['mcp'], 'USAGE')
     auto = bool(values.get('--auto'))
     minutes = mr._count(values.get('--minutes'), 0, 24 * 60)
     context = d.read(values['--context']).decode('utf-8') if '--context' in values else None
     repo = d.safe_path(values.get('--repo', '.'))
-    _launch_preflight(repo, auto)
-    new, apply = _skill_plan(repo, bool(values.get('--mcp')))
+    _launch_preflight(repo, auto, provider=provider)
+    new, apply = _skill_plan(repo, mcp, provider=provider)
     mission_dir = values.get('--mission') or mr.next_directory(repo, mr._branch(repo))
     # A baseline captured earlier would not contain the files about to be installed.
     d.require(not (new and d.present(Path(mission_dir) / 'baseline.json')), 'BASELINE_EXISTS')
@@ -1297,19 +1489,19 @@ def _launch_claude(values, hours, project, effective):
                'operations': ['stage', 'commit'] if values.get('--allow-commit') else [],
                'artifacts': sorted(set(values.get('--artifact') or ()))}
     preview = _brief_bytes(repo, planned, values['--mission-text'], sorted(set(values['--allow'])),
-                           sorted(set(values['--check'])), minutes, auto, context)
+                           sorted(set(values['--check'])), minutes, auto, context, provider=provider)
     require_argument_room([RESTART_PROMPT + preview], os.environ, reserve=OTHER_ARGUMENTS)
     details = (values['--mission-text'], sorted(set(values['--allow'])), sorted(set(values['--check'])), minutes,
-               auto, context)
+               auto, context, provider)
     result = start_local_mission(
         str(repo), values['--mission-text'], values['--allow'], values['--check'], mission_dir=mission_dir,
         brief=lambda fields: _brief_bytes(repo, fields, *details),
         approver=values.get('--approver'), hours=hours, init_baseline=bool(values.get('--init-baseline')),
-        operations=('stage', 'commit') if values.get('--allow-commit') else (), auto=auto, prepare=apply,
-        repository_changes=[path.as_posix() for path in new], artifacts=values.get('--artifact') or (),
-        project=project, effective=effective)
-    relaunch = 'kw claude --repo %s --mission %s%s' % (
-        shlex.quote(str(repo)), shlex.quote(result['mission_dir']), ' --auto' if auto else '')
+        operations=('stage', 'commit') if values.get('--allow-commit') else (), auto=auto, auto_provider=provider,
+        prepare=apply, repository_changes=[path.as_posix() for path in new],
+        artifacts=values.get('--artifact') or (), project=project, effective=effective)
+    relaunch = 'kw %s --repo %s --mission %s%s' % (
+        provider, shlex.quote(str(repo)), shlex.quote(result['mission_dir']), ' --auto' if auto else '')
     try:
         brief, digest = _write_brief(repo, result, *details)
     except (OSError, ValueError, d.Rejected) as exc:
@@ -1319,18 +1511,40 @@ def _launch_claude(values, hours, project, effective):
                                      % result['grant_sha256'][:16]) + '\n')
     sys.stdout.write(_ui.format_line('muted', 'brief: %s' % brief) + '\n')
     args = ['--repo', str(repo), '--mission', result['mission_dir'], '--mode', 'implement']
+    launch_id = uuid.uuid4().hex
     launch = {
-        'brief_sha256': digest, 'session_id': str(uuid.uuid4()),
+        'brief_sha256': digest, 'session_id': str(uuid.uuid4()), 'launch_id': launch_id,
         'minutes': minutes,
     }
     try:
-        code = cli._cmd_native('claude', args + (['--auto'] if auto else []), launch=launch)
+        code = cli._cmd_native(provider, args + (['--auto'] if auto else []), launch=launch)
     except KeyboardInterrupt:
         sys.stderr.write('kw mission start: session interrupted\n')
         code = 130
+    if not spec['auto_check']:
+        if code:
+            sys.stderr.write('The mission is granted. To start the session again: %s\n' % relaunch)
+        return code
     if code:
-        sys.stderr.write('The mission is granted. To start the session again: %s\n' % relaunch)
-    return code
+        _emit_relaunch_guidance(repo, result['mission_dir'], result['grant_sha256'], relaunch,
+                                launch_id=launch_id, provider=provider, expected_code=code)
+        return code
+    try:
+        _reconcile_session_telemetry(result['mission_dir'], launch_id, provider, 0)
+        _validate_mission_live(repo, result['mission_dir'], result['grant_sha256'])
+        report = run_check(str(repo), result['mission_dir'])
+    except (d.Rejected, OSError, ValueError, KeyError, TypeError, RuntimeError, KeyboardInterrupt) as exc:
+        reason = str(exc) if isinstance(exc, d.Rejected) else type(exc).__name__
+        _emit_check_failure(exc, reason, as_json=False)
+        _emit_relaunch_guidance(repo, result['mission_dir'], result['grant_sha256'], relaunch,
+                                launch_id=launch_id, provider=provider, expected_code=0)
+        return 2
+    _emit_post_session_outcome(report, repo, result['mission_dir'], result['grant_sha256'], relaunch,
+                               launch_id=launch_id, provider=provider)
+    return 0 if report['status'] == 'PASS' else 2
+
+
+_launch_claude = lambda values, hours, project, effective: _launch_native('claude', values, hours, project, effective)
 
 
 def _candidate_files(repo, paths):
@@ -1467,7 +1681,10 @@ def create_bundle(repo, directory):
         'ignored_since_baseline_not_in_diff': hidden,
         'check': check, 'budget_enforcement': 'NOT_ENFORCED', 'assurance': m.ASSURANCE,
     }
-    objective = gate1['mission'].rsplit(LOCAL_CHECKS_BINDING, 1)[0].replace(AUTO_MARKER, '')
+    objective = gate1['mission'].rsplit(LOCAL_CHECKS_BINDING, 1)[0]
+    for marker in AUTO_MARKERS.values():
+        objective = objective.replace(marker, '')
+    objective = objective.rsplit(BRIEF_BINDING, 1)[0]
     objective = objective.rsplit(protect.AGENT_BINDING, 1)[0]
     example = {'contract': REVIEW_CONTRACT, 'candidate_tree': tree, 'diff_sha256': manifest['diff_sha256'],
                'verdict': '|'.join(_VERDICTS), 'findings': [{'severity': 'P1|P2|P3', 'path': '', 'summary': ''}]}
@@ -1602,8 +1819,9 @@ def start_main(argv):
         d.require(values['--check'] or project is None, 'USAGE')
         hours = mr._hours(values.get('--hours'), 72)
         if '--launch' in values:
-            d.require(values['--launch'] == 'claude' and not as_json, 'USAGE')
-            return _launch_claude(values, hours, project, effective)
+            provider = values['--launch']
+            d.require(provider in _LAUNCH_PROVIDERS and not as_json, 'USAGE')
+            return _launch_native(provider, values, hours, project, effective)
         d.require(not any(k in values for k in ('--auto', '--allow-commit', '--minutes', '--context', '--mcp')),
                   'USAGE')
         res = start_local_mission(

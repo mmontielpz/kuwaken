@@ -1392,6 +1392,67 @@ class CliSourceGuards(unittest.TestCase):
         for marker in ('ai-sdlc-lite-result/1', 'out_of_scope_modification', 'allowed_paths'):
             self.assertNotIn(marker, text)
 
+    def test_agy_help_and_auto_probe_strip_credentials(self):
+        from kuwaken import cli
+        code, out, err = run_cli('agy', '--help')
+        self.assertEqual(code, 0, err.decode())
+        self.assertIn('[--auto]', out.decode())
+        self.assertNotIn('--scoped-tools', out.decode())
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / 'agy'
+            seen_env = Path(tmp) / 'env.json'
+            probe.write_text(
+                '#!%s -B\nimport json, os, pathlib, sys\n'
+                'pathlib.Path(%r).write_text(json.dumps({k: os.environ.get(k) for k in '
+                '("GEMINI_API_KEY", "GOOGLE_API_KEY", "GH_TOKEN", "GITHUB_TOKEN")}))\n'
+                'target = sys.stderr if os.environ.get("PROBE_STDERR") else sys.stdout\n'
+                'target.write(os.environ["PROBE_HELP"])\n'
+                'sys.exit(int(os.environ.get("PROBE_RC", "0")))\n'
+                % (sys.executable, str(seen_env)),
+                encoding='utf-8')
+            probe.chmod(0o755)
+            good_help = (
+                'Usage of agy:\n'
+                '  --mode                          Set execution mode (accept-edits, auto, plan)\n'
+                '  --model                         Model for the current CLI session\n'
+            )
+            for use_stderr in ('', '1'):
+                with self.subTest(stderr=bool(use_stderr)), mock.patch.dict(
+                        os.environ, {'GEMINI_API_KEY': 'S1', 'GOOGLE_API_KEY': 'S2', 'GH_TOKEN': 'S3',
+                                     'GITHUB_TOKEN': 'S4', 'PROBE_HELP': good_help, 'PROBE_RC': '0',
+                                     'PROBE_STDERR': use_stderr}):
+                    self.assertTrue(cli._supports_auto(str(probe), 'agy'))
+                    self.assertEqual(json.loads(seen_env.read_text()),
+                                     {'GEMINI_API_KEY': None, 'GOOGLE_API_KEY': None, 'GH_TOKEN': None, 'GITHUB_TOKEN': None})
+            # OE-R01: fail-closed negative cases for --model, --mode-* prefixes, unrelated auto prose, and ambiguity.
+            negatives = {
+                'no auto in choices': '  --mode   Set execution mode (accept-edits, plan)\n',
+                'model only': '  --model  Select model (auto, fast)\n',
+                'model before mode without auto': (
+                    '  --model  Select model (auto, fast)\n'
+                    '  --mode   Set execution mode (accept-edits, plan)\n'
+                ),
+                'mode-prefixed option': '  --mode-preset  Preset (auto, manual)\n  --mode-auto  Enable auto\n',
+                'unrelated auto prose': (
+                    '  --mode   Set execution mode (accept-edits, plan); auto-selects default\n'
+                ),
+                'auto substring in choice': '  --mode   Set execution mode (accept-edits, auto-approve, plan)\n',
+                'prose parenthetical': '  --mode   Set execution mode (automatically chosen)\n',
+                'duplicate mode options': (
+                    '  --mode   Set execution mode (accept-edits, auto, plan)\n'
+                    '  --mode   Legacy mode (accept-edits, plan)\n'
+                ),
+                'multiple choice lists': (
+                    '  --mode   Set execution mode (accept-edits, plan) or (auto, manual)\n'
+                ),
+                'empty help': '',
+            }
+            for label, text in negatives.items():
+                with self.subTest(label), mock.patch.dict(os.environ, {'PROBE_HELP': text, 'PROBE_RC': '0'}):
+                    self.assertFalse(cli._supports_auto(str(probe), 'agy'), label)
+            with mock.patch.dict(os.environ, {'PROBE_HELP': good_help, 'PROBE_RC': '1'}):
+                self.assertFalse(cli._supports_auto(str(probe), 'agy'))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -216,7 +216,7 @@ def _valid_default(name, value):
     from . import mission_run as mr
 
     if name == 'agent':
-        return value == 'claude'
+        return value in ('claude', 'agy')
     if name == 'permissionmode':
         return value in ('manual', 'auto')
     if name == 'minutes':
