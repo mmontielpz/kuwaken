@@ -22,7 +22,7 @@ from . import _ui
 ROOT = framework_root()
 USAGE = ('usage: kw init [--dry-run] [--json]\n'
          '       kw init --repo PATH [--target agents|claude-code] [--dry-run | --apply | --check | --upgrade [--dry-run] | --uninstall [--dry-run]]\n'
-         '       kw init [--repo PATH] [--show-defaults] [--set-agent claude] [--set-permission-mode manual|auto]\n'
+         '       kw init [--repo PATH] [--show-defaults] [--set-agent claude|agy] [--set-permission-mode manual|auto]\n'
          '               [--set-check CMD ...] [--set-artifact PATTERN ...] [--set-minutes N] [--unset NAME|all ...]\n'
          'The last form only shows or changes mission preferences in .git/config; a --set replaces that setting.\n'
          'Without --repo, initialize or safely upgrade intact KUWAKEN bundles in the current repository using providers on PATH; --dry-run previews, --json emits JSON.\n'

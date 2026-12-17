@@ -43,6 +43,10 @@ NATIVE_MODE_ARGS = {
     'claude': {'observe': ('--permission-mode', 'plan'), 'implement': ('--permission-mode', 'manual')},
     'agy': {'observe': ('--mode', 'plan'), 'implement': ()},
 }
+NATIVE_AUTO_ARGS = {
+    'claude': ('--permission-mode', 'auto'),
+    'agy': ('--mode', 'auto'),
+}
 CLAUDE_DENIED = ('Bash(git push:*)', 'Bash(git commit:*)', 'Bash(gh pr:*)')
 SKILL_SOURCE = '.agents/skills/kuwaken/SKILL.md'
 COPILOT_CONTEXT_FILES = ('AGENTS.md', SKILL_SOURCE)
@@ -608,9 +612,9 @@ def _derive_native_mode_profile(provider, repo_path, mode, allowed_paths, grant_
         return None, 'unsupported option for %s' % provider
     if scoped_tools and (provider != 'claude' or mode != 'implement'):
         return None, '--scoped-tools is supported only for Claude Code in implement mode'
-    if auto and (provider != 'claude' or mode != 'implement'):
-        return None, '--auto is supported only for Claude Code in implement mode'
-    args = ['--permission-mode', 'auto'] if auto else list(NATIVE_MODE_ARGS[provider][mode])
+    if auto and (provider not in NATIVE_AUTO_ARGS or mode != 'implement'):
+        return None, '--auto is supported only for Claude Code or AGY in implement mode'
+    args = list(NATIVE_AUTO_ARGS[provider]) if auto else list(NATIVE_MODE_ARGS[provider][mode])
     limitations = [
         'assurance is POLICY_ONLY; no global provider configuration is read or modified',
         'the provider applies its own permission prompts and settings; writes are not confined to the grant',
@@ -801,8 +805,8 @@ def derive_profile(provider, repo, mode='observe', allowed_paths=(), grant_sha25
         copilot_context, err = _copilot_context(repo_path)
         if err:
             return None, err
-    if auto and provider not in NATIVE_MODE_ARGS:
-        return None, '--auto is supported only for Claude Code in implement mode'
+    if auto and provider not in NATIVE_AUTO_ARGS:
+        return None, '--auto is supported only for Claude Code or AGY in implement mode'
     write_targets = []
     if mode == 'implement':
         write_targets, err = _validate_write_targets(repo_path, allowed_paths, grant_sha256)

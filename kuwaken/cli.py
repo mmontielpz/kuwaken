@@ -914,9 +914,9 @@ def _resolve_profile(provider, args, allow_mode_and_format=False):
 
     if auto:
         from kuwaken import check as kw_check
-        if grant_data is None or not kw_check.auto_authorized(grant_data['mission']):
-            return None, None, None, None, ('AUTO_MODE_NOT_AUTHORIZED: Gate 1 did not authorize Auto Mode '
-                                            '(see `kw mission start --launch claude --auto`)')
+        if grant_data is None or not kw_check.auto_authorized(grant_data['mission'], provider):
+            return None, None, None, None, ('AUTO_MODE_NOT_AUTHORIZED: Gate 1 did not authorize Auto Mode for %s '
+                                            '(see `kw mission start --launch %s --auto`)' % (provider, provider))
 
     existing_mission = mission_dir if (mission_dir is not None and mission_dir.is_dir()) else None
     kuwaken_bin = _resolve_kuwaken_bin()
@@ -1126,15 +1126,71 @@ def _confirm_launch(provider, repo, profile, kuwaken_bin):
         held._live()
 
 
-def _supports_auto(exe):
-    """True only when the installed Claude Code itself lists `auto` among its --permission-mode choices."""
-    env = {k: v for k, v in os.environ.items() if k not in NATIVE_DROPPED_CREDENTIALS['claude']}
+def _agy_mode_choices(help_text):
+    """Return declared choices for the exact `--mode` option in AGY help output, or None if absent/ambiguous."""
+    lines = help_text.splitlines()
+    blocks = []
+    index = 0
+    while index < len(lines):
+        match = re.match(r'^([ \t]+)--mode(?=[ \t]|$)(.*)$', lines[index])
+        if match:
+            indent = len(match.group(1))
+            parts = [match.group(2)]
+            index += 1
+            while index < len(lines):
+                nxt = lines[index]
+                if not nxt.strip() or re.match(r'^[ \t]+-', nxt) or (len(nxt) - len(nxt.lstrip(' \t'))) <= indent:
+                    break
+                parts.append(nxt.strip())
+                index += 1
+            blocks.append(' '.join(part.strip() for part in parts if part.strip()))
+            continue
+        index += 1
+    if len(blocks) != 1:
+        return None
+    choice_lists = []
+    for group in re.findall(r'\(([^()]+)\)', blocks[0]):
+        cleaned = re.sub(r'^\s*choices\s*:\s*', '', group, flags=re.IGNORECASE)
+        has_comma, has_pipe = ',' in cleaned, '|' in cleaned
+        if has_comma == has_pipe:  # require exactly one list delimiter (not prose or mixed punctuation)
+            continue
+        sep = ',' if has_comma else '|'
+        tokens = []
+        valid = True
+        for raw in cleaned.split(sep):
+            item = raw.strip()
+            if len(item) >= 2 and item[0] == item[-1] and item[0] in ('"', "'"):
+                item = item[1:-1]
+            if not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', item):
+                valid = False
+                break
+            tokens.append(item)
+        if valid and len(tokens) >= 2:
+            choice_lists.append(tokens)
+    return choice_lists[0] if len(choice_lists) == 1 else None
+
+
+def _supports_auto(exe, provider='claude'):
+    """True only when the installed native CLI itself lists `auto` among its mode choices."""
+    env = {k: v for k, v in os.environ.items() if k not in NATIVE_DROPPED_CREDENTIALS.get(provider, ())}
     try:
         out = subprocess.run([exe, '--help'], capture_output=True, text=True, timeout=20, env=env)
     except (OSError, subprocess.SubprocessError, UnicodeError):
         return False
-    _, found, after = out.stdout.partition('--permission-mode <mode>')
-    return bool(found) and '"auto"' in after.split('\n  --', 1)[0]
+    if out.returncode != 0:
+        return False
+    if provider == 'claude':
+        _, found, after = out.stdout.partition('--permission-mode <mode>')
+        return bool(found) and '"auto"' in after.split('\n  --', 1)[0]
+    if provider == 'agy':
+        # Go-based CLIs (including agy) print --help to stderr; accept exactly one unambiguous --mode declaration.
+        mode_streams = [stream for stream in (out.stdout, out.stderr)
+                        if re.search(r'(?m)^[ \t]+--mode(?=[ \t]|$)', stream)]
+        if len(mode_streams) != 1:
+            return False
+        choices = _agy_mode_choices(mode_streams[0])
+        return choices is not None and 'auto' in choices
+    return False
 
 
 def _native_invocation(provider, exe, repo, profile, kuwaken_bin, mode_args=()):
@@ -1188,6 +1244,8 @@ def _cmd_native(provider, rest, launch=None):
     if rest and rest[0] in ('-h', '--help', 'help'):
         if provider == 'claude':
             flags = '[--mode observe|implement] [--auto] [--scoped-tools] [--verbose]'
+        elif provider == 'agy':
+            flags = '[--mode observe|implement] [--auto] [--verbose]'
         elif moded:
             flags = '[--mode observe|implement] [--verbose]'
         else:
@@ -1227,7 +1285,7 @@ def _cmd_native(provider, rest, launch=None):
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         _err('kw %s: BLOCKED: interactive terminal required' % provider)
         return 2
-    if profile.get('auto') and not _supports_auto(exe):
+    if profile.get('auto') and not _supports_auto(exe, provider):
         _err('kw %s: BLOCKED: AUTO_MODE_UNSUPPORTED: the installed CLI does not list the auto permission mode' % provider)
         return 2
     if codex:
@@ -1238,16 +1296,19 @@ def _cmd_native(provider, rest, launch=None):
         version = _probe_copilot_version(exe)
     try:
         from kuwaken import check as kw_check
-        # Claude gets the verified brief as its first prompt: at first launch, and again when the mission is restarted.
+        # Native mode providers get the verified brief as their first prompt: at first launch and on restart.
         prompt, resent = None, None
         if launch is not None:
             prompt, _ = kw_check.brief_prompt(repo, profile['mission_dir'], launch['brief_sha256'])
-        elif provider == 'claude' and profile['mode'] == 'implement':
+        elif provider in adapters.NATIVE_MODE_ARGS and profile['mode'] == 'implement':
             prompt, resent = kw_check.brief_prompt(repo, profile['mission_dir'])
-        # The prompt goes first, before any list-style flag that would otherwise swallow it.
-        mode_args = () if prompt is None else (prompt,)
-        if launch is not None:
-            mode_args += ('--session-id', launch['session_id'])
+        if provider == 'agy':
+            mode_args = () if prompt is None else ('--prompt-interactive', prompt)
+        else:
+            # The prompt goes first, before any list-style flag that would otherwise swallow it.
+            mode_args = () if prompt is None else (prompt,)
+            if launch is not None:
+                mode_args += ('--session-id', launch['session_id'])
         argv, env = _native_invocation(provider, exe, repo, profile, kuwaken_bin, mode_args)
         if prompt is not None:
             kw_check.require_argument_room(argv, env)
@@ -1271,9 +1332,13 @@ def _cmd_native(provider, rest, launch=None):
         usage_before = _usage_fingerprint(profile.get('usage_file'))
         obs_token = kw_check.begin_session_observation(provider)
         mode_args_now = profile['args']
-        requested = (mode_args_now[mode_args_now.index('--permission-mode') + 1]
-                     if provider == 'claude' and '--permission-mode' in mode_args_now else 'provider-default')
-        if provider == 'claude':
+        if provider == 'claude' and '--permission-mode' in mode_args_now:
+            requested = mode_args_now[mode_args_now.index('--permission-mode') + 1]
+        elif provider == 'agy' and '--mode' in mode_args_now:
+            requested = mode_args_now[mode_args_now.index('--mode') + 1]
+        else:
+            requested = 'provider-default'
+        if provider in adapters.NATIVE_MODE_ARGS:
             _err('permission-mode: requested=%s effective=UNKNOWN' % requested)
         # Recorded before admission, so nothing comes between the admission checks and the start of the session.
         launch_id = kw_check.record_session_start(

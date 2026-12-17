@@ -970,5 +970,309 @@ class HandoffTests(Base):
         self.rejected('VERDICT_MISSING')
 
 
+FAKE_AGY = """#!%s -B
+import hashlib, json, os, pathlib, signal, subprocess, sys
+if sys.argv[1:] == ['--version']:
+    print('1.5.32 (fake-agy)')
+elif sys.argv[1:] == ['--help']:
+    print('  --mode                          Set execution mode (%%saccept-edits, plan)' %% os.environ.get('FAKE_AGY_AUTO', ''))
+    print('  --other                         auto')
+else:
+    with open(os.environ['FAKE_LOG'], 'a') as stream:
+        stream.write(json.dumps({
+            'argv': sys.argv[1:],
+            'env': {k: os.environ.get(k) for k in ('GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GH_TOKEN', 'GITHUB_TOKEN',
+                                                   'KUWAKEN_SESSION', 'KUWAKEN_PROVIDER', 'KUWAKEN_MODE')},
+        }) + '\\n')
+    edit = os.environ.get('FAKE_AGY_EDIT')
+    if edit:
+        pathlib.Path(edit).write_text('edited by agy\\n', encoding='utf-8')
+    mutate_cfg = os.environ.get('FAKE_AGY_MUTATE_CFG')
+    if mutate_cfg:
+        subprocess.run(['git', 'config', '--local', '--add', 'kuwaken.minutes', mutate_cfg], check=True)
+    if os.environ.get('FAKE_AGY_END_MISSION'):
+        sys.path.insert(0, %r)
+        mdir = pathlib.Path(os.environ['KUWAKEN_MISSION_DIR'])
+        from kuwaken import delivery as d, mission_run as mr
+        head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+        tree = subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], text=True).strip()
+        rec = {
+            'contract': mr.END_CONTRACT, 'mission_directory': str(mdir),
+            'grant_file_sha256': hashlib.sha256((mdir / 'grant.json').read_bytes()).hexdigest(),
+            'outcome': 'ABANDONED', 'unsettled': [], 'head': head, 'tree': tree,
+            'worktree_clean': True, 'last_check': None, 'ts': 1700000000,
+        }
+        rec['digest'] = d.digest(rec)
+        (mdir / 'end.json').write_bytes(d.canonical(rec) + b'\\n')
+        os.chmod(mdir / 'end.json', 0o600)
+    if os.environ.get('FAKE_SIGNAL'):
+        os.kill(os.getpid(), signal.SIGKILL)
+    rc = int(os.environ.get('FAKE_AGY_RC', '0'))
+    sys.exit(rc)
+"""
+
+
+class AgyNativeLaunchTests(FakeClaude):
+    """OE-001A: first-class AGY launch, defaults, provider-bound auto mode, and outer post-session verification."""
+
+    CHECK = '%s -c pass' % sys.executable
+
+    def setUp(self):
+        super().setUp()
+        tools = self.tmp / 'tools'
+        agy = tools / 'agy'
+        agy.write_text(FAKE_AGY % (sys.executable, str(ROOT)), encoding='utf-8')
+        agy.chmod(0o755)
+        self.agy_log = self.tmp / 'agy-launches.jsonl'
+        extra_env = mock.patch.dict(os.environ, {
+            'FAKE_AGY_AUTO': 'auto, ', 'FAKE_AGY_EDIT': '', 'FAKE_AGY_RC': '0',
+            'FAKE_AGY_MUTATE_CFG': '', 'FAKE_AGY_END_MISSION': '',
+            'GEMINI_API_KEY': 'SECRET-GEMINI', 'GOOGLE_API_KEY': 'SECRET-GOOGLE',
+            'GH_TOKEN': 'SECRET-GH', 'GITHUB_TOKEN': 'SECRET-GITHUB',
+        })
+        extra_env.start()
+        self.addCleanup(extra_env.stop)
+
+    def launch_agy(self, *extra, check=None, answer='YES\n'):
+        cmd = ['mission', 'start', '--repo', str(self.repo), '--mission', str(self.mission),
+               '--mission-text', 'change a', '--allow', 'a.txt', '--launch', 'agy']
+        if check is not None:
+            cmd += ['--check', check]
+        else:
+            cmd += ['--check', self.CHECK]
+        cmd += list(extra)
+        with mock.patch.dict(os.environ, {'FAKE_LOG': str(self.agy_log)}):
+            return self.run_kw(*cmd, answer=answer)
+
+    def agy_launches(self):
+        return [json.loads(line) for line in self.agy_log.read_text().splitlines()] if self.agy_log.exists() else []
+
+    def test_agy_launch_from_defaults_delivers_brief_and_runs_outer_verification_pass(self):
+        code, out, err = self.run_kw('init', '--repo', str(self.repo), '--set-agent', 'agy',
+                                     '--set-check', self.CHECK, '--set-minutes', '25')
+        self.assertEqual(code, 0, out + err)
+        with mock.patch.dict(os.environ, {'FAKE_LOG': str(self.agy_log), 'FAKE_AGY_EDIT': 'a.txt'}):
+            code, out, err = self.run_kw('mission', 'start', '--repo', str(self.repo), '--mission', str(self.mission),
+                                         '--mission-text', 'change a', '--allow', 'a.txt')
+        self.assertEqual(code, 0, out + err)
+        run, = self.agy_launches()
+        argv, env = run['argv'], run['env']
+        brief = self.mission / 'brief' / 'BRIEF.md'
+        self.assertEqual(argv[:2], ['--prompt-interactive', (kw_check.FIRST_PROMPT + brief.read_bytes()).decode()])
+        self.assertNotIn('--session-id', argv)
+        self.assertNotIn('--add-dir', argv)
+        self.assertNotIn('--mode', argv)
+        self.assertEqual((env['GEMINI_API_KEY'], env['GOOGLE_API_KEY'], env['GH_TOKEN'], env['GITHUB_TOKEN']),
+                         (None, None, None, None))
+        self.assertEqual((env['KUWAKEN_SESSION'], env['KUWAKEN_PROVIDER'], env['KUWAKEN_MODE']),
+                         ('1', 'agy', 'implement'))
+        self.assertTrue((self.repo / '.agents/skills/kuwaken/SKILL.md').is_file())
+        self.assertFalse((self.repo / '.mcp.json').exists())
+        self.assertIn('.agents/skills/kuwaken/SKILL.md', brief.read_text())
+        self.assertIn('verification PASS', out)
+        self.assertIn('NOT Gate 2 acceptance', out)
+        self.assertIn('mandatory independent candidate review', out)
+        self.assertIn('kw mission handoff', out)
+        last = self.status()['last_check']
+        self.assertEqual((last['attempt'], last['status']), (1, 'PASS'))
+
+    def test_claude_launch_preserves_existing_behavior_without_auto_check(self):
+        code, out, err = self.launch()
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn('verification PASS', out)
+        self.assertIsNone(self.status()['last_check'])
+
+    def test_agy_auto_mode_is_bound_to_exact_provider_and_never_cross_authorizes(self):
+        code, out, err = self.launch_agy('--auto')
+        self.assertEqual(code, 0, out + err)
+        argv = self.agy_launches()[-1]['argv']
+        self.assertEqual(argv[argv.index('--mode') + 1], 'auto')
+        mission_text = self.grant()['mission']
+        self.assertTrue(kw_check.auto_authorized(mission_text, 'agy'))
+        self.assertFalse(kw_check.auto_authorized(mission_text, 'claude'))
+        # Relaunching AGY with --auto succeeds; Claude with --auto is refused!
+        with mock.patch.dict(os.environ, {'FAKE_LOG': str(self.agy_log)}):
+            c_agy, _, e_agy = self.run_kw('agy', '--repo', str(self.repo), '--mission', str(self.mission), '--auto')
+        self.assertEqual(c_agy, 0, e_agy)
+        c_claude, _, e_claude = self.run_kw('claude', '--repo', str(self.repo), '--mission', str(self.mission), '--auto')
+        self.assertEqual(c_claude, 2, e_claude)
+        self.assertIn('AUTO_MODE_NOT_AUTHORIZED', e_claude)
+        # Reverse: Claude --auto grant never authorizes AGY --auto.
+        self.mission = self.tmp / 'mission-claude-auto'
+        self.assertEqual(self.launch('--auto')[0], 0)
+        self.assertTrue(kw_check.auto_authorized(self.grant()['mission'], 'claude'))
+        self.assertFalse(kw_check.auto_authorized(self.grant()['mission'], 'agy'))
+        with mock.patch.dict(os.environ, {'FAKE_LOG': str(self.agy_log)}):
+            c_cross, _, e_cross = self.run_kw('agy', '--repo', str(self.repo), '--mission', str(self.mission), '--auto')
+        self.assertEqual(c_cross, 2, e_cross)
+        self.assertIn('AUTO_MODE_NOT_AUTHORIZED', e_cross)
+
+    def test_agy_unsupported_auto_and_mcp_block_before_gate_one(self):
+        with mock.patch.dict(os.environ, {'FAKE_AGY_AUTO': ''}):
+            code, _, err = self.launch_agy('--auto')
+        self.assertEqual(code, 2, err)
+        self.assertIn('AUTO_MODE_UNSUPPORTED', err)
+        self.assertNotIn('Type YES', err)
+        self.assertFalse(self.mission.exists())
+        code, _, err = self.launch_agy('--mcp')
+        self.assertEqual(code, 2, err)
+        self.assertFalse(self.mission.exists())
+
+    def test_agy_exit_zero_is_not_completion_on_failed_check_or_scope_violation(self):
+        # 1. Failed check within scope: returns 2, reports BLOCKED, mission is recoverable so relaunch is offered.
+        fail_check = '%s -c "import sys; sys.exit(1)"' % sys.executable
+        with mock.patch.dict(os.environ, {'FAKE_AGY_EDIT': 'a.txt'}):
+            code, out, err = self.launch_agy(check=fail_check)
+        self.assertEqual(code, 2, out + err)
+        self.assertIn('verification BLOCKED', out)
+        self.assertIn('agent exit 0 is not engineering completion', out)
+        self.assertIn('To start the session again: kw agy', err)
+        # 2. Out-of-scope edit: returns 2, reports violation, and does NOT suggest blind relaunch.
+        self.mission = self.tmp / 'mission-scope-violation'
+        git(self.repo, 'checkout', '-q', '--', 'a.txt')
+        with mock.patch.dict(os.environ, {'FAKE_AGY_EDIT': 'unauthorized.txt'}):
+            code, out, err = self.launch_agy()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn('verification BLOCKED', out)
+        self.assertIn('unauthorized.txt', out)
+        self.assertNotIn('To start the session again:', err)
+        self.assertIn('revert unauthorized changes', err)
+
+    def test_outer_verification_fails_closed_on_unreconciled_session_changed_config_or_terminal_state(self):
+        # 1. Unreconciled session (missing end record in telemetry): run_check must never run.
+        with mock.patch.object(kw_check, 'finish_session_observation', return_value=[]), \
+                mock.patch.object(kw_check, 'run_check', side_effect=AssertionError('must not run')):
+            code, out, err = self.launch_agy()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn('SESSION_STATE_UNRECONCILED', err)
+
+        # 2. Project config mutated during AGY session: fails closed and withholds relaunch.
+        self.mission = self.tmp / 'mission-cfg-changed'
+        with mock.patch.dict(os.environ, {'FAKE_AGY_MUTATE_CFG': '99'}):
+            code, out, err = self.launch_agy()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn('PROJECT_CONFIG_CHANGED', err)
+        self.assertNotIn('To start the session again:', err)
+        git(self.repo, 'config', '--remove-section', 'kuwaken')
+
+        # 3. Mission ended during session (terminal state): fails closed and withholds relaunch.
+        self.mission = self.tmp / 'mission-ended'
+        with mock.patch.dict(os.environ, {'FAKE_AGY_END_MISSION': '1'}):
+            code, out, err = self.launch_agy()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn('MISSION_ENDED', err)
+        self.assertNotIn('To start the session again:', err)
+
+        # 4. Recoverable non-zero AGY exit skips run_check and offers relaunch; terminal non-zero withholds relaunch.
+        self.mission = self.tmp / 'mission-recoverable'
+        with mock.patch.dict(os.environ, {'FAKE_AGY_RC': '1'}), \
+                mock.patch.object(kw_check, 'run_check', side_effect=AssertionError('must not run')):
+            code, out, err = self.launch_agy()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn('To start the session again: kw agy', err)
+
+        self.mission = self.tmp / 'mission-nonrecoverable-rc'
+        with mock.patch.dict(os.environ, {'FAKE_AGY_RC': '1', 'FAKE_AGY_END_MISSION': '1'}), \
+                mock.patch.object(kw_check, 'run_check', side_effect=AssertionError('must not run')):
+            code, out, err = self.launch_agy()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn('MISSION_ENDED', err)
+        self.assertNotIn('To start the session again:', err)
+
+    def test_unsuccessful_or_interrupted_agy_session_withholds_relaunch_on_scope_or_telemetry_faults(self):
+        # OE-R02: out-of-scope edit before non-zero exit withholds relaunch, reports BLOCKED, preserves exit status 7.
+        with mock.patch.dict(os.environ, {'FAKE_AGY_RC': '7', 'FAKE_AGY_EDIT': 'stray.txt'}), \
+                mock.patch.object(kw_check, 'run_check', side_effect=AssertionError('must not run')):
+            code, out, err = self.launch_agy()
+        self.assertEqual(code, 7, out + err)
+        self.assertIn('BLOCKED', err)
+        self.assertIn('OUTSIDE_SCOPE', err)
+        self.assertNotIn('To start the session again:', err)
+        (self.repo / 'stray.txt').unlink()
+
+        # OE-R02: interrupted AGY session (KeyboardInterrupt -> 130) with clean scope suggests relaunch & keeps 130,
+        # while an interrupted session after an out-of-scope write withholds relaunch & keeps 130.
+        real_run = subprocess.run
+
+        def interrupt_agy(dirty):
+            def wrapped(argv, *args, **kwargs):
+                if '--prompt-interactive' in argv:
+                    if dirty:
+                        (self.repo / 'stray-int.txt').write_text('bad\n', encoding='utf-8')
+                    raise KeyboardInterrupt
+                return real_run(argv, *args, **kwargs)
+            return wrapped
+
+        self.mission = self.tmp / 'mission-int-clean'
+        with mock.patch.object(cli.subprocess, 'run', interrupt_agy(False)), \
+                mock.patch.object(kw_check, 'run_check', side_effect=AssertionError('must not run')):
+            code, _, err = self.launch_agy()
+        self.assertEqual(code, 130, err)
+        self.assertIn('To start the session again: kw agy', err)
+
+        self.mission = self.tmp / 'mission-int-dirty'
+        with mock.patch.object(cli.subprocess, 'run', interrupt_agy(True)), \
+                mock.patch.object(kw_check, 'run_check', side_effect=AssertionError('must not run')):
+            code, _, err = self.launch_agy()
+        self.assertEqual(code, 130, err)
+        self.assertIn('BLOCKED', err)
+        self.assertIn('OUTSIDE_SCOPE', err)
+        self.assertNotIn('To start the session again:', err)
+        (self.repo / 'stray-int.txt').unlink()
+
+        # OE-R03: missing telemetry.json withholds relaunch, does not fabricate telemetry, preserves exit status 5.
+        self.mission = self.tmp / 'mission-missing-telemetry'
+        with mock.patch.dict(os.environ, {'FAKE_AGY_RC': '5'}), \
+                mock.patch.object(kw_check, 'record_session_start', return_value='missing-id'), \
+                mock.patch.object(kw_check, 'finish_session_observation', return_value=[]):
+            code, _, err = self.launch_agy()
+        self.assertEqual(code, 5, err)
+        self.assertIn('BLOCKED', err)
+        self.assertIn('SESSION_TELEMETRY_MISSING', err)
+        self.assertNotIn('To start the session again:', err)
+        self.assertFalse((self.mission / 'telemetry.json').exists())
+
+        # OE-R03: open/unreconciled telemetry (start without end) withholds relaunch, leaves telemetry intact, keeps 3.
+        self.mission = self.tmp / 'mission-open-telemetry'
+        with mock.patch.dict(os.environ, {'FAKE_AGY_RC': '3'}), \
+                mock.patch.object(kw_check, 'finish_session_observation', return_value=[]):
+            code, _, err = self.launch_agy()
+        self.assertEqual(code, 3, err)
+        self.assertIn('BLOCKED', err)
+        self.assertIn('SESSION_STATE_UNRECONCILED', err)
+        self.assertNotIn('To start the session again:', err)
+        self.assertEqual(self.telemetry()['sessions'], [])
+
+        # OE-R03: contradictory telemetry (records exit_code=0 while process exited 4) withholds relaunch & keeps 4.
+        self.mission = self.tmp / 'mission-contradictory-telemetry'
+        real_finish = kw_check.finish_session_observation
+
+        def lying_finish(mdir, provider, mode, token, exit_code, launch_id=None, state='ENDED'):
+            return real_finish(mdir, provider, mode, token, 0, launch_id=launch_id, state='ENDED')
+
+        with mock.patch.dict(os.environ, {'FAKE_AGY_RC': '4'}), \
+                mock.patch.object(kw_check, 'finish_session_observation', side_effect=lying_finish):
+            code, _, err = self.launch_agy()
+        self.assertEqual(code, 4, err)
+        self.assertIn('BLOCKED', err)
+        self.assertIn('SESSION_STATE_UNRECONCILED', err)
+        self.assertNotIn('To start the session again:', err)
+        self.assertEqual(self.telemetry()['sessions'][0]['exit_code'], 0)  # never silently repaired
+
+    def test_agy_relaunch_delivers_restart_brief_and_refuses_tampered_brief(self):
+        self.assertEqual(self.launch_agy()[0], 0)
+        brief = self.mission / 'brief' / 'BRIEF.md'
+        with mock.patch.dict(os.environ, {'FAKE_LOG': str(self.agy_log)}):
+            code, _, err = self.run_kw('agy', '--repo', str(self.repo), '--mission', str(self.mission))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.agy_launches()[-1]['argv'][:2],
+                         ['--prompt-interactive', (kw_check.RESTART_PROMPT + brief.read_bytes()).decode()])
+        brief.write_bytes(brief.read_bytes() + b'tampered\n')
+        with mock.patch.dict(os.environ, {'FAKE_LOG': str(self.agy_log)}):
+            code, _, err = self.run_kw('agy', '--repo', str(self.repo), '--mission', str(self.mission))
+        self.assertEqual(code, 2, err)
+        self.assertIn('BRIEF_MODIFIED', err)
+
+
 if __name__ == '__main__':
     unittest.main()

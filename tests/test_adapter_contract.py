@@ -1855,6 +1855,25 @@ class ClaudeAgyLauncherTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception, 'USAGE'):
             mission_run._guided(self.repo, self.state / 'm', {'--provider': 'claude'}, 1)
 
+    def test_agy_auto_mode_profile_and_scoped_tools_refusal(self):
+        directory = self._mission()
+        from kuwaken import mission
+        with mission.Mission(self.repo, directory) as held:
+            grant = held.grant
+        profile, err = adapters.derive_profile('agy', self.repo, mode='implement', grant=grant,
+                                               mission_dir=directory, auto=True)
+        self.assertIsNone(err)
+        self.assertEqual(profile['args'], ['--mode', 'auto'])
+        self.assertTrue(profile['auto'])
+        _, err = adapters.derive_profile('agy', self.repo, mode='observe', mission_dir=directory, auto=True)
+        self.assertIn('--auto is supported only', err)
+        _, err = adapters.derive_profile('agy', self.repo, mode='implement', grant=grant,
+                                         mission_dir=directory, scoped_tools=True)
+        self.assertIn('--scoped-tools is supported only for Claude Code', err)
+        _, err = adapters.derive_profile('codex', self.repo, mode='implement', grant=grant,
+                                         mission_dir=directory, auto=True)
+        self.assertIn('--auto is supported only', err)
+
 
 if __name__ == '__main__':
     unittest.main()
