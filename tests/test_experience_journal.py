@@ -33,7 +33,7 @@ def code_of(callable_, *args, **kwargs):
 
 class JournalCase(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='ai-sdlc-exp-')
+        self.temp = sup.journal_tempdir(prefix='ai-sdlc-exp-')
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name)
         self.journal = self.base / 'journal.jsonl'
@@ -719,7 +719,7 @@ class SpecialFileValidation(unittest.TestCase):
     so a regression fails the test instead of hanging it (no mocks here: the real CLI is exercised)."""
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='ai-sdlc-exp-')
+        self.temp = sup.journal_tempdir(prefix='ai-sdlc-exp-')
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name)
 
@@ -793,6 +793,70 @@ class PrivacyCanaries(JournalCase):
         for line in data.split(b'\n')[:-1]:
             keys.update(json.loads(line))
         self.assertEqual(keys, set(ev.TOP_REQUIRED))
+
+
+class TempRootSelection(unittest.TestCase):
+    """Hardened temporary-root selection avoids `.git` ancestors and symlinked temp roots without weakening checks."""
+
+    def setUp(self):
+        self.sandbox = sup.journal_tempdir(prefix='ai-sdlc-root-test-')
+        self.addCleanup(self.sandbox.cleanup)
+        self.root = Path(self.sandbox.name)
+
+    def test_skips_tmpdir_with_git_ancestor_and_selects_clean_root(self):
+        dirty = self.root / 'repo'
+        (dirty / '.git').mkdir(parents=True)
+        sub = dirty / 'tmp'
+        sub.mkdir()
+        with mock.patch.dict(os.environ, {'TMPDIR': str(sub)}), mock.patch.object(tempfile, 'tempdir', None):
+            with sup.journal_tempdir(prefix='ai-sdlc-exp-clean-') as chosen:
+                chosen_path = Path(chosen)
+                self.assertEqual(sup.git_ancestors(chosen_path), [])
+                self.assertFalse(sup._has_symlink_component(chosen_path))
+                self.assertNotIn(dirty, chosen_path.parents)
+                event = jr.append_event(str(chosen_path / 'journal.jsonl'), sup.sample('check.operator_run'),
+                                        clock=sup.clock)
+                self.assertEqual(event['seq'], 1)
+                self.assertEqual(jr.validate_journal(str(chosen_path / 'journal.jsonl')).count, 1)
+
+    def test_resolves_symlinked_tmpdir_to_canonical_root(self):
+        real = self.root / 'real-tmp'
+        real.mkdir()
+        link = self.root / 'link-tmp'
+        link.symlink_to(real, target_is_directory=True)
+        with mock.patch.dict(os.environ, {'TMPDIR': str(link)}), mock.patch.object(tempfile, 'tempdir', None):
+            with sup.journal_tempdir(prefix='ai-sdlc-exp-sym-') as chosen:
+                chosen_path = Path(chosen)
+                self.assertEqual(chosen_path.parent, real)
+                self.assertFalse(sup._has_symlink_component(chosen_path))
+                self.assertEqual(sup.git_ancestors(chosen_path), [])
+                event = jr.append_event(str(chosen_path / 'journal.jsonl'), sup.sample('check.operator_run'),
+                                        clock=sup.clock)
+                self.assertEqual(event['seq'], 1)
+
+    def test_rejects_symlink_pointing_into_git_repo(self):
+        dirty = self.root / 'linked-repo'
+        (dirty / '.git').mkdir(parents=True)
+        sub = dirty / 'tmp'
+        sub.mkdir()
+        link = self.root / 'link-to-repo'
+        link.symlink_to(sub, target_is_directory=True)
+        with mock.patch.dict(os.environ, {'TMPDIR': str(link)}), mock.patch.object(tempfile, 'tempdir', None):
+            with sup.journal_tempdir(prefix='ai-sdlc-exp-linked-') as chosen:
+                chosen_path = Path(chosen)
+                self.assertEqual(sup.git_ancestors(chosen_path), [])
+                self.assertNotIn(dirty, chosen_path.parents)
+                event = jr.append_event(str(chosen_path / 'journal.jsonl'), sup.sample('check.operator_run'),
+                                        clock=sup.clock)
+                self.assertEqual(event['seq'], 1)
+
+    def test_fails_closed_when_no_clean_candidate_exists(self):
+        dirty = self.root / 'only-repo'
+        (dirty / '.git').mkdir(parents=True)
+        sub = dirty / 'tmp'
+        sub.mkdir()
+        with self.assertRaises(RuntimeError):
+            sup.journal_tempdir(prefix='ai-sdlc-exp-fail-', candidates=[sub, self.root / 'missing'])
 
 
 if __name__ == '__main__':

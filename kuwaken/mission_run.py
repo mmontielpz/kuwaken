@@ -1810,7 +1810,7 @@ def _scope_command(action, repo, directory, **files):
     # Use the invoking installation's verifier, never an executable from the worker checkout.
     from .cli import VERIFIER
 
-    argv = [sys.executable, '-I', str(VERIFIER), action, '--repo', str(repo)]
+    argv = [sys.executable, '-I', '-B', str(VERIFIER), action, '--repo', str(repo)]
     for flag, path in files.items():
         argv += ['--' + flag.replace('_', '-'), str(path)]
     done = subprocess.run(argv, cwd=directory, stdin=subprocess.DEVNULL, capture_output=True,
@@ -2402,8 +2402,9 @@ def _create_verify_runner(repo, directory, captured, verification):
     pinned_env = _sanitized_verify_env(trusted_path)
     kuwaken_root = str(Path(__file__).resolve().parents[1])
     script = (
-        f'#!{interp} -I\n'
+        f'#!{interp} -IB\n'
         'import os, sys\n'
+        'sys.dont_write_bytecode = True\n'
         'if len(sys.argv) != 1:\n'
         '    sys.stderr.write("verify-runner: unauthorized arguments rejected\\n")\n'
         '    sys.exit(2)\n'

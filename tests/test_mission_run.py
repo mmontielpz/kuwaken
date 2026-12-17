@@ -2783,8 +2783,12 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual((code, result['reasons']), (2, ['APPROVAL_REQUIRED']), result)
         mdir = run.default_directory(target, 'feature/test')
         runner = mdir / 'verify-runner'
-        first_line = runner.read_text(encoding='utf-8').splitlines()[0]
-        self.assertTrue(first_line.startswith('#!') and first_line.endswith(' -I'), first_line)
+        runner_text = runner.read_text(encoding='utf-8')
+        first_line = runner_text.splitlines()[0]
+        self.assertTrue(first_line.startswith('#!') and first_line.endswith(' -IB'), first_line)
+        self.assertIn('sys.dont_write_bytecode = True', runner_text)
+        self.assertLess(runner_text.index('sys.dont_write_bytecode = True'),
+                        runner_text.index('from kuwaken import mission_run'))
         self.assertIn('shell(%s)' % runner, seen_argv)
         self.assertNotIn('shell(%s:*)' % runner, seen_argv)
         self.assertFalse(any(a.startswith('shell(python') for a in seen_argv))
@@ -3013,6 +3017,57 @@ class LifecycleTests(unittest.TestCase):
                                        provider='copilot')
         tamp_ev = d.load(tamp_dir / 'evidence' / 'guided-worker.json')
         self.assertEqual(tamp_ev['verify_runner_integrity'], 'TAMPERED')
+
+    def test_verify_runner_writes_no_repo_bytecode_and_preserves_isolated_mode(self):
+        self.git('restore', '--', 'a.txt')
+        self.git('branch', '-m', 'master')
+        self._add_context_to_repo()
+        base = self.git('rev-parse', 'HEAD').strip()
+        repo_root = Path(run.__file__).resolve().parents[1]
+
+        def repo_pycs():
+            found = set()
+            for folder in ('kuwaken', 'scripts'):
+                root = repo_root / folder
+                if root.exists():
+                    found.update(str(p.relative_to(repo_root)) for p in root.rglob('*.pyc'))
+            return found
+
+        before_pycs = repo_pycs()
+        target = Path(self.tmp.name) / 'pyc-repo'
+        mdir = Path(self.tmp.name) / 'pyc-mission'
+        mdir.mkdir(mode=0o700)
+        run._clone_checkout(self.repo, target, base, 'feature/pyc',
+                            self.request['repository'], run._source_metadata(self.repo)[1], 'PREPARE_BASELINE_MISMATCH')
+        check_cmd = '%s -c "import sys; print(\'RUNNER_CHECK_OK\', bool(sys.pycache_prefix))"' % sys.executable
+        with patch('sys.stdin', fx.io.StringIO('YES\n')), patch.object(sys.stdin, 'isatty', return_value=True), \
+                contextlib.redirect_stderr(fx.io.StringIO()):
+            cap, _ = run.grant(target, mdir, 'Bytecode check', ['a.txt'], ['ci-gate'], base='master',
+                               guided_checks={'security_checks': [], 'verification': [check_cmd]})
+        env_no_b = {k: v for k, v in os.environ.items() if k != 'PYTHONDONTWRITEBYTECODE'}
+        with patch.dict(os.environ, env_no_b, clear=True):
+            run._scope_command('baseline', target, mdir, out=mdir / 'baseline.json')
+        (mdir / 'baseline.json').chmod(0o600)
+        runner, _, _ = run._create_verify_runner(target, mdir, cap, [check_cmd])
+        script_text = runner.read_text(encoding='utf-8')
+        first_line = script_text.splitlines()[0]
+        self.assertTrue(first_line.startswith('#!') and first_line.endswith(' -IB'), first_line)
+        self.assertIn('sys.dont_write_bytecode = True', script_text)
+        self.assertLess(script_text.index('sys.dont_write_bytecode = True'),
+                        script_text.index('from kuwaken import mission_run'))
+
+        evil_dir = Path(self.tmp.name) / 'evil-isolated'
+        (evil_dir / 'kuwaken').mkdir(mode=0o700, parents=True)
+        (evil_dir / 'sitecustomize.py').write_text('print("EVIL_SITECUSTOMIZE_CANARY")\n', encoding='utf-8')
+        (evil_dir / 'kuwaken' / '__init__.py').write_text('print("EVIL_KUWAKEN_SHADOW_CANARY")\n', encoding='utf-8')
+        hostile_env = dict(env_no_b, PYTHONPATH=str(evil_dir), PYTHONUSERBASE=str(evil_dir))
+        done = subprocess.run([str(runner)], cwd=str(target), env=hostile_env, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('RUNNER_CHECK_OK True', done.stdout)
+        self.assertNotIn('EVIL_SITECUSTOMIZE_CANARY', done.stdout + done.stderr)
+        self.assertNotIn('EVIL_KUWAKEN_SHADOW_CANARY', done.stdout + done.stderr)
+        self.assertEqual(repo_pycs() - before_pycs, set())
+        self.assertFalse((mdir / '__pycache__').exists())
 
 
 class ReconciliationTests(unittest.TestCase):
