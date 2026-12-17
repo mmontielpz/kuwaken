@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -97,3 +98,65 @@ def snapshot(root):
             result[path.relative_to(root).as_posix()] = (
                 info.st_mode, None if path.is_dir() or path.is_symlink() else path.read_bytes(), info.st_mtime_ns)
     return result
+
+
+def git_ancestors(path):
+    """Return any `.git` entries found at `path` or any ancestor directory."""
+    current = Path(path)
+    return [str(parent / '.git') for parent in (current, *current.parents) if os.path.lexists(parent / '.git')]
+
+
+def _has_symlink_component(path):
+    current = Path(path)
+    return any(parent.is_symlink() for parent in (current, *current.parents))
+
+
+def journal_tempdir(prefix='ai-sdlc-exp-', candidates=None):
+    """Create a TemporaryDirectory under a canonical, symlink-free root with no `.git` ancestor.
+
+    Inspects environment temp vars (`TMPDIR`, `TEMP`, `TMP`), `tempfile.gettempdir()`, and POSIX
+    fallback roots (`/tmp`, `/var/tmp`, `/usr/tmp`) unless explicit `candidates` are supplied.
+    Fails closed with RuntimeError if no clean writable root exists.
+    """
+    if candidates is None:
+        raw = [
+            os.environ.get('TMPDIR'),
+            os.environ.get('TEMP'),
+            os.environ.get('TMP'),
+            tempfile.gettempdir(),
+            '/tmp',
+            '/var/tmp',
+            '/usr/tmp',
+        ]
+    else:
+        raw = list(candidates)
+    seen, tried = set(), []
+    for item in raw:
+        if not item:
+            continue
+        text = os.fspath(item)
+        if not text:
+            continue
+        try:
+            resolved = Path(os.path.realpath(text))
+        except OSError:
+            tried.append(text)
+            continue
+        key = str(resolved)
+        if key in seen:
+            continue
+        seen.add(key)
+        tried.append(key)
+        if not resolved.is_dir() or _has_symlink_component(resolved) or git_ancestors(resolved):
+            continue
+        try:
+            temp = tempfile.TemporaryDirectory(prefix=prefix, dir=key)
+        except OSError:
+            continue
+        created = Path(temp.name)
+        if _has_symlink_component(created) or git_ancestors(created):
+            temp.cleanup()
+            continue
+        return temp
+    raise RuntimeError('no clean temporary root without .git ancestors or symlink components (checked: %s)'
+                       % ', '.join(tried or ['<none>']))
