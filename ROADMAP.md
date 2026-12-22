@@ -634,3 +634,7 @@ Next-step pointer (replaced 2026-11-26; the earlier DX-002 pointer is recoverabl
 ## Canonical import context
 
 This uncommitted candidate preserves the public history. Historical development snapshot aliases are not resolvable public revisions or execution evidence. Private reports and ancestry are excluded. See [technical interfaces](docs/qualification/CODEX-002-summary.md); qualification remains subject to its explicit gates.
+
+## Scoped Convergence note (`CONVERGENCE-002A`, 2026-12-22)
+
+Offline headless worker harness (`kw worker exec`, `kuwaken/worker.py`, `kuwaken/worker_codewhale.py`, [docs/WORKER_CONTRACT.md](docs/WORKER_CONTRACT.md)) implemented with stdlib-only Python and zero dependency on SHIKI or KARASU. Preserves all historical milestones, evidence, and standalone `kw mission` interactive Gate 1/2 behavior unchanged. Live provider qualification remains subject to separate explicit authorization.

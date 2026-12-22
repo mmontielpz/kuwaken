@@ -80,6 +80,7 @@ USAGE_ALL = (
     '  claude | agy                 launch Claude Code or Antigravity: observe, or implement under a grant\n'
     '  copilot                      launch native Copilot CLI with mission context\n'
     '  mission start|prepare|grant|resume|accept|status  one mission from preparation through verified closure (docs/DELIVERY_EXECUTOR.md)\n'
+    '  worker exec --spec SPEC --authorization AUTH --receipt RECEIPT  headless coding-agent worker under delegated auth (docs/WORKER_CONTRACT.md)\n'
     '  check [--repo PATH] [--mission DIR] [--timeout S] [--verbose] [--json]  run bound local checks and verify scope\n'
     '  verify|baseline|seal|codes   run scripts/verify_scope.py with the same arguments (verify supports --format summary|json)\n'
     '  adapter list|validate|matrix read-only provider adapter declarations (see adapters/README.md)\n'
@@ -1446,6 +1447,9 @@ def main(argv=None):
     if command == 'mission':
         from kuwaken import mission
         return mission.main(rest)
+    if command == 'worker':
+        from kuwaken import worker
+        return worker.main(rest)
     if command == 'check':
         from kuwaken import check
         return check.main(rest)

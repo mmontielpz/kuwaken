@@ -182,6 +182,10 @@ A core KUWAKEN capability (OD-52): it sequences authorized missions through fixe
 
 An agent swarm or scheduler, a database or service, a mandatory CI vendor, a permission broker, anything that claims to sandbox an agent, and language-specific logic in the core. Deterministic mission sequencing in the foreground is not a scheduler.
 
+## Headless worker harness (Convergence note)
+
+`kw worker exec` (`kuwaken/worker.py`, `kuwaken/worker_codewhale.py`, [docs/WORKER_CONTRACT.md](docs/WORKER_CONTRACT.md)) adds a stdlib-only headless execution surface for orchestrators (such as KARASU/SHIKI) without introducing any dependency on external orchestrators. It validates a separate delegated authorization (`kuwaken-delegated-auth/1`) outside the workspace, enforces non-replay run identity (`O_CREAT | O_EXCL | O_NOFOLLOW`), runs a bounded coding-agent subprocess (`codex`, `copilot`, or `codewhale`), and writes an atomic `kuwaken-worker-receipt/1` with explicit `enforcement_class: "post_execution_verification"`. OS-level containment remains external, and standalone `kw mission` Gate 1/2 interactive `YES` is unchanged.
+
 ## Related
 
 [DX_ARCHITECTURE.md](DX_ARCHITECTURE.md) (developer-experience design notes), [docs/README.md](docs/README.md) (documentation index), [VISION.md](VISION.md) and [ROADMAP.md](ROADMAP.md) (direction). The earlier V1 planning text this page replaced remains in Git history at [`7ab79169`](https://github.com/mmontielpz/kuwaken/blob/7ab79169ac7ce7bc804b67da0e7c38e0b0d0e8ce/ARCHITECTURE.md).
