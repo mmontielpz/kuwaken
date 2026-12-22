@@ -265,10 +265,34 @@ def _git_clean(workspace, *args, ok=(0,)):
     return done.stdout.decode('utf-8', 'strict')
 
 
+EMPTY_TREE_SHA1 = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+
+
 def _git_head_sha(workspace):
-    sha = _git_clean(workspace, 'rev-parse', '--verify', 'HEAD').strip()
+    sha = _git_clean(workspace, 'rev-parse', '--verify', 'HEAD', ok=(0, 128)).strip()
+    if not sha:
+        # Unborn HEAD (fresh `git init` workspace such as SHIKI's candidate copy).
+        is_wt = _git_clean(workspace, 'rev-parse', '--is-inside-work-tree', ok=(0, 128)).strip()
+        d.require(is_wt == 'true', 'WORKSPACE_HEAD_INVALID')
+        return EMPTY_TREE_SHA1
     d.require(d.oid(sha), 'WORKSPACE_HEAD_INVALID')
     return sha
+
+
+def _workspace_file_snapshot(workspace):
+    """Deterministic {rel_posix_path: sha256} snapshot excluding .git/__pycache__/.codewhale."""
+    snap = {}
+    root = Path(workspace)
+    ignore = {'.git', '__pycache__', '.codewhale'}
+    for dirpath, dirnames, filenames in os.walk(str(root)):
+        dirnames[:] = sorted(n for n in dirnames if n not in ignore)
+        for name in sorted(filenames):
+            full = Path(dirpath) / name
+            if full.is_symlink() or not full.is_file():
+                continue
+            rel = full.relative_to(root).as_posix()
+            snap[rel] = hashlib.sha256(full.read_bytes()).hexdigest()
+    return snap
 
 
 def _validate_spec(spec):
@@ -706,17 +730,25 @@ def _parse_provider_observations(provider, spec, stdout_path, stdout_text, timed
     return usage, usage_status, reported_cost_usd, runtime_denials, resolved_model
 
 
-def _post_execution_scope_check(workspace, expected_head_sha, allowed_paths, protected_paths):
+def _post_execution_scope_check(
+    workspace, expected_head_sha, allowed_paths, protected_paths, before_snapshot=None
+):
     """Post-execution Git diff and HEAD verification (enforcement_class: post_execution_verification)."""
     head_after = _git_head_sha(workspace)
     head_unchanged = (head_after == expected_head_sha)
 
-    status_out = _git_clean(workspace, 'status', '--porcelain', '--untracked-files=all', '--no-renames', '-z')
-    changed = {item[3:] for item in status_out.split('\0') if len(item) >= 4}
-
-    if not head_unchanged:
-        diff_out = _git_clean(workspace, 'diff', '--name-only', '-z', expected_head_sha, head_after)
-        changed.update(item for item in diff_out.split('\0') if item)
+    if expected_head_sha == EMPTY_TREE_SHA1 and before_snapshot is not None:
+        after_snapshot = _workspace_file_snapshot(workspace)
+        changed = {
+            p for p in (set(before_snapshot) | set(after_snapshot))
+            if before_snapshot.get(p) != after_snapshot.get(p)
+        }
+    else:
+        status_out = _git_clean(workspace, 'status', '--porcelain', '--untracked-files=all', '--no-renames', '-z')
+        changed = {item[3:] for item in status_out.split('\0') if len(item) >= 4}
+        if not head_unchanged and expected_head_sha != EMPTY_TREE_SHA1:
+            diff_out = _git_clean(workspace, 'diff', '--name-only', '-z', expected_head_sha, head_after)
+            changed.update(item for item in diff_out.split('\0') if item)
 
     changed_paths = sorted(changed)
     protected_violations = sorted(
@@ -822,6 +854,11 @@ def exec_worker(spec_path, auth_path, receipt_path, now=None):
         copilot_usage_path = evidence_dir / f'worker-copilot-usage-{run_id}.json'
         copilot_usage_before = _usage_fingerprint(str(copilot_usage_path))
 
+    before_snapshot = (
+        _workspace_file_snapshot(workspace)
+        if auth['workspace_head_sha'] == EMPTY_TREE_SHA1
+        else None
+    )
     argv = _build_provider_argv(provider, exe, spec, prompt, copilot_usage_path=copilot_usage_path)
     run_result = _run_bounded_subprocess(
         argv=argv,
@@ -863,6 +900,7 @@ def exec_worker(spec_path, auth_path, receipt_path, now=None):
         expected_head_sha=auth['workspace_head_sha'],
         allowed_paths=spec['allowed_paths'],
         protected_paths=spec['protected_paths'],
+        before_snapshot=before_snapshot,
     )
 
     evidence_refs = [str(marker_path), str(stdout_path), str(stderr_path)]
