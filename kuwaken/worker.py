@@ -723,6 +723,32 @@ def exec_worker(spec_path, auth_path, receipt_path, now=None):
     ws_real = os.path.realpath(str(workspace))
     d.require(not _is_within(os.path.realpath(str(evidence_dir)), ws_real), 'EVIDENCE_INSIDE_WORKSPACE')
 
+    # Ensure receipt_path is not a symlink (nor under symlink ancestors) and is outside workspace.
+    receipt_target = Path(os.path.abspath(str(receipt_path)))
+    current = Path(receipt_target.anchor)
+    for part in receipt_target.parent.parts[1:]:
+        current = current / part
+        try:
+            st = current.lstat()
+        except FileNotFoundError:
+            break
+        except OSError:
+            raise d.Rejected('RECEIPT_DIR_UNSAFE') from None
+        d.require(stat.S_ISDIR(st.st_mode), 'RECEIPT_DIR_UNSAFE')
+    try:
+        rec_st = receipt_target.lstat()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        raise d.Rejected('RECEIPT_PATH_UNSAFE') from None
+    else:
+        d.require(stat.S_ISREG(rec_st.st_mode), 'RECEIPT_PATH_UNSAFE')
+    d.require(
+        not _is_within(os.path.realpath(str(receipt_target)), ws_real)
+        and not _is_within(os.path.realpath(str(receipt_target.parent)), ws_real),
+        'RECEIPT_INSIDE_WORKSPACE',
+    )
+
     # Validate executable before claiming run identity? No: check executable first or claim identity before Popen.
     exe = _resolve_provider_executable(spec['provider'], spec)
 

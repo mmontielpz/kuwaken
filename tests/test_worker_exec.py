@@ -550,6 +550,22 @@ Path({str(ran_marker)!r}).write_text('RAN', encoding='utf-8')
         self.assertEqual(res.returncode, 2)
         self.assertIn('SCOPE_PATH_OVERLAP', res.stderr)
 
+        # 13. In-workspace --receipt and symlinked --receipt rejected before spawning agent
+        spec_p, auth_p, _ = self._build_spec_and_auth(run_id='neg-rec-inws', executable=mock_codex)
+        in_ws_receipt = self.repo / 'receipt.json'
+        res = self._run_cli(spec_p, auth_p, in_ws_receipt)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn('RECEIPT_INSIDE_WORKSPACE', res.stderr)
+        self.assertFalse(in_ws_receipt.exists())
+
+        spec_p, auth_p, real_rec = self._build_spec_and_auth(run_id='neg-rec-symlink', executable=mock_codex)
+        real_rec.write_text('{}\n', encoding='utf-8')
+        sym_rec = self.ctrl / 'symlink-receipt.json'
+        sym_rec.symlink_to(real_rec)
+        res = self._run_cli(spec_p, auth_p, sym_rec)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn('RECEIPT_PATH_UNSAFE', res.stderr)
+
         self.assertFalse(ran_marker.exists(), 'Agent must never execute on rejected authorization')
 
     def test_scope_violation_out_of_scope_and_protected_path(self):
