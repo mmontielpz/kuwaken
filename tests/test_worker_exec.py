@@ -266,6 +266,7 @@ print(json.dumps({{'type': 'turn.completed', 'usage': {{
         spec_path, auth_path, receipt_path = self._build_spec_and_auth(
             run_id='codex-001', provider='codex', model='gpt-5-codex',
             executable=mock_codex, hmac_key=secret,
+            spec_overrides={'task_id': 'task-42', 'decision_id': 'dec-99'},
         )
         res = self._run_cli(spec_path, auth_path, receipt_path, extra_env={
             'KUWAKEN_AUTH_HMAC_KEY': secret,
@@ -277,6 +278,12 @@ print(json.dumps({{'type': 'turn.completed', 'usage': {{
         self.assertEqual(receipt['contract'], 'kuwaken-worker-receipt/1')
         self.assertEqual(receipt['run_id'], 'codex-001')
         self.assertEqual(receipt['kuwaken_version'], KUWAKEN_VERSION)
+        self.assertEqual(receipt['kuwaken_commit'], worker.compute_runtime_digest())
+        self.assertRegex(receipt['kuwaken_commit'], r'^[0-9a-f]{64}$')
+        self.assertEqual(receipt['auth_sha256'], hashlib.sha256(auth_path.read_bytes()).hexdigest())
+        self.assertEqual(receipt['workspace_head_sha'], self.head_sha)
+        self.assertEqual(receipt['task_id'], 'task-42')
+        self.assertEqual(receipt['decision_id'], 'dec-99')
         self.assertEqual(receipt['provider'], 'codex')
         self.assertEqual(receipt['agent_version'], 'codex-cli 0.174.0-mock')
         self.assertEqual(receipt['requested_model'], 'gpt-5-codex')
@@ -671,6 +678,22 @@ except OSError as exc:
         self.assertEqual(receipt['scope_check']['protected_violations'], [])
         self.assertEqual((self.repo / 'AGENTS.md').read_text(encoding='utf-8'), '# Governance\n')
         self.assertIn('PROTECTED_WRITE_DENIED', receipt['stderr_excerpt'])
+
+    def test_worker_identity_cli_deterministic_and_bound(self):
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONPATH=str(ROOT))
+        cmd = [sys.executable, '-B', '-m', 'kuwaken', 'worker', 'identity']
+        res1 = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+        res2 = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(res1.returncode, 0, res1.stderr)
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        self.assertEqual(res1.stdout, res2.stdout)
+        payload = json.loads(res1.stdout)
+        self.assertEqual(set(payload), {'name', 'version', 'commit_or_digest', 'git_head'})
+        self.assertEqual(payload['name'], 'kuwaken')
+        self.assertEqual(payload['version'], KUWAKEN_VERSION)
+        self.assertRegex(payload['commit_or_digest'], r'^[0-9a-f]{64}$')
+        self.assertEqual(payload['commit_or_digest'], worker.compute_runtime_digest())
+        self.assertRegex(payload['git_head'], r'^[0-9a-f]{40}$')
 
 
 if __name__ == '__main__':

@@ -31,6 +31,7 @@ import sys
 import time
 
 from . import __version__ as KUWAKEN_VERSION
+from ._root import framework_root
 from . import delivery as d
 from . import mission_run
 from . import worker_codewhale
@@ -47,7 +48,7 @@ SPEC_REQUIRED_KEYS = frozenset((
     'workspace', 'objective', 'allowed_paths', 'protected_paths',
     'timeout_seconds', 'evidence_dir',
 ))
-SPEC_OPTIONAL_KEYS = frozenset(('executable', 'wire_provider'))
+SPEC_OPTIONAL_KEYS = frozenset(('executable', 'wire_provider', 'task_id', 'decision_id'))
 
 AUTH_REQUIRED_KEYS = frozenset((
     'schema_version', 'contract', 'issuer', 'run_id',
@@ -73,11 +74,56 @@ _STRIPPED_ENV_KEYS = (
 
 USAGE = (
     'usage: kw worker exec --spec SPEC --authorization AUTH --receipt RECEIPT\n'
+    '       kw worker identity\n'
     '\n'
-    'Execute a headless coding-agent worker under a separate delegated authorization.\n'
+    'Execute a headless coding-agent worker under a separate delegated authorization,\n'
+    'or print the deterministic KUWAKEN runtime identity JSON.\n'
     'Enforcement class: post_execution_verification (OS containment is external).\n'
     'See docs/WORKER_CONTRACT.md for schema and authorization requirements.\n'
 )
+
+
+def compute_runtime_digest():
+    """Deterministic SHA-256 over sorted (rel_posix_path, sha256_hex) of kuwaken/*.py and scripts/verify_scope.py."""
+    pkg_dir = Path(__file__).resolve().parent
+    root = framework_root()
+    entries = []
+    for path in sorted(pkg_dir.glob('*.py'), key=lambda p: p.name):
+        if path.is_file() and not path.is_symlink():
+            entries.append([f'kuwaken/{path.name}', hashlib.sha256(path.read_bytes()).hexdigest()])
+    verifier = root / 'scripts' / 'verify_scope.py'
+    if verifier.is_file() and not verifier.is_symlink():
+        entries.append(['scripts/verify_scope.py', hashlib.sha256(verifier.read_bytes()).hexdigest()])
+    entries.sort(key=lambda item: item[0])
+    return d.digest(entries)
+
+
+def _detect_runtime_git_head():
+    """Return Git HEAD commit SHA if framework_root() has a safely readable .git directory, else None."""
+    from . import cli
+
+    root = framework_root()
+    located = cli._locate_git(root)
+    if located is None:
+        return None
+    git_dir, common = located
+    line = cli._first_line(cli._read_regular(git_dir, 'HEAD', limit=512))
+    if line.startswith('ref:'):
+        cand = line[len('ref:'):].strip(' ')
+        if cli._ref_ok(cand):
+            return cli._resolve_ref(git_dir, common, cand)
+        return None
+    return line if cli._oid_ok(line) else None
+
+
+def runtime_identity():
+    """Return canonical KUWAKEN runtime identity dictionary."""
+    return {
+        'name': 'kuwaken',
+        'version': KUWAKEN_VERSION,
+        'commit_or_digest': compute_runtime_digest(),
+        'git_head': _detect_runtime_git_head(),
+    }
 
 
 def _err(text):
@@ -246,6 +292,12 @@ def _validate_spec(spec):
         d.require(isinstance(spec['executable'], str) and bool(spec['executable'].strip()), 'SPEC_EXECUTABLE_INVALID')
     if 'wire_provider' in spec:
         d.require(isinstance(spec['wire_provider'], str) and d.text(spec['wire_provider']), 'SPEC_WIRE_PROVIDER_INVALID')
+    if 'task_id' in spec:
+        d.require(isinstance(spec['task_id'], str) and 0 < len(spec['task_id']) <= 256 and d.text(spec['task_id']),
+                  'SPEC_TASK_ID_INVALID')
+    if 'decision_id' in spec:
+        d.require(isinstance(spec['decision_id'], str) and 0 < len(spec['decision_id']) <= 256
+                  and d.text(spec['decision_id']), 'SPEC_DECISION_ID_INVALID')
     for allowed in spec['allowed_paths']:
         for protected in spec['protected_paths']:
             d.require(not _paths_overlap(allowed, protected), 'SCOPE_PATH_OVERLAP')
@@ -699,6 +751,7 @@ def exec_worker(spec_path, auth_path, receipt_path, now=None):
     _validate_spec(spec)
 
     auth, safe_auth = _load_strict_json(auth_path, 'AUTH_MISSING', 'AUTH_UNSAFE_PATH', 'AUTH_INVALID_JSON')
+    auth_sha256 = hashlib.sha256(d.read(safe_auth)).hexdigest()
 
     # Validate workspace is an existing non-symlink directory.
     try:
@@ -821,6 +874,11 @@ def exec_worker(spec_path, auth_path, receipt_path, now=None):
         'contract': RECEIPT_CONTRACT,
         'run_id': run_id,
         'kuwaken_version': KUWAKEN_VERSION,
+        'kuwaken_commit': compute_runtime_digest(),
+        'auth_sha256': auth_sha256,
+        'workspace_head_sha': auth['workspace_head_sha'],
+        'task_id': spec.get('task_id'),
+        'decision_id': spec.get('decision_id'),
         'provider': provider,
         'agent_version': agent_version,
         'requested_model': spec['model'],
@@ -867,6 +925,15 @@ def main(rest):
         sys.stdout.write(USAGE)
         return 0 if rest else 2
     sub = rest[0]
+    if sub == 'identity':
+        if len(rest) == 2 and rest[1] in ('-h', '--help'):
+            sys.stdout.write(USAGE)
+            return 0
+        if len(rest) != 1:
+            _err('usage: kw worker identity')
+            return 2
+        sys.stdout.write(json.dumps(runtime_identity(), sort_keys=True, allow_nan=False) + '\n')
+        return 0
     if sub != 'exec':
         _err(f'kw worker: unknown subcommand {sub!r}')
         sys.stderr.write(USAGE)

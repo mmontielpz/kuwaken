@@ -6,13 +6,20 @@
 
 ---
 
-## Command
+## Commands
 
 ```bash
 kw worker exec --spec SPEC --authorization AUTH --receipt RECEIPT
+kw worker identity
 ```
 
-Exit codes:
+`kw worker identity` is read-only and prints canonical JSON:
+```json
+{"commit_or_digest": "<64-hex>", "git_head": "<40-hex-or-null>", "name": "kuwaken", "version": "<version>"}
+```
+`commit_or_digest` is a deterministic SHA-256 over sorted `(rel_posix_path, sha256_hex)` pairs of `kuwaken/*.py` and `scripts/verify_scope.py` under `framework_root()`, so it is identical in Git checkouts and installed wheels and is never `UNKNOWN`.
+
+`kw worker exec` exit codes:
 - `0`: worker exited `0`, did not time out, and `scope_check.status == "PASS"`.
 - `1`: worker exited non-zero, did not time out, and `scope_check.status == "PASS"`.
 - `2`: pre-launch rejection (`BLOCKED`, no agent spawned), timeout, or post-execution `scope_check.status == "BLOCKED"`.
@@ -38,6 +45,8 @@ Must be a regular, non-symlink JSON file located **outside** `workspace`. Duplic
 | `evidence_dir` | `str` | Non-symlink directory outside `workspace` for run marker and logs |
 | `executable` *(optional)* | `str` | Explicit provider binary override (primarily for offline testing) |
 | `wire_provider` *(optional)* | `str` | Underlying wire provider for `codewhale` (default `"deepseek"`) |
+| `task_id` *(optional)* | `str` | Optional upstream task identifier bound into receipt |
+| `decision_id` *(optional)* | `str` | Optional upstream routing decision identifier bound into receipt |
 
 ---
 
@@ -75,7 +84,8 @@ Written atomically (`O_EXCL` temp file + `fsync` + `os.replace` + parent-dir `fs
 
 - `schema_version`: `1`
 - `contract`: `"kuwaken-worker-receipt/1"`
-- `run_id`, `kuwaken_version`, `provider`, `agent_version`, `requested_model`, `resolved_model`
+- `run_id`, `kuwaken_version`, `kuwaken_commit` (exact 64-hex runtime digest, never `null`/`UNKNOWN`), `auth_sha256` (SHA-256 of raw `AUTH` bytes), `workspace_head_sha`, `task_id` (`str | null`), `decision_id` (`str | null`)
+- `provider`, `agent_version`, `requested_model`, `resolved_model`
 - `exit_code`, `timed_out`, `elapsed_seconds`
 - `usage` (`dict | null`), `usage_status`, `reported_cost_usd` (`float | null`, never fabricated as `0.0`)
 - `uncertainty`: `"none" | "ambiguous_outcome" | "partial_usage"`
