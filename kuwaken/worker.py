@@ -541,7 +541,7 @@ def _build_provider_argv(provider, exe, spec, prompt, copilot_usage_path=None):
             executable=exe,
         )
     if provider == 'codex':
-        argv = [exe, 'exec', '--ephemeral', '--json']
+        argv = [exe, 'exec', '--ephemeral', '--json', '--sandbox', 'workspace-write']
         if model:
             argv += ['--model', model]
         argv.append(prompt)
