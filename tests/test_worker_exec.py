@@ -305,6 +305,7 @@ print(json.dumps({{'type': 'turn.completed', 'usage': {{
             'changed_paths': ['src/app.py'],
             'out_of_scope_paths': [],
             'protected_violations': [],
+            'symlink_violations': [],
             'head_unchanged': True,
         })
         child_env = json.loads(env_dump.read_text(encoding='utf-8'))
@@ -694,6 +695,44 @@ except OSError as exc:
         self.assertRegex(payload['commit_or_digest'], r'^[0-9a-f]{64}$')
         self.assertEqual(payload['commit_or_digest'], worker.compute_runtime_digest())
         self.assertRegex(payload['git_head'], r'^[0-9a-f]{40}$')
+
+    def test_unborn_head_symlink_creation_and_replacement_blocked(self):
+        """F3: Symlinks created or replacing files in unborn-HEAD workspaces are explicitly detected and BLOCKED."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / 'unborn-repo'
+            ws.mkdir()
+            (ws / 'pkg').mkdir()
+            (ws / 'pkg' / 'allowed.py').write_text('x = 1\n', encoding='utf-8')
+            (ws / 'PROTECTED.md').write_text('SAFE\n', encoding='utf-8')
+            outside = root / 'secret.txt'
+            outside.write_text('TOP_SECRET\n', encoding='utf-8')
+            subprocess.run(['/usr/bin/git', 'init', '-q'], cwd=ws, check=True)
+
+            self.assertEqual(worker._git_head_sha(ws), worker.EMPTY_TREE_SHA1)
+            before = worker._workspace_file_snapshot(ws)
+            self.assertIn('pkg/allowed.py', before)
+            self.assertIn('PROTECTED.md', before)
+
+            # 1. Symlink creation inside allowed dir -> detected & BLOCKED
+            (ws / 'pkg' / 'escape.py').symlink_to(outside)
+            sc1 = worker._post_execution_scope_check(
+                ws, worker.EMPTY_TREE_SHA1, ['pkg/allowed.py', 'pkg/escape.py'], ['PROTECTED.md'],
+                before_snapshot=before,
+            )
+            self.assertEqual(sc1['status'], 'BLOCKED')
+            self.assertIn('pkg/escape.py', sc1['symlink_violations'])
+
+            # 2. Replacing allowed regular file with symlink -> detected & BLOCKED
+            (ws / 'pkg' / 'escape.py').unlink()
+            (ws / 'pkg' / 'allowed.py').unlink()
+            (ws / 'pkg' / 'allowed.py').symlink_to(outside)
+            sc2 = worker._post_execution_scope_check(
+                ws, worker.EMPTY_TREE_SHA1, ['pkg/allowed.py'], ['PROTECTED.md'],
+                before_snapshot=before,
+            )
+            self.assertEqual(sc2['status'], 'BLOCKED')
+            self.assertIn('pkg/allowed.py', sc2['symlink_violations'])
 
 
 if __name__ == '__main__':

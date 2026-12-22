@@ -280,7 +280,7 @@ def _git_head_sha(workspace):
 
 
 def _workspace_file_snapshot(workspace):
-    """Deterministic {rel_posix_path: sha256} snapshot excluding .git/__pycache__/.codewhale."""
+    """Deterministic {rel_posix_path: sha256_or_symlink} snapshot excluding .git/__pycache__/.codewhale."""
     snap = {}
     root = Path(workspace)
     ignore = {'.git', '__pycache__', '.codewhale'}
@@ -288,10 +288,17 @@ def _workspace_file_snapshot(workspace):
         dirnames[:] = sorted(n for n in dirnames if n not in ignore)
         for name in sorted(filenames):
             full = Path(dirpath) / name
-            if full.is_symlink() or not full.is_file():
-                continue
             rel = full.relative_to(root).as_posix()
-            snap[rel] = hashlib.sha256(full.read_bytes()).hexdigest()
+            if full.is_symlink():
+                snap[rel] = f'SYMLINK:{os.readlink(str(full))}'
+            elif full.is_file():
+                snap[rel] = hashlib.sha256(full.read_bytes()).hexdigest()
+        for name in list(dirnames):
+            full = Path(dirpath) / name
+            if full.is_symlink():
+                rel = full.relative_to(root).as_posix()
+                snap[rel] = f'SYMLINK_DIR:{os.readlink(str(full))}'
+                dirnames.remove(name)
     return snap
 
 
@@ -751,19 +758,25 @@ def _post_execution_scope_check(
             changed.update(item for item in diff_out.split('\0') if item)
 
     changed_paths = sorted(changed)
+    symlink_violations = sorted(
+        p for p in changed_paths if (Path(workspace) / p).is_symlink()
+    )
     protected_violations = sorted(
         p for p in changed_paths if any(_path_matches_rule(p, rule) for rule in protected_paths)
     )
     out_of_scope_paths = sorted(
         p for p in changed_paths if not any(_path_matches_rule(p, rule) for rule in allowed_paths)
     )
-    status = 'PASS' if (head_unchanged and not out_of_scope_paths and not protected_violations) else 'BLOCKED'
+    status = 'PASS' if (
+        head_unchanged and not out_of_scope_paths and not protected_violations and not symlink_violations
+    ) else 'BLOCKED'
     return {
         'ran': True,
         'status': status,
         'changed_paths': changed_paths,
         'out_of_scope_paths': out_of_scope_paths,
         'protected_violations': protected_violations,
+        'symlink_violations': symlink_violations,
         'head_unchanged': head_unchanged,
     }
 
