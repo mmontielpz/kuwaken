@@ -559,7 +559,7 @@ def _build_provider_argv(provider, exe, spec, prompt, copilot_usage_path=None):
     raise d.Rejected('SPEC_PROVIDER_INVALID')
 
 
-def _run_bounded_subprocess(argv, cwd, env, timeout_seconds, max_output_bytes):
+def _run_bounded_subprocess(argv, cwd, env, timeout_seconds, max_output_bytes, interrupted=lambda: None):
     """Run subprocess in its own process group with bounded capture and SIGTERM->SIGKILL timeout."""
     started = time.monotonic()
     deadline = started + float(timeout_seconds)
@@ -616,18 +616,20 @@ def _run_bounded_subprocess(argv, cwd, env, timeout_seconds, max_output_bytes):
                     stderr_truncated = True
 
     try:
-        while open_streams or proc.poll() is None:
+        while interrupted() or open_streams or proc.poll() is None:
             now = time.monotonic()
-            if now >= deadline:
-                timed_out = True
+            if interrupted() or now >= deadline:
+                timed_out = not interrupted()
                 with contextlib.suppress(ProcessLookupError, OSError):
                     os.killpg(proc.pid, signal.SIGTERM)
                 grace_end = time.monotonic() + _SIGTERM_GRACE_SECONDS
                 while time.monotonic() < grace_end:
                     _drain_ready(min(0.05, grace_end - time.monotonic()))
-                    if proc.poll() is not None and not open_streams:
+                    if proc.poll() is not None and not open_streams and not interrupted():
                         break
-                if proc.poll() is None:
+                    if not open_streams:
+                        time.sleep(0.01)
+                if interrupted() or proc.poll() is None:
                     with contextlib.suppress(ProcessLookupError, OSError):
                         os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
@@ -643,6 +645,9 @@ def _run_bounded_subprocess(argv, cwd, env, timeout_seconds, max_output_bytes):
             else:
                 time.sleep(min(0.02, slice_wait))
         exit_code = proc.wait()
+        if interrupted():
+            exit_code = -interrupted()
+            timed_out = False
     finally:
         for stream in list(open_streams.values()):
             with contextlib.suppress(Exception):
@@ -792,6 +797,32 @@ def _excerpt(text, secret=None):
 
 def exec_worker(spec_path, auth_path, receipt_path, now=None):
     """Validate delegated authorization, run the bounded worker, and write an atomic receipt."""
+    received_signal = None
+    previous_handlers = {}
+
+    def record_signal(signum, frame):
+        nonlocal received_signal
+        if received_signal is None:
+            received_signal = signum
+
+    try:
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            previous_handlers[signum] = signal.signal(signum, record_signal)
+        receipt = _exec_worker(spec_path, auth_path, receipt_path, now, lambda: received_signal)
+        if received_signal:
+            receipt.update(exit_code=-received_signal, timed_out=False, uncertainty='ambiguous_outcome')
+        _atomic_write_json(receipt_path, receipt)
+        if received_signal and (receipt['exit_code'] != -received_signal
+                                or receipt['timed_out'] or receipt['uncertainty'] != 'ambiguous_outcome'):
+            receipt.update(exit_code=-received_signal, timed_out=False, uncertainty='ambiguous_outcome')
+            _atomic_write_json(receipt_path, receipt)
+        return receipt
+    finally:
+        for signum, handler in previous_handlers.items():
+            signal.signal(signum, handler)
+
+
+def _exec_worker(spec_path, auth_path, receipt_path, now, interrupted):
     spec, safe_spec = _load_strict_json(spec_path, 'SPEC_MISSING', 'SPEC_UNSAFE_PATH', 'SPEC_INVALID_JSON')
     _validate_spec(spec)
 
@@ -879,6 +910,7 @@ def exec_worker(spec_path, auth_path, receipt_path, now=None):
         env=child_env,
         timeout_seconds=spec['timeout_seconds'],
         max_output_bytes=auth['max_output_bytes'],
+        interrupted=interrupted,
     )
 
     stdout_path = evidence_dir / f'worker-stdout-{run_id}.log'
@@ -894,7 +926,7 @@ def exec_worker(spec_path, auth_path, receipt_path, now=None):
         spec=spec,
         stdout_path=stdout_path,
         stdout_text=stdout_text,
-        timed_out=run_result['timed_out'],
+        timed_out=run_result['timed_out'] or bool(interrupted()),
         stdout_truncated=run_result['stdout_truncated'],
         copilot_usage_path=copilot_usage_path,
         copilot_usage_before=copilot_usage_before,
@@ -949,7 +981,6 @@ def exec_worker(spec_path, auth_path, receipt_path, now=None):
         'evidence_refs': evidence_refs,
     }
 
-    _atomic_write_json(receipt_path, receipt)
     return receipt
 
 

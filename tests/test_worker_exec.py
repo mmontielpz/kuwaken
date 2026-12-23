@@ -1,16 +1,19 @@
 """Deterministic offline tests for `kw worker exec` (CONVERGENCE-002A)."""
 
 from datetime import datetime, timedelta, timezone
+import fcntl
 import hashlib
 import hmac
 import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from kuwaken import __version__ as KUWAKEN_VERSION
@@ -412,6 +415,72 @@ time.sleep(30)
         self.assertEqual(receipt['usage']['input_tokens'], 800)
         self.assertEqual(receipt['usage']['output_tokens'], 100)
         self.assertLess(receipt['exit_code'], 0)
+
+    def test_worker_signals_terminate_provider_group(self):
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signum=signum):
+                lock_path = self.ctrl / f'child-{signum}.lock'
+                ready = self.ctrl / f'ready-{signum}'
+                mock = _make_executable(self.bin_dir / f'mock-signal-{signum}', f"""#!{sys.executable}
+import fcntl, os, signal, sys, time
+from pathlib import Path
+if '--version' in sys.argv:
+    print('codex-cli mock')
+    sys.exit(0)
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+if os.fork() == 0:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    with open({str(lock_path)!r}, 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        Path({str(ready)!r}).write_text(str(os.getpgrp()))
+        time.sleep(30)
+else:
+    time.sleep(30)
+""")
+                spec, auth, receipt_path = self._build_spec_and_auth(
+                    run_id=f'interrupt-{signum}', executable=mock, timeout_seconds=20,
+                )
+                env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONPATH=str(ROOT))
+                cmd = [sys.executable, '-B', '-m', 'kuwaken', 'worker', 'exec',
+                       '--spec', str(spec), '--authorization', str(auth), '--receipt', str(receipt_path)]
+                with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                    try:
+                        deadline = time.monotonic() + 10
+                        while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
+                            time.sleep(0.02)
+                        self.assertTrue(ready.exists())
+                        proc.send_signal(signum)
+                        _, stderr = proc.communicate(timeout=5)
+                        self.assertNotEqual(proc.returncode, 0, stderr)
+                        receipt = json.loads(receipt_path.read_text())
+                        self.assertFalse(receipt['timed_out'])
+                        self.assertEqual(receipt['uncertainty'], 'ambiguous_outcome')
+                        self.assertNotEqual(receipt['exit_code'], 0)
+                        with lock_path.open() as lock:
+                            deadline = time.monotonic() + 2
+                            while True:
+                                try:
+                                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                    break
+                                except BlockingIOError:
+                                    if time.monotonic() >= deadline:
+                                        self.fail('Provider descendant survived worker interruption')
+                                    time.sleep(0.02)
+                    finally:
+                        if ready.exists() and ready.read_text():
+                            try:
+                                os.killpg(int(ready.read_text()), signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                        if proc.poll() is None:
+                            proc.kill()
+
+    def test_worker_restores_signal_handlers_on_rejection(self):
+        signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+        before = {signum: signal.getsignal(signum) for signum in signals}
+        with self.assertRaises(d.Rejected):
+            worker.exec_worker(self.ctrl / 'missing.json', self.ctrl / 'auth.json', self.ctrl / 'receipt.json')
+        self.assertEqual({signum: signal.getsignal(signum) for signum in signals}, before)
 
     def test_non_replay_blocks_second_run_without_spawning_agent(self):
         invocations = self.ctrl / 'invocations.txt'
