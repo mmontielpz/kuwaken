@@ -258,6 +258,7 @@ def _git_clean(workspace, *args, ok=(0,)):
             [git_bin, '--no-optional-locks', '-c', 'core.hooksPath=' + os.devnull,
              '-c', 'core.fsmonitor=false', '-C', str(workspace), *args],
             env=env, capture_output=True, timeout=30, check=False,
+            start_new_session=True,
         )
     except (OSError, subprocess.SubprocessError):
         raise d.Rejected('GIT_OUTCOME_UNKNOWN') from None
@@ -641,9 +642,9 @@ def _run_bounded_subprocess(argv, cwd, env, timeout_seconds, max_output_bytes, i
                         break
                     if not open_streams:
                         time.sleep(0.01)
-                if interrupted() or proc.poll() is None:
-                    with contextlib.suppress(ProcessLookupError, OSError):
-                        os.killpg(proc.pid, signal.SIGKILL)
+                # The leader and streams can disappear while descendants remain.
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
                 # Final non-blocking drain after process exit.
                 for _ in range(8):
@@ -661,6 +662,17 @@ def _run_bounded_subprocess(argv, cwd, env, timeout_seconds, max_output_bytes, i
             exit_code = -interrupted()
             timed_out = False
     finally:
+        # Also clean up descendants after a normal leader exit.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        if sys.platform.startswith('linux'):
+            # SIGKILL delivery is asynchronous. Ignore zombies, which cannot
+            # execute and may be awaiting reaping by an external parent.
+            while _group_has_live_processes(proc.pid):
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                time.sleep(0.01)
         for stream in list(open_streams.values()):
             with contextlib.suppress(Exception):
                 sel.unregister(stream)
@@ -678,6 +690,19 @@ def _run_bounded_subprocess(argv, cwd, env, timeout_seconds, max_output_bytes, i
         'stdout_truncated': stdout_truncated,
         'stderr_truncated': stderr_truncated,
     }
+
+
+def _group_has_live_processes(pgid):
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            fields = (entry / 'stat').read_bytes().rsplit(b')', 1)[1].split()
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        if int(fields[2]) == pgid and fields[0] not in (b'Z', b'X'):
+            return True
+    return False
 
 
 def _extract_codex_resolved_model(stdout_text):

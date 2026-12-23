@@ -102,3 +102,5 @@ Written atomically (`O_EXCL` temp file + `fsync` + `os.replace` + parent-dir `fs
 - **No Git delivery capability:** `GIT_TERMINAL_PROMPT=0` and GitHub tokens (`GH_TOKEN`, `GITHUB_TOKEN`, enterprise variants) plus `KUWAKEN_AUTH_HMAC_KEY` are stripped from the child environment before `Popen`.
 - **Bounded execution:** Subprocesses run in a new session (`start_new_session=True`); on timeout, the process group receives `SIGTERM`, a short grace period, and `SIGKILL`, recording `timed_out: true`, `uncertainty: "ambiguous_outcome"`, and any partial stream accounting.
 - **OS containment (`os_enforced_containment`):** Provided externally (e.g. Bubblewrap read-only bind mounts for protected paths and `AUTH`/`SPEC`), never claimed by KUWAKEN itself.
+
+When the worker receives `SIGINT`, `SIGTERM`, or `SIGHUP`, it cleans up the provider process group and completes the final scope check. The interrupted receipt records `uncertainty: "ambiguous_outcome"`, `timed_out: false`, and an `exit_code` equal to the negative of the worker's received signal number.

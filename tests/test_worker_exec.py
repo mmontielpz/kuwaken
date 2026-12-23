@@ -510,6 +510,75 @@ Path({str(ran_marker)!r}).write_text('RAN')
                     self.assertFalse(receipt['timed_out'])
                     self.assertNotEqual(receipt['exit_code'], 0)
 
+    def test_process_group_signal_during_final_git_check(self):
+        executable = _make_executable(self.bin_dir / 'mock-final-check',
+                                      f'#!{sys.executable}\nprint("mock")\n')
+        real_git = shutil.which('git')
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signum=signum):
+                _make_executable(self.bin_dir / 'git', f'''#!{sys.executable}
+import os, sys
+if 'status' in sys.argv:
+    os.killpg(os.getpgid(os.getppid()), {int(signum)})
+os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])
+''')
+                spec, auth, receipt_path = self._build_spec_and_auth(
+                    run_id=f'final-check-{signum}', executable=executable,
+                )
+                env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONPATH=str(ROOT))
+                env['PATH'] = str(self.bin_dir) + os.pathsep + env['PATH']
+                result = subprocess.run(
+                    [sys.executable, '-B', '-m', 'kuwaken', 'worker', 'exec',
+                     '--spec', str(spec), '--authorization', str(auth), '--receipt', str(receipt_path)],
+                    env=env, start_new_session=True, capture_output=True, timeout=15,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                receipt = json.loads(receipt_path.read_text())
+                self.assertEqual(receipt['exit_code'], -signum)
+                self.assertFalse(receipt['timed_out'])
+                self.assertEqual(receipt['uncertainty'], 'ambiguous_outcome')
+                self.assertEqual(receipt['scope_check']['status'], 'PASS')
+
+    def test_closed_stream_descendant_cleanup(self):
+        for mode in ('success', 'timeout', 'interrupt'):
+            with self.subTest(mode=mode):
+                ready = self.ctrl / f'{mode}.ready'
+                lock_path = self.ctrl / f'{mode}.lock'
+                script = f'''
+import fcntl, os, signal, time
+from pathlib import Path
+if os.fork() == 0:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    with open({str(lock_path)!r}, 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        os.close(1)
+        os.close(2)
+        Path({str(ready)!r}).write_text(str(os.getpgrp()))
+        time.sleep(30)
+else:
+    while not Path({str(ready)!r}).exists():
+        time.sleep(0.01)
+    if {mode!r} != 'success':
+        time.sleep(30)
+'''
+                try:
+                    result = worker._run_bounded_subprocess(
+                        [sys.executable, '-c', script], self.repo, dict(os.environ),
+                        1 if mode == 'timeout' else 10, 4096,
+                        interrupted=lambda: signal.SIGTERM if mode == 'interrupt' and ready.exists() else None,
+                    )
+                    self.assertTrue(ready.exists())
+                    self.assertEqual(result['timed_out'], mode == 'timeout')
+                    self.assertEqual(result['exit_code'], 0 if mode == 'success' else -signal.SIGTERM)
+                    with lock_path.open() as lock:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    if ready.exists() and ready.read_text():
+                        try:
+                            os.killpg(int(ready.read_text()), signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+
     def test_worker_restores_signal_handlers_on_rejection(self):
         signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
         before = {signum: signal.getsignal(signum) for signum in signals}
