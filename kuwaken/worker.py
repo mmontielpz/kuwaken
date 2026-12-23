@@ -569,6 +569,18 @@ def _run_bounded_subprocess(argv, cwd, env, timeout_seconds, max_output_bytes, i
     stderr_truncated = False
     timed_out = False
 
+    signum = interrupted()
+    if signum:
+        return {
+            'exit_code': -signum,
+            'timed_out': False,
+            'elapsed_seconds': round(time.monotonic() - started, 6),
+            'stdout': b'',
+            'stderr': b'',
+            'stdout_truncated': False,
+            'stderr_truncated': False,
+        }
+
     proc = subprocess.Popen(
         argv,
         cwd=str(cwd),

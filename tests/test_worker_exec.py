@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from kuwaken import __version__ as KUWAKEN_VERSION
 from kuwaken import cli
@@ -474,6 +475,40 @@ else:
                                 pass
                         if proc.poll() is None:
                             proc.kill()
+
+    def test_worker_signals_before_provider_run(self):
+        ran_marker = self.ctrl / 'interrupted-provider-ran'
+        executable = _make_executable(self.bin_dir / 'mock-pre-run-signal', f"""#!{sys.executable}
+import sys
+from pathlib import Path
+if '--version' in sys.argv:
+    print('codex-cli mock')
+    sys.exit(0)
+Path({str(ran_marker)!r}).write_text('RAN')
+""")
+        for phase in ('_validate_auth', '_claim_run_identity', '_probe_agent_version'):
+            original = getattr(worker, phase)
+            for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                with self.subTest(phase=phase, signum=signum):
+                    spec, auth, receipt_path = self._build_spec_and_auth(
+                        run_id=f'interrupt-{phase}-{signum}', executable=executable,
+                    )
+
+                    def interrupt(*args, **kwargs):
+                        os.kill(os.getpid(), signum)
+                        return original(*args, **kwargs)
+
+                    with mock.patch.object(worker, phase, side_effect=interrupt):
+                        exit_code = worker.main([
+                            'exec', '--spec', str(spec), '--authorization', str(auth),
+                            '--receipt', str(receipt_path),
+                        ])
+                    self.assertNotEqual(exit_code, 0)
+                    self.assertFalse(ran_marker.exists())
+                    receipt = json.loads(receipt_path.read_text())
+                    self.assertEqual(receipt['uncertainty'], 'ambiguous_outcome')
+                    self.assertFalse(receipt['timed_out'])
+                    self.assertNotEqual(receipt['exit_code'], 0)
 
     def test_worker_restores_signal_handlers_on_rejection(self):
         signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
