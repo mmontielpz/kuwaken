@@ -1200,6 +1200,7 @@ def _native_invocation(provider, exe, repo, profile, kuwaken_bin, mode_args=()):
     delivery.require(os.environ.get('KUWAKEN_SESSION') != '1', 'NESTED_NATIVE_LAUNCH')
     _require_launcher_now(provider, kuwaken_bin)
     env = _session_env(profile, repo, kuwaken_bin)
+    native_version = None
     for name in NATIVE_DROPPED_CREDENTIALS.get(provider, ()):
         env.pop(name, None)
     if provider == 'codex':
@@ -1207,7 +1208,7 @@ def _native_invocation(provider, exe, repo, profile, kuwaken_bin, mode_args=()):
                      'OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN'):
             env.pop(name, None)
         try:
-            config, requirements = mission_run._codex_config(exe, repo, env)
+            config, requirements, native_version = mission_run._codex_config(exe, repo, env)
         except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
             raise delivery.Rejected('native Codex policy UNKNOWN (%s)' % type(exc).__name__) from None
         error = adapters.codex_policy(profile, config, requirements)
@@ -1232,7 +1233,7 @@ def _native_invocation(provider, exe, repo, profile, kuwaken_bin, mode_args=()):
         current, _, _, _, error = _resolve_profile(provider, flags, allow_mode_and_format=True)
         delivery.require(error is None and current['grant_sha256'] == profile['grant_sha256'],
                          error or 'GRANT_BINDING_CHANGED')
-    return [exe, *mode_args, *profile['args']], env
+    return [exe, *mode_args, *profile['args']], env, native_version
 
 
 def _cmd_native(provider, rest, launch=None):
@@ -1289,11 +1290,9 @@ def _cmd_native(provider, rest, launch=None):
     if profile.get('auto') and not _supports_auto(exe, provider):
         _err('kw %s: BLOCKED: AUTO_MODE_UNSUPPORTED: the installed CLI does not list the auto permission mode' % provider)
         return 2
-    if codex:
-        version = '0.174.0'
-    elif provider in adapters.NATIVE_MODE_ARGS:
+    if provider in adapters.NATIVE_MODE_ARGS:
         version = _probe_version(provider, exe)
-    else:
+    elif not codex:
         version = _probe_copilot_version(exe)
     try:
         from kuwaken import check as kw_check
@@ -1310,13 +1309,13 @@ def _cmd_native(provider, rest, launch=None):
             mode_args = () if prompt is None else (prompt,)
             if launch is not None:
                 mode_args += ('--session-id', launch['session_id'])
-        argv, env = _native_invocation(provider, exe, repo, profile, kuwaken_bin, mode_args)
+        argv, env, native_version = _native_invocation(provider, exe, repo, profile, kuwaken_bin, mode_args)
         if prompt is not None:
             kw_check.require_argument_room(argv, env)
         header = 'kw %s: mode=%s assurance=%s grant=%s skill=%s version=%s' % (
             provider, profile['mode'], profile['assurance'],
             profile['grant_sha256'][:12] if profile['grant_sha256'] else 'none',
-            'PRESENT' if skill_present else 'NOT_SEEN', version)
+            'PRESENT' if skill_present else 'NOT_SEEN', native_version if codex else version)
         _err(_ui.format_line('ok', header, stream=sys.stderr))
         if verbose:
             _err('launcher=%s' % kuwaken_bin)
