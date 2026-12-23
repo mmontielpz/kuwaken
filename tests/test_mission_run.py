@@ -66,7 +66,7 @@ for method, identity in (('initialize', 0), ('initialized', None),
         return json.dumps({'id': 0, 'result': {'userAgent': agent, 'platformOs': platform}})
 
     def test_reads_configuration_from_each_supported_linux_version(self):
-        for version in ('0.174.0', '0.178.0'):
+        for version in ('0.174.0', '0.178.0', '0.179.0'):
             with self.subTest(version=version):
                 reply = json.dumps({'id': 1, 'result': {'config': self.CONFIG}})
                 self.assertEqual(self.probe([
@@ -77,7 +77,11 @@ for method, identity in (('initialize', 0), ('initialized', None),
 
     def test_rejects_unsupported_native_identities(self):
         for agent, platform in (
-            ('kuwaken/0.179.0 (Linux)', 'linux'),
+            ('kuwaken/0.177.0 (Linux)', 'linux'),
+            ('kuwaken/0.179.1 (Linux)', 'linux'),
+            ('kuwaken/0.180.0 (Linux)', 'linux'),
+            ('kuwaken/0.179.0-beta (Linux)', 'linux'),
+            ('kuwaken/0.179.00 (Linux)', 'linux'),
             ('kuwaken/0.178.0-beta (Linux)', 'linux'),
             ('different/0.178.0 (Linux)', 'linux'),
             ('kuwaken/0.178.0 (macOS)', 'macos'),
