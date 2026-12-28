@@ -1340,18 +1340,19 @@ class DXClosure001InvariantTests(unittest.TestCase):
             (repo / 'README.md').write_text('# v1\n', encoding='utf-8')
             orig_write = kw_check.mr._write
 
+            # Budget 2 s: evaluation alone takes about 1 s on a slow ARM64 host. The delay (2.3 s) must exceed it.
             def slow_publish_write(path, data):
                 name = Path(path).name
                 if name == 'check-report.json' or (name == 'attempt-state.json' and b'"complete"' in data):
-                    time.sleep(0.65)
+                    time.sleep(1.15)
                 return orig_write(path, data)
 
             with mock.patch.object(kw_check.mr, '_write', side_effect=slow_publish_write):
-                rep = kw_check.run_check(repo, mdir, timeout=1)
+                rep = kw_check.run_check(repo, mdir, timeout=2)
             self.assertEqual(rep['status'], 'PASS')
-            self.assertLess(rep['duration_seconds'], 1.0)
+            self.assertLess(rep['duration_seconds'], 2.0)
             tel = json.loads((mdir / 'telemetry.json').read_text(encoding='utf-8'))
-            self.assertGreaterEqual(tel['check_runs'][-1]['publication_seconds'], 1.2)
+            self.assertGreaterEqual(tel['check_runs'][-1]['publication_seconds'], 2.2)
 
     def test_i6_single_commit_record_indeterminate_demotion_and_attempt_identity(self):
         import io
