@@ -1247,6 +1247,8 @@ class DXClosure001InvariantTests(unittest.TestCase):
         from kuwaken import check as kw_check
 
         # C5(a) / M10: delay during check log write -> BLOCKED with CHECK_TIMEOUT
+        # C5 budgets are 2 s with a 2.3 s delay: the work alone takes about 1 s on a slow ARM64 host, so a 1 s
+        # budget expired there without the delay and the control proved nothing.
         with self.subTest(case='c5a_delay_check_log_write'), tempfile.TemporaryDirectory() as tmp:
             repo = self._make_repo(tmp, 'i5-log-delay')
             mdir = Path(tmp) / 'm'
@@ -1259,11 +1261,11 @@ class DXClosure001InvariantTests(unittest.TestCase):
 
             def slow_log_write(path, data):
                 if Path(path).name == 'check-1.log':
-                    time.sleep(1.15)
+                    time.sleep(2.3)
                 return orig_write(path, data)
 
             with mock.patch.object(kw_check.mr, '_write', side_effect=slow_log_write):
-                rep = kw_check.run_check(repo, mdir, timeout=1)
+                rep = kw_check.run_check(repo, mdir, timeout=2)
             self.assertEqual(rep['status'], 'BLOCKED')
             self.assertIn('CHECK_TIMEOUT', rep['reasons'])
 
@@ -1280,11 +1282,11 @@ class DXClosure001InvariantTests(unittest.TestCase):
 
             def slow_after_verifier(*args, **kw):
                 res = orig_gv(*args, **kw)
-                time.sleep(1.15)
+                time.sleep(2.3)
                 return res
 
             with mock.patch.object(kw_check.mr, '_grant_verification', side_effect=slow_after_verifier):
-                rep = kw_check.run_check(repo, mdir, timeout=1)
+                rep = kw_check.run_check(repo, mdir, timeout=2)
             self.assertEqual(rep['status'], 'BLOCKED')
             self.assertIn('CHECK_TIMEOUT', rep['reasons'])
 
