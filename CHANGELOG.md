@@ -15,6 +15,7 @@ First Experimental Alpha candidate. Everything from here down to the earlier dev
   provider when the stop arrives before dispatch.
 - Guided Codex path accepts Codex `0.174.0`, `0.178.0` and `0.179.0`, and validates its native configuration strictly.
   The newer versions were exercised on fixtures and one orchestrated task, not by a release qualification.
+- The installed wheel now reports the same worker identity digest as a source checkout (`brand_art.py` was left out).
 - Website build dependencies pinned to patched `css-select`, `css-what` and `domutils` through npm `overrides`; the
   built site is unchanged.
 - Provider status for this release is in `README.md` and `QUALIFICATION_MATRIX.md`.

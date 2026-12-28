@@ -570,6 +570,10 @@ class CliModuleCompletenessTests(unittest.TestCase):
         self.assertEqual(sorted(seen - listed), [], 'imported by the CLI but missing from setup.py CLI_MODULES')
         self.assertEqual(sorted(n for n in listed if not (ROOT / 'kuwaken' / (n + '.py')).is_file()), [])
 
+    def test_wheel_and_checkout_hash_the_same_worker_identity(self):
+        # `kw worker identity` covers every kuwaken/*.py, so a module left out of the wheel changes the digest.
+        self.assertEqual(sorted({p.stem for p in (ROOT / 'kuwaken').glob('*.py')} - cli_modules()), [])
+
 
 @unittest.skipUnless(importlib.util.find_spec('setuptools'), 'setuptools is required to build the wheel')
 def installed_mcp_checks(python, cli, tmp, env):
