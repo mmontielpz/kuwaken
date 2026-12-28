@@ -110,7 +110,15 @@ KUWAKEN is experimental, supervised and `POLICY_ONLY`: it records decisions and 
 
 ## Compatibility and qualification
 
-Claude Code, OpenAI Codex, Google Antigravity and GitHub Copilot CLI have each had a minimum live observation on Linux. That is not full support: deep qualification has not been run for any of them, and no benchmark has been run. The [qualification matrix](QUALIFICATION_MATRIX.md) records versions, scope and holds.
+| Provider | Status for `2.0.0a1` | Headless worker |
+|---|---|---|
+| OpenAI Codex | Release target; qualification of this candidate **pending** | Yes |
+| Claude Code | Release target; qualification of this candidate **pending** | No |
+| Google Antigravity | Experimental; not requalified for this release | No |
+| GitHub Copilot CLI | Experimental; not requalified for this release | Yes, experimental |
+| CodeWhale | Experimental; worker only | Yes, experimental |
+
+Claude Code, OpenAI Codex, Google Antigravity and GitHub Copilot CLI have each had a minimum live observation on Linux, on earlier builds. That is not full support: deep qualification has not been run for any of them, and no benchmark has been run. The [qualification matrix](QUALIFICATION_MATRIX.md) records versions, scope and holds.
 
 ## Documentation
 
