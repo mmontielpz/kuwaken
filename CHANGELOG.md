@@ -13,8 +13,10 @@ First Experimental Alpha candidate. Everything from here down to the earlier dev
   Providers: `codex`, `copilot`, `codewhale`. There is no Claude Code worker.
 - The worker stops the provider's whole process group on timeout, `SIGINT` and `SIGTERM`, and refuses to start a
   provider when the stop arrives before dispatch.
-- Guided Codex path accepts Codex `0.174.0`, `0.178.0` and `0.179.0`, and validates its native configuration strictly.
-  The newer versions were exercised on fixtures and one orchestrated task, not by a release qualification.
+- Guided Codex path accepts Codex `0.174.0`, `0.178.0`, `0.179.0` and `0.180.0`, and validates its native configuration
+  strictly. `0.180.0` was checked offline on Linux `x86_64` (configuration probe, policy rejections, sandbox
+  enforcement); no model was called. Known limit: its sandbox does not start with a single-file write entry.
+- Private code-of-conduct reporting contact added.
 - The installed wheel now reports the same worker identity digest as a source checkout (`brand_art.py` was left out).
 - Website build dependencies pinned to patched `css-select`, `css-what` and `domutils` through npm `overrides`; the
   built site is unchanged.

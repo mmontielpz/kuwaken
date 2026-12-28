@@ -20,7 +20,7 @@ You are responsible for what you post, including content produced with AI tools.
 
 ## Reporting
 
-The project publishes **no private conduct contact yet**. Report abusive content or accounts to GitHub with its [Report content](https://docs.github.com/en/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam) feature. To raise a concern with the maintainer, you may open an issue asking for a private channel, without describing the incident or naming anyone. Security vulnerabilities have a separate private route in [SECURITY.md](SECURITY.md#reporting-a-vulnerability).
+Report concerns privately to the maintainer at **mmontielpz@gmail.com** with the subject `KUWAKEN conduct`. You may also use GitHub's [Report content](https://docs.github.com/en/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam) feature. Security vulnerabilities have a separate private route in [SECURITY.md](SECURITY.md#reporting-a-vulnerability).
 
 ## What the maintainer may do
 

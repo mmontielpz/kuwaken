@@ -2125,7 +2125,7 @@ def _codex_config(exe, repo, env):
                 raise ValueError('unsupported native Codex version or platform')
             product, _, details = agent.partition(' ')
             client, _, version = product.partition('/')
-            if client != 'kuwaken' or version not in ('0.174.0', '0.178.0', '0.179.0') or not details.strip():
+            if client != 'kuwaken' or version not in ('0.174.0', '0.178.0', '0.179.0', '0.180.0') or not details.strip():
                 raise ValueError('unsupported native Codex version or platform')
             send('initialized', {})
             send('config/read', {'cwd': str(repo), 'includeLayers': False}, 1)

@@ -112,11 +112,13 @@ KUWAKEN is experimental, supervised and `POLICY_ONLY`: it records decisions and 
 
 | Provider | Status for `2.0.0a1` | Headless worker |
 |---|---|---|
-| OpenAI Codex | Release target; qualification of this candidate **pending** | Yes |
-| Claude Code | Release target; qualification of this candidate **pending** | No |
+| OpenAI Codex | Release target: guided (`kw codex`) and headless worker; live qualification of this candidate **pending** | Yes |
+| Claude Code | Release target: **guided only** (`kw claude`, `kw mission start`); live qualification of this candidate **pending** | No |
 | Google Antigravity | Experimental; not requalified for this release | No |
 | GitHub Copilot CLI | Experimental; not requalified for this release | Yes, experimental |
 | CodeWhale | Experimental; worker only | Yes, experimental |
+
+The guided Codex path accepts Codex `0.174.0`, `0.178.0`, `0.179.0` and `0.180.0`. With `0.180.0`, grant directories rather than single files: its Linux sandbox does not start when a permission profile makes one file writable.
 
 Claude Code, OpenAI Codex, Google Antigravity and GitHub Copilot CLI have each had a minimum live observation on Linux, on earlier builds. That is not full support: deep qualification has not been run for any of them, and no benchmark has been run. The [qualification matrix](QUALIFICATION_MATRIX.md) records versions, scope and holds.
 
