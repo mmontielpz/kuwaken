@@ -914,6 +914,10 @@ def run_check(repo_arg='.', mission_arg=None, *, timeout=300):
     d.require((repo / '.git').is_dir() and not (repo / '.git').is_symlink(), 'NOT_A_GIT_REPOSITORY')
     protect.refuse_repository_programs(repo)
     branch = mr._branch(repo)
+    session_repo = os.environ.get('KUWAKEN_REPO') or ''
+    if (mission_arg is None and os.environ.get('KUWAKEN_SESSION') == '1' and session_repo
+            and os.path.realpath(session_repo) == os.path.realpath(str(repo))):
+        mission_arg = os.environ.get('KUWAKEN_MISSION_DIR') or None  # the session's mission, as `kw status` reads it
     directory = Path(os.path.abspath(os.path.expanduser(mission_arg))) if mission_arg else mr.current_directory(repo, branch)
     directory = _validate_mission_dir_readonly(directory, repo)
     d.require(directory.is_dir(), 'MISSION_DIRECTORY_UNSAFE')

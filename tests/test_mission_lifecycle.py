@@ -16,7 +16,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from kuwaken import check as kw_check  # noqa: E402
-from kuwaken import cli, delivery as d, mission as m, mission_run as mr  # noqa: E402
+from kuwaken import adapters, cli, delivery as d, mission as m, mission_run as mr  # noqa: E402
 from tests.test_dx_autonomy import Base, FakeClaude, Tty, git  # noqa: E402
 
 
@@ -51,7 +51,32 @@ class Lifecycle(Base):
                 call(*args, **kwargs)
 
 
+class CodexDaemonTests(unittest.TestCase):
+    def test_guided_0_180_0_stays_out_of_the_background_server_and_exec_is_unchanged(self):
+        profile = {'mode': 'observe', 'args': [], 'mission_dir': None, 'evidence_dir': None}
+
+        def argv(version, *mode_args):
+            with mock.patch.object(mr, '_codex_config', return_value=({}, {}, version)), \
+                    mock.patch.object(adapters, 'codex_policy', return_value=None), \
+                    mock.patch.object(cli, '_require_launcher_now'), \
+                    mock.patch.object(cli, '_session_env', return_value={}), \
+                    mock.patch.dict(os.environ, {'KUWAKEN_SESSION': ''}):
+                return cli._native_invocation('codex', 'codex', '.', profile, 'kw', mode_args)[0]
+
+        self.assertEqual(argv('0.180.0'), ['codex', '--no-daemon'])
+        self.assertEqual(argv('0.180.0', 'exec', '--json'), ['codex', 'exec', '--json'])
+        self.assertEqual(argv('0.179.0'), ['codex'])
+
+
 class SuccessionTests(Lifecycle):
+    def test_check_in_a_launched_session_uses_the_session_mission(self):
+        elsewhere = self.slot().parent.parent / 'chosen'
+        self.new(directory=elsewhere)
+        session = {'KUWAKEN_SESSION': '1', 'KUWAKEN_REPO': str(self.repo), 'KUWAKEN_MISSION_DIR': str(elsewhere)}
+        with mock.patch.dict(os.environ, session):
+            self.assertEqual(kw_check.run_check(str(self.repo))['status'], 'PASS')
+        self.refused('MISSION_DIRECTORY_UNSAFE', kw_check.run_check, str(self.repo))
+
     def test_second_mission_after_end_leaves_the_first_byte_identical(self):
         first = self.new(text='Añadir el primer cambio')
         self.assertEqual(Path(first['mission_dir']), self.slot())

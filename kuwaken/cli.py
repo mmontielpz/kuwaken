@@ -1233,7 +1233,11 @@ def _native_invocation(provider, exe, repo, profile, kuwaken_bin, mode_args=()):
         current, _, _, _, error = _resolve_profile(provider, flags, allow_mode_and_format=True)
         delivery.require(error is None and current['grant_sha256'] == profile['grant_sha256'],
                          error or 'GRANT_BINDING_CHANGED')
-    return [exe, *mode_args, *profile['args']], env, native_version
+    daemon = ()
+    if provider == 'codex' and native_version == '0.180.0' and mode_args[:1] != ('exec',):
+        # 0.180.0 otherwise runs the session in a shared background server, which does not take this environment.
+        daemon = ('--no-daemon',)
+    return [exe, *daemon, *mode_args, *profile['args']], env, native_version
 
 
 def _cmd_native(provider, rest, launch=None):

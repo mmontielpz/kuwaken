@@ -16,6 +16,10 @@ First Experimental Alpha candidate. Everything from here down to the earlier dev
 - Guided Codex path accepts Codex `0.174.0`, `0.178.0`, `0.179.0` and `0.180.0`, and validates its native configuration
   strictly. `0.180.0` was checked offline on Linux `x86_64` (configuration probe, policy rejections, sandbox
   enforcement); no model was called. Known limit: its sandbox does not start with a single-file write entry.
+- In a launched session `kw check` now reads that session's mission, so a mission kept with `--mission DIR` no longer
+  reports `MISSION_DIRECTORY_UNSAFE`.
+- `kw codex` with Codex `0.180.0` passes `--no-daemon`: the default background server does not take the environment
+  KUWAKEN prepares for the session.
 - Private code-of-conduct reporting contact added.
 - The installed wheel now reports the same worker identity digest as a source checkout (`brand_art.py` was left out).
 - Website build dependencies pinned to patched `css-select`, `css-what` and `domutils` through npm `overrides`; the
