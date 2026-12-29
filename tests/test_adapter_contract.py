@@ -992,21 +992,36 @@ class ProviderProfileAndLauncherTests(unittest.TestCase):
     def test_codex_launcher_preserves_effective_policy_and_blocks_unclassified_policy(self):
         commands = ['codex', '--repo', str(self.repo), '--mode', 'observe']
         native = {'codex': '/usr/bin/codex', 'kw': str(self.kuwaken_bin)}
+        credentials = dict.fromkeys(
+            ('GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN',
+             'OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN'), 'fixture-token')
+        for version in ('0.174.0', '0.178.0'):
+            with self.subTest(version=version), mock.patch.dict(os.environ, credentials), \
+                    mock.patch('kuwaken.mission_run._codex_config', return_value=(
+                        {'default_permissions': ':read-only', 'approval_policy': 'never'}, None, version)) as inspect:
+                code, _, error, run_mock = self._run_cli_inproc(commands, which_map=native)
+                self.assertEqual(code, 0, error)
+                inspect.assert_called_once()
+                run_mock.assert_called_once()
+                self.assertEqual(run_mock.call_args.args[0], ['/usr/bin/codex'])
+                self.assertEqual(run_mock.call_args.kwargs['env']['KUWAKEN_PROVIDER'], 'codex')
+                self.assertTrue(credentials.keys().isdisjoint(inspect.call_args.args[2]))
+                self.assertTrue(credentials.keys().isdisjoint(run_mock.call_args.kwargs['env']))
+                self.assertIn('version=' + version, error)
+                self.assertIn('POLICY_ONLY', error)
+                self.assertIn('UNKNOWN', error)
         with mock.patch('kuwaken.mission_run._codex_config', return_value=(
-                {'default_permissions': ':read-only', 'approval_policy': 'never'}, None)) as inspect:
-            code, _, error, run_mock = self._run_cli_inproc(commands, which_map=native)
-            self.assertEqual(code, 0, error)
-            inspect.assert_called_once()
-            run_mock.assert_called_once()
-            self.assertEqual(run_mock.call_args.args[0], ['/usr/bin/codex'])
-            self.assertEqual(run_mock.call_args.kwargs['env']['KUWAKEN_PROVIDER'], 'codex')
-            self.assertIn('POLICY_ONLY', error)
-            self.assertIn('UNKNOWN', error)
-        with mock.patch('kuwaken.mission_run._codex_config', return_value=(
-                {'default_permissions': ':workspace', 'approval_policy': 'never'}, None)):
+                {'default_permissions': ':workspace', 'approval_policy': 'never'}, None, '0.178.0')):
             code, _, error, run_mock = self._run_cli_inproc(commands, which_map=native)
             self.assertEqual(code, 2)
             self.assertIn('requires an effective native read-only policy', error)
+            self.assertNotIn('version=', error)
+            run_mock.assert_not_called()
+        with mock.patch('kuwaken.mission_run._codex_config', side_effect=ValueError('invalid reply')):
+            code, _, error, run_mock = self._run_cli_inproc(commands, which_map=native)
+            self.assertEqual(code, 2)
+            self.assertIn('native Codex policy UNKNOWN', error)
+            self.assertNotIn('version=', error)
             run_mock.assert_not_called()
 
     def test_codex_launches_one_worker_after_rechecking_bound_grant(self):
@@ -1022,7 +1037,7 @@ class ProviderProfileAndLauncherTests(unittest.TestCase):
                   'permissions': {'bounded': {'filesystem': {':minimal': 'read',
                                                            str(self.repo / 'a.txt'): 'write'}}}}
         args = ['codex', '--repo', str(self.repo), '--mission', str(directory), '--mode', 'implement']
-        with mock.patch('kuwaken.mission_run._codex_config', return_value=(config, None)) as inspect:
+        with mock.patch('kuwaken.mission_run._codex_config', return_value=(config, None, '0.178.0')) as inspect:
             code, _, error, _ = self._run_cli_inproc(args, which_map=mapping, run_side_effect=dispatch)
             self.assertEqual(code, 0, error)
             inspect.assert_called_once()
@@ -1482,7 +1497,7 @@ class ClaudeAgyLauncherTests(unittest.TestCase):
 
     def test_a_launcher_lost_after_the_earlier_checks_stops_every_provider(self):  # R2-01
         from kuwaken import cli, mission_run
-        config = ({'default_permissions': ':read-only', 'approval_policy': 'never'}, None)
+        config = ({'default_permissions': ':read-only', 'approval_policy': 'never'}, None, '0.174.0')
         for provider in ('codex', 'claude', 'agy', 'copilot'):
             for moment in ('configuration', 'last'):
                 if moment == 'configuration' and provider != 'codex':
@@ -1561,7 +1576,7 @@ class ClaudeAgyLauncherTests(unittest.TestCase):
                     mock.patch.object(out, 'isatty', return_value=True), \
                     mock.patch.object(cli.shutil, 'which', side_effect=lambda name, **kw: found.get(name)), \
                     mock.patch.object(cli, '_resolve_launcher', side_effect=lambda: (state['launcher'], 'gone')), \
-                    mock.patch.object(mission_run, '_codex_config', return_value=({}, None)), \
+                    mock.patch.object(mission_run, '_codex_config', return_value=({}, None, '0.174.0')), \
                     mock.patch.object(adapters, 'codex_policy', return_value=None), \
                     mock.patch.object(mission.Mission, '__enter__', reading), \
                     mock.patch.object(cli, '_usage_fingerprint', side_effect=lambda *a: state.update(armed=True)), \
@@ -1608,7 +1623,8 @@ class ClaudeAgyLauncherTests(unittest.TestCase):
                 mock.patch.object(cli.shutil, 'which', side_effect=lambda name, **kw: found.get(name)), \
                 mock.patch.object(cli, '_resolve_launcher', return_value=(self.LAUNCHER, None)), \
                 mock.patch.object(mission.Mission, '_live', live), \
-                mock.patch.object(mission_run, '_codex_config', side_effect=lambda *a: fire('configuration') or ({}, None)), \
+                mock.patch.object(mission_run, '_codex_config',
+                                  side_effect=lambda *a: fire('configuration') or ({}, None, '0.174.0')), \
                 mock.patch.object(adapters, 'codex_policy', return_value=None), \
                 mock.patch.object(cli, '_usage_fingerprint', side_effect=lambda *a: fire('final')), \
                 mock.patch.object(cli.subprocess, 'run', side_effect=run), \

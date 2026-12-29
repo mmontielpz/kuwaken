@@ -25,5 +25,10 @@
     "@axe-core/playwright": "4.14.1",
     "@playwright/test": "1.65.1",
     "html-validate": "11.23.0"
+  },
+  "overrides": {
+    "css-select": "7.0.0",
+    "css-what": "8.1.0",
+    "domutils": "4.1.2"
   }
 }

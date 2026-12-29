@@ -4,6 +4,30 @@ This file records notable project changes. Entries under Unreleased are not rele
 
 ## Unreleased
 
+## 2.0.0a1 (release candidate; not released)
+
+First Experimental Alpha candidate. Everything from here down to the earlier development identities is part of it.
+
+- Headless worker (`kw worker exec`, `kw worker identity`; `docs/WORKER_CONTRACT.md`): runs one bounded task from a
+  spec and a separate authorization file and writes a receipt. It checks scope after the run; it is **not** a sandbox.
+  Providers: `codex`, `copilot`, `codewhale`. There is no Claude Code worker.
+- The worker stops the provider's whole process group on timeout, `SIGINT` and `SIGTERM`, and refuses to start a
+  provider when the stop arrives before dispatch.
+- Guided Codex path accepts Codex `0.174.0`, `0.178.0`, `0.179.0` and `0.180.0`, and validates its native configuration
+  strictly. `0.180.0` was checked offline on Linux `x86_64` (configuration probe, policy rejections, sandbox
+  enforcement); no model was called. Known limit: its sandbox does not start with a single-file write entry.
+- In a launched session `kw check` now reads that session's mission, so a mission kept with `--mission DIR` no longer
+  reports `MISSION_DIRECTORY_UNSAFE`.
+- `kw codex` with Codex `0.180.0` passes `--no-daemon`: the default background server does not take the environment
+  KUWAKEN prepares for the session.
+- Live qualification was run once, on build `9c40812`: Codex headless passed; the guided paths did not qualify. The
+  fixes listed here came afterwards and have offline regression evidence only; the released build was not run live.
+- Private code-of-conduct reporting contact added.
+- The installed wheel now reports the same worker identity digest as a source checkout (`brand_art.py` was left out).
+- Website build dependencies pinned to patched `css-select`, `css-what` and `domutils` through npm `overrides`; the
+  built site is unchanged.
+- Provider status for this release is in `README.md` and `QUALIFICATION_MATRIX.md`.
+
 - DX-AUTONOMY-001 (not released; experimental, `POLICY_ONLY`): `kw mission start --launch claude` installs the Claude Code Skill, records Gate 1, writes a mission brief and starts the session; such a mission grants no Git operation unless `--allow-commit`. `--auto` requests native Auto Mode (the effective mode is not observed). Session starts and ends are recorded, `kw mission status` works without arguments, and `kw mission handoff` writes a candidate-bound reviewer bundle and validates a structured verdict, which is never acceptance. `--minutes` is `NOT_ENFORCED`. A grant may now list no operations. Fixes DF-1 (a test fixture that followed an inherited Python cache prefix).
 
 - **Breaking for installed commands (DX-READY-001A; not released): `kw` is the only installed executable.** The `kuwaken`, `forgi` and `ai-sdlc` commands are retired. To upgrade, reinstall the new wheel in KUWAKEN's own environment with `pip install --force-reinstall`, or with `uv tool install --reinstall` (a plain `pip install` of the same version number changes nothing), then update scripts, CI and aliases to `kw`; `python3 -m kuwaken` still works. The framework stays KUWAKEN and the package, modules, repository and Skill directory stay `kuwaken`. Result, grant, baseline and journal contracts keep their formats and identifiers. Installing the previous wheel restores the old commands. See the [Quickstart](docs/QUICKSTART.md).

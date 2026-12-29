@@ -6,6 +6,14 @@
 
 ---
 
+## Amendment 2026-12-28 (owner decisions for `2.0.0a1`)
+
+- Contents include the existing headless worker. The `M07` hold is lifted only to integrate and publish it; nothing else in `M07` is opened.
+- `RG-4`: release targets are Codex and Claude Code; Antigravity and Copilot requalification is deferred and they ship as experimental.
+- `RG-8`: the simplified `OD-36` preservation strategy applies (verified unencrypted copies; no encryption or secrets package). Publication still needs explicit owner authorization.
+- `RG-7`: the private conduct contact already published for KARASU is reused, pending owner confirmation at release.
+- The rows below record `ST-04` and are not current for this candidate.
+
 ## 1. Release Requirements Matrix (`RG-1`–`RG-8`)
 
 | Gate | Requirement | Current State | Remaining Action for `ST-05` |

@@ -2084,6 +2084,9 @@ def _codex_config(exe, repo, env):
             server.stdin.write((json.dumps(request) + '\n').encode())
             server.stdin.flush()
 
+        def invalid_constant(value):
+            raise ValueError('invalid native configuration constant: ' + value)
+
         def read(identity):
             nonlocal received
             while time.monotonic() < deadline:
@@ -2098,12 +2101,17 @@ def _codex_config(exe, repo, env):
                         break
                     pending.extend(chunk)
                     continue
-                value = json.loads(pending[:end])
+                try:
+                    value = json.loads(pending[:end].decode('utf-8'), object_pairs_hook=d.object_pairs,
+                                       parse_constant=invalid_constant)
+                except (d.Rejected, RecursionError) as exc:
+                    raise ValueError('malformed native configuration response') from exc
                 del pending[:end + 1]
-                if isinstance(value, dict) and 'id' not in value and 'method' in value and 'error' not in value:
+                if (isinstance(value, dict) and isinstance(value.get('method'), str)
+                        and not {'id', 'error', 'result'}.intersection(value)):
                     continue
                 if (not isinstance(value, dict) or type(value.get('id')) is not int or value['id'] != identity
-                        or 'error' in value or not isinstance(value.get('result'), dict)):
+                        or 'error' in value or 'method' in value or not isinstance(value.get('result'), dict)):
                     break
                 return value['result']
             raise ValueError('native configuration unavailable')
@@ -2113,14 +2121,20 @@ def _codex_config(exe, repo, env):
                                 'capabilities': {'experimentalApi': True}}, 0)
             identity = read(0)
             agent = identity.get('userAgent')
-            if (not isinstance(agent, str) or not agent.startswith('kuwaken/0.174.0 ')
-                    or identity.get('platformOs') != 'linux'):
+            if not isinstance(agent, str) or identity.get('platformOs') != 'linux':
+                raise ValueError('unsupported native Codex version or platform')
+            product, _, details = agent.partition(' ')
+            client, _, version = product.partition('/')
+            if client != 'kuwaken' or version not in ('0.174.0', '0.178.0', '0.179.0', '0.180.0') or not details.strip():
                 raise ValueError('unsupported native Codex version or platform')
             send('initialized', {})
             send('config/read', {'cwd': str(repo), 'includeLayers': False}, 1)
             config = read(1)['config']
             send('configRequirements/read', {}, 2)
-            return config, read(2)['requirements']
+            requirements = read(2)['requirements']
+            if not isinstance(config, dict) or (requirements is not None and not isinstance(requirements, dict)):
+                raise ValueError('invalid native configuration or requirements')
+            return config, requirements, version
         finally:
             # The probe owns only this short-lived stdio process.
             if server.poll() is None:
@@ -2527,8 +2541,8 @@ def _run_guided_worker(repo, directory, captured, executable, verification, prov
         flags = ['--repo', str(repo), '--mission', str(directory), '--mode', 'implement', '--evidence', str(worker)]
         profile, _, _, meta, error = _resolve_profile('codex', flags, allow_mode_and_format=True)
         d.require(error is None and profile['grant_sha256'] == captured['digest'], error or 'GRANT_BINDING_CHANGED')
-        argv, env = _native_invocation('codex', executable, repo, profile, meta[1],
-                                       ('exec', '--ephemeral', '--json', prompt))
+        argv, env, native_version = _native_invocation('codex', executable, repo, profile, meta[1],
+                                                       ('exec', '--ephemeral', '--json', prompt))
         log_path, usage_before = worker / 'codex.jsonl', None
     else:
         with m.Mission(repo, directory) as held:
@@ -2561,8 +2575,8 @@ def _run_guided_worker(repo, directory, captured, executable, verification, prov
             'Use the exact allowed paths above. Finish only after verification.'
         )
         usage_before = _usage_fingerprint(profile['usage_file'])
-        argv, env = _native_invocation('copilot', executable, repo, profile, None,
-                                       ('--output-format', 'json', '-p', prompt))
+        argv, env, _ = _native_invocation('copilot', executable, repo, profile, None,
+                                          ('--output-format', 'json', '-p', prompt))
         log_path = worker / 'copilot.jsonl'
 
     _confirm_launch(provider, repo, profile, meta[1] if provider == 'codex' else None)
@@ -2583,7 +2597,8 @@ def _run_guided_worker(repo, directory, captured, executable, verification, prov
         usage = _parse_codex_usage(log_path)
         _evidence(directory, 'guided-worker', dict(provider=provider, worker_commands=1, exit_code=exit_code,
                                                   elapsed_ms=int((time.monotonic() - started) * 1000),
-                                                  reported_usage=usage, native_approval_prompts='UNKNOWN'))
+                                                  reported_usage=usage, native_approval_prompts='UNKNOWN',
+                                                  native_version=native_version))
     else:
         usage, usage_status, denials = _parse_copilot_observations(log_path, profile['usage_file'], usage_before)
         runner_intact = True

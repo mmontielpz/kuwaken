@@ -30,6 +30,93 @@ ANALYSES = ['Analyze (actions)', 'Analyze (javascript-typescript)', 'Analyze (py
 TRUNK_FLAGS = tuple(part for name in ANALYSES for part in ('--trunk-security-check', name))
 
 
+class CodexConfigTests(unittest.TestCase):
+    CONFIG = {'default_permissions': ':read-only', 'approval_policy': 'never'}
+    SERVER = """
+import json
+import sys
+
+replies = iter(json.loads(sys.argv[1]))
+for method, identity in (('initialize', 0), ('initialized', None),
+                         ('config/read', 1), ('configRequirements/read', 2)):
+    request = json.loads(sys.stdin.readline())
+    assert request['method'] == method and request.get('id') == identity
+    if identity is not None:
+        reply = next(replies)
+        if reply is None:
+            break
+        print(reply, flush=True)
+"""
+
+    def probe(self, replies):
+        command = [sys.executable, '-B', '-u', '-c', self.SERVER, json.dumps(replies)]
+        with tempfile.TemporaryDirectory() as repo:
+            server = subprocess.Popen(command, cwd=repo, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL)
+            with patch.object(run.subprocess, 'Popen', return_value=server) as start:
+                try:
+                    return run._codex_config('/fixture/codex', repo, {})
+                finally:
+                    start.assert_called_once_with(
+                        ['/fixture/codex', 'app-server', '--listen', 'stdio://'], cwd=repo, env={},
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    @staticmethod
+    def identity(agent, platform='linux'):
+        return json.dumps({'id': 0, 'result': {'userAgent': agent, 'platformOs': platform}})
+
+    def test_reads_configuration_from_each_supported_linux_version(self):
+        for version in ('0.174.0', '0.178.0', '0.179.0', '0.180.0'):
+            with self.subTest(version=version):
+                reply = json.dumps({'id': 1, 'result': {'config': self.CONFIG}})
+                self.assertEqual(self.probe([
+                    self.identity(f'kuwaken/{version} (Linux; x86_64)'),
+                    '{"method":"warning","params":{}}\n' + reply,
+                    '{"id":2,"result":{"requirements":null}}',
+                ]), (self.CONFIG, None, version))
+
+    def test_rejects_unsupported_native_identities(self):
+        for agent, platform in (
+            ('kuwaken/0.177.0 (Linux)', 'linux'),
+            ('kuwaken/0.179.1 (Linux)', 'linux'),
+            ('kuwaken/0.180.1 (Linux)', 'linux'),
+            ('kuwaken/0.181.0 (Linux)', 'linux'),
+            ('kuwaken/0.179.0-beta (Linux)', 'linux'),
+            ('kuwaken/0.179.00 (Linux)', 'linux'),
+            ('kuwaken/0.178.0-beta (Linux)', 'linux'),
+            ('different/0.178.0 (Linux)', 'linux'),
+            ('kuwaken/0.178.0 (macOS)', 'macos'),
+            ('kuwaken/0.178.0 ', 'linux'),
+            (178, 'linux'),
+        ):
+            with self.subTest(agent=agent, platform=platform), self.assertRaises(ValueError):
+                self.probe([self.identity(agent, platform)])
+
+    def test_rejects_malformed_or_unavailable_required_replies(self):
+        valid = [
+            self.identity('kuwaken/0.178.0 (Linux)'),
+            json.dumps({'id': 1, 'result': {'config': self.CONFIG}}),
+            '{"id":2,"result":{"requirements":null}}',
+        ]
+        for index, invalid in (
+            (0, None), (1, None), (2, None),
+            (0, '{invalid JSON'),
+            (1, '{"id":true,"result":{"config":{}}}'),
+            (1, '{"id":2,"result":{"config":{}}}'),
+            (1, '{"id":1,"error":{},"result":{"config":{}}}'),
+            (1, '{"method":"warning","result":{}}\n' + valid[1]),
+            (1, '{"id":1,"result":{"config":null}}'),
+            (1, '{"id":1,"result":{"config":{},"config":{}}}'),
+            (1, '{"id":1,"result":{"config":{"value":NaN}}}'),
+            (2, '{"id":2,"result":{}}'),
+            (2, '{"id":2,"result":{"requirements":[]}}'),
+        ):
+            with self.subTest(index=index, invalid=invalid), self.assertRaises((ValueError, KeyError)):
+                replies = valid.copy()
+                replies[index] = invalid
+                self.probe(replies)
+
+
 class LifecycleDouble(fx.HostedDouble):
     """The hosted double extended with ready, merge, trunk objects and ref deletion."""
 
@@ -1986,7 +2073,7 @@ class LifecycleTests(unittest.TestCase):
                    patch.object(cli, '_resolve_kuwaken_bin', side_effect=launcher),
                    patch.object(cli, '_native_invocation', side_effect=invocation),
                    patch.object(m.Mission, '__enter__', reading),
-                   patch.object(run, '_codex_config', return_value=({}, None)),
+                   patch.object(run, '_codex_config', return_value=({}, None, '0.174.0')),
                    patch('kuwaken.adapters.codex_policy', return_value=None),
                    patch.object(subprocess, 'Popen', Recording)]
         for item in patches:
@@ -2245,7 +2332,7 @@ class LifecycleTests(unittest.TestCase):
         captured = d.load(self.directory / 'grant.json')
         self.assertEqual(captured['digest'], grant_result['grant_sha256'])
         with patch.object(run, '_codex_config', return_value=(
-                {'default_permissions': ':workspace', 'approval_policy': 'never'}, None)) as inspect:
+                {'default_permissions': ':workspace', 'approval_policy': 'never'}, None, '0.178.0')) as inspect:
             with self.assertRaisesRegex(d.Rejected, 'explicit native permission profile'):
                 run._run_guided_worker(self.repo, self.directory, captured, '/fake/codex', ['fixture-check'])
         inspect.assert_called_once()
