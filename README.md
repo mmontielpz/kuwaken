@@ -112,7 +112,7 @@ KUWAKEN is experimental, supervised and `POLICY_ONLY`: it records decisions and 
 
 | Provider | Status for `2.0.0a1` | Headless worker |
 |---|---|---|
-| OpenAI Codex, headless | **Qualified**: one live run, Linux `x86_64`, Codex `0.180.0` | Yes |
+| OpenAI Codex, headless | **Qualified on the earlier build `9c40812`** (one live run, Linux `x86_64`, Codex `0.180.0`); this release has offline evidence only | Yes |
 | OpenAI Codex, guided (`kw codex`) | **Unqualified**: the live session ended without running a turn | No |
 | Claude Code, guided only (`kw claude`, `kw mission start`) | **Experimental**: verify with `kw check --mission` from your own shell | No |
 | Google Antigravity | Experimental; not requalified for this release | No |

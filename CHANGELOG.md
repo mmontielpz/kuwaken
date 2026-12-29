@@ -20,6 +20,8 @@ First Experimental Alpha candidate. Everything from here down to the earlier dev
   reports `MISSION_DIRECTORY_UNSAFE`.
 - `kw codex` with Codex `0.180.0` passes `--no-daemon`: the default background server does not take the environment
   KUWAKEN prepares for the session.
+- Live qualification was run once, on build `9c40812`: Codex headless passed; the guided paths did not qualify. The
+  fixes listed here came afterwards and have offline regression evidence only; the released build was not run live.
 - Private code-of-conduct reporting contact added.
 - The installed wheel now reports the same worker identity digest as a source checkout (`brand_art.py` was left out).
 - Website build dependencies pinned to patched `css-select`, `css-what` and `domutils` through npm `overrides`; the
