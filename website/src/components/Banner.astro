@@ -1,0 +1,22 @@
+---
+// Shown on every page until a fixed release exists. Same scope as the README warning and the 2.0.0a1 release notes.
+const advisory = 'https://github.com/mmontielpz/kuwaken/security/advisories';
+---
+<div class="security-warning" role="note" aria-label="Security warning">
+  <p><strong><code>2.0.0a1</code> has known security vulnerabilities, and there is no fixed release.</strong> The <code>main</code> branch contains the same affected code: building it does not give you a fix.</p>
+  <ul>
+    <li><code>kw worker exec</code> (confirmed with Codex) and <code>kw mission resume --guided</code> (possible, depending on the permission profile): the agent can read your credential files (<a href={`${advisory}/GHSA-5hj5-xmjj-r779`}>GHSA-5hj5-xmjj-r779</a>).</li>
+    <li><code>kw doctor preflight --delivery</code> (confirmed) and mission delivery push and remote checks (same code): the checkout's Git settings can expose your GitHub credential to another server (<a href={`${advisory}/GHSA-4p2r-qg5r-v8h6`}>GHSA-4p2r-qg5r-v8h6</a>).</li>
+    <li><code>kw doctor</code>, <code>kw doctor preflight</code>, <code>kw mission status</code> and <code>kw baseline</code>: with a relative <code>PATH</code> entry or one inside the checkout, a program from the repository can run (same advisory).</li>
+  </ul>
+  <p><strong>Do now:</strong> stop using <code>kw worker exec</code>, <code>kw mission resume --guided</code> and delivery. Keep every <code>PATH</code> entry absolute and outside repositories while using <code>kw</code>. Not every command and version was tested. Read both advisories for limits and for when to rotate credentials.</p>
+</div>
+
+<style>
+  /* System fonts only: a late web font would re-wrap this block and move the whole page down. */
+  .security-warning { padding: 0.75rem var(--sl-nav-pad-x); border-bottom: 2px solid var(--sl-color-orange); background: var(--sl-color-orange-low); color: var(--sl-color-white); font-size: var(--sl-text-sm); font-family: system-ui, sans-serif; line-height: 1.5; overflow-wrap: anywhere; }
+  code { font-family: ui-monospace, monospace; }
+  p, ul { margin: 0; }
+  ul { padding-inline-start: 1.25rem; }
+  a { color: inherit; }
+</style>
