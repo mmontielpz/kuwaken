@@ -22,6 +22,17 @@
 
 A lightweight, provider-agnostic Agentic Engineering Framework for governed and verifiable development with native AI coding agents.
 
+> [!WARNING]
+> **`2.0.0a1` has known security vulnerabilities, and there is no fixed release.** The `main` branch contains the same affected code: building it does **not** give you a fix.
+>
+> | Affected operation | Risk |
+> |---|---|
+> | `kw worker exec` (confirmed with Codex), `kw mission resume --guided` (possible, depending on the permission profile) | The agent can read your credential files ([GHSA-5hj5-xmjj-r779](https://github.com/mmontielpz/kuwaken/security/advisories/GHSA-5hj5-xmjj-r779)) |
+> | `kw doctor preflight --delivery` (confirmed), mission delivery push and remote checks (same code) | The checkout's Git settings can expose your GitHub credential to another server ([GHSA-4p2r-qg5r-v8h6](https://github.com/mmontielpz/kuwaken/security/advisories/GHSA-4p2r-qg5r-v8h6)) |
+> | `kw doctor`, `kw doctor preflight`, `kw mission status`, `kw baseline` | With a relative `PATH` entry or one inside the checkout, a program from the repository can run (same advisory) |
+>
+> **Do now:** stop using `kw worker exec`, `kw mission resume --guided` and delivery. Keep every `PATH` entry absolute and outside repositories while using `kw` (an activated virtual environment inside a project counts as inside). Commands and versions not listed here were not all tested. Read both advisories for limits and for when to rotate credentials.
+
 ## Why KUWAKEN?
 
 AI coding agents can drift out of scope, silently edit tests or governance files, or claim completion without verifiable evidence.
