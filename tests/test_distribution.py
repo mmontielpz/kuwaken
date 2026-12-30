@@ -98,11 +98,10 @@ def installed_product_checks(python, cli, scratch):
         check.assertFalse(origin.startswith(str(ROOT) + os.sep), origin)
     isolated = [str(python), '-I', '-B', str(cli), 'doctor', 'preflight']
     check.assertIn('classification.', run(isolated))
-    output = run(isolated + ['--delivery', 'o/r', '--evidence', str(evidence)])
-    for line in ('fact.delivery.repository_readback=OBSERVED', 'fact.delivery.write_permission=OBSERVED',
-                 'fact.delivery.transport_readback=OBSERVED', 'fact.delivery.push_capability=UNKNOWN',
-                 'fact.delivery.evidence_directory=OBSERVED', 'classification.delivery.profile=NATIVE_HANDOFF'):
-        check.assertIn(line, output)
+    refused = subprocess.run(isolated + ['--delivery', 'o/r', '--evidence', str(evidence)], cwd=work, env=env,
+                             capture_output=True, text=True, timeout=120)
+    check.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+    check.assertIn('AUTHENTICATED_DELIVERY_DISABLED', refused.stderr)
     check.assertEqual(list(evidence.iterdir()), [])
 
 

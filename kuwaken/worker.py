@@ -33,6 +33,7 @@ import time
 from . import __version__ as KUWAKEN_VERSION
 from ._root import framework_root
 from . import delivery as d
+from . import safety
 from . import mission_run
 from . import worker_codewhale
 
@@ -1060,6 +1061,8 @@ def main(rest):
     if len(rest) == 2 and rest[1] in ('-h', '--help'):
         sys.stdout.write(USAGE)
         return 0
+    _err('kw worker exec: BLOCKED: %s (GHSA-5hj5-xmjj-r779)' % safety.HEADLESS)
+    return 2
     parsed = _parse_exec_args(rest[1:])
     if parsed is None:
         _err('usage: kw worker exec --spec SPEC --authorization AUTH --receipt RECEIPT')

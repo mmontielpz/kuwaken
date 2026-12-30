@@ -1730,6 +1730,7 @@ class ClaudeAgyLauncherTests(unittest.TestCase):
                 (directory / name).write_bytes(data)
                 (directory / name).chmod(0o600)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_a_relative_path_entry_probes_and_starts_the_same_executable(self):
         from kuwaken import cli
         caller, seen = self.state / 'caller', self.state / 'seen'

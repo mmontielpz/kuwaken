@@ -11,6 +11,7 @@ import sys
 
 from . import delivery as d
 from . import mission_run as run
+from . import safety
 
 FIXTURE = run.FIXTURE
 NOTE = ('claude-native, POLICY_ONLY: intended to be mediated by a Claude Code permission prompt, which this tool '
@@ -112,4 +113,5 @@ def serve(lines, out):
 
 
 if __name__ == '__main__':
+    safety.restrict_path(sys.argv[1:])
     serve(sys.stdin, sys.stdout)

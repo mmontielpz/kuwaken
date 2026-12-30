@@ -2,6 +2,17 @@
 
 This file records notable project changes. Entries under Unreleased are not released functionality.
 
+## Unreleased — security maintenance candidate (not published)
+
+Addresses GHSA-5hj5-xmjj-r779 and GHSA-4p2r-qg5r-v8h6 by removing function. Nothing re-enables it.
+
+- `kw worker exec`, `kw mission resume` (including `--guided`), `mission accept` and `mission reconcile` refuse.
+- `kw doctor preflight --delivery` refuses, and no GitHub CLI call or Git network operation is started.
+- `kw` ignores `PATH` entries that are relative or inside the current or named checkout. Checks that relied on such
+  an entry (for example an in-repository virtualenv) no longer find the program there.
+
+Not changed: `kw codex|claude|copilot|agy` and `kw check` (which runs the repository's declared commands unsandboxed).
+
 ## Unreleased
 
 ## 2.0.0a1 (release candidate; not released)

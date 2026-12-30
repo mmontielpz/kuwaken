@@ -12,6 +12,7 @@ import tempfile
 import urllib.parse
 
 from . import delivery as d
+from . import safety
 from .delivery_executor import Executor, before_launch
 from .native_git import GitAdapter, Journal
 
@@ -180,6 +181,7 @@ class NativeRemote:
             self.authority()
 
     def run(self, tool, args, *, env=None, ok=(0,), input_data=None, mutates=False):
+        d.require(tool != self.gh, safety.DELIVERY)  # every GitHub CLI call carries the owner's credential
         argv, env = [tool, *args], self.env if env is None else env
         input_data = input_data if input_data is not None else b''
         if mutates:
@@ -195,6 +197,7 @@ class NativeRemote:
         return result
 
     def git_transport(self, *args, hooks=None, guard=None, mutates=False):
+        d.require(False, safety.DELIVERY)  # every Git network operation passes here
         env = dict(self.env, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
                    GIT_TERMINAL_PROMPT='0', GIT_NO_REPLACE_OBJECTS='1')
         argv = ['--no-optional-locks', '-c', 'http.followRedirects=false', '-c', 'credential.helper=',

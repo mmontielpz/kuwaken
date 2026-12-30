@@ -37,6 +37,7 @@ from pathlib import Path
 
 from ._root import framework_root
 from . import _ui
+from . import safety
 
 __all__ = ['main', 'ROOT', 'VERIFIER']
 
@@ -64,7 +65,7 @@ USAGE = (
     '  status [--repo PATH]         read-only repository, Skill, and mission status\n'
     '  doctor [--repo PATH]         read-only environment and provider check\n'
     '  claude|codex|agy|copilot     launch a native provider with mission scope\n'
-    '  mission <subcommand>         start, prepare, grant, resume, accept, or inspect a mission\n'
+    '  mission <subcommand>         start, prepare, grant, end, or inspect a mission\n'
     '  check [--repo PATH]          run authorized checks and verify scope deterministically\n'
     '  verify|baseline|seal|codes   run scripts/verify_scope.py directly\n'
     '  --version                    print the installed CLI version\n'
@@ -79,8 +80,8 @@ USAGE_ALL = (
     '  codex                        launch native Codex with checked mission scope\n'
     '  claude | agy                 launch Claude Code or Antigravity: observe, or implement under a grant\n'
     '  copilot                      launch native Copilot CLI with mission context\n'
-    '  mission start|prepare|grant|resume|accept|status  one mission from preparation through verified closure (docs/DELIVERY_EXECUTOR.md)\n'
-    '  worker exec|identity         headless coding-agent worker under delegated auth or runtime identity JSON (docs/WORKER_CONTRACT.md)\n'
+    '  mission start|prepare|grant|status|end  mission preparation and state (resume, accept, reconcile are disabled)\n'
+    '  worker identity              runtime identity JSON (worker exec is disabled)\n'
     '  check [--repo PATH] [--mission DIR] [--timeout S] [--verbose] [--json]  run bound local checks and verify scope\n'
     '  verify|baseline|seal|codes   run scripts/verify_scope.py with the same arguments (verify supports --format summary|json)\n'
     '  adapter list|validate|matrix read-only provider adapter declarations (see adapters/README.md)\n'
@@ -1382,6 +1383,9 @@ def _cmd_native(provider, rest, launch=None):
 
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
+    dropped = safety.restrict_path(args)
+    if dropped:
+        _err('kw: ignored %d PATH entries that are relative or inside this checkout' % dropped)
     if not args:
         sys.stderr.write(USAGE)
         return 2
@@ -1409,6 +1413,9 @@ def main(argv=None):
     if command == 'doctor':
         if rest and rest[0] == 'preflight':
             from kuwaken import preflight
+            if any(item == '--delivery' or item.startswith('--delivery=') for item in rest[1:]):
+                _err('kw doctor preflight: BLOCKED: %s (GHSA-4p2r-qg5r-v8h6)' % safety.DELIVERY)
+                return 2
             parsed = preflight.parse_arguments(rest[1:])
             if parsed is None:
                 _err(preflight.usage())
