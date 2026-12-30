@@ -172,7 +172,7 @@ def verify_release_artifacts(output, reference_source, expected_wheel_digest):
         unrelated = project / 'owner.txt'
         unrelated.write_text('preserve this file\n', encoding='utf-8')
         virtualenv = Path(tmp) / 'venv'
-        venv.EnvBuilder(with_pip=True).create(virtualenv)
+        venv.EnvBuilder(with_pip=True, symlinks=os.name != 'nt').create(virtualenv)
         python = virtualenv / 'bin/python'
         cli = virtualenv / 'bin/kw'
         current_cli = {}
@@ -389,7 +389,7 @@ class VersionAndSkillTests(unittest.TestCase):
                 return done.returncode == 0 and done.stdout.startswith('kuwaken ')
 
             def pip_environment(folder):
-                venv.EnvBuilder(with_pip=True).create(folder)
+                venv.EnvBuilder(with_pip=True, symlinks=os.name != 'nt').create(folder)
                 done = run([folder / 'bin/python', '-I', '-m', 'pip', 'install', '--no-index', '--no-deps',
                             '--isolated', '--disable-pip-version-check', wheel])
                 self.assertEqual(done.returncode, 0, done.stderr[-600:])
@@ -468,7 +468,7 @@ class VersionAndSkillTests(unittest.TestCase):
             with zipfile.ZipFile(wheel, 'w') as archive:  # a stand-in: only pip's hash enforcement is under test
                 for name, body in files.items():
                     archive.writestr(name, body)
-            venv.EnvBuilder(with_pip=True).create(tmp / 'venv')
+            venv.EnvBuilder(with_pip=True, symlinks=os.name != 'nt').create(tmp / 'venv')
             env = {k: v for k, v in os.environ.items() if not k.startswith(('PIP_', 'PYTHON'))}
 
             def install(requirement):
@@ -628,14 +628,14 @@ class InstalledProductTests(unittest.TestCase):
                 '-w', str(tmp / 'wheel'), str(unpacked), cwd=tmp)
             wheel, = (tmp / 'wheel').glob('*.whl')
             virtualenv = tmp / 'venv'
-            venv.EnvBuilder(with_pip=True).create(virtualenv)
+            venv.EnvBuilder(with_pip=True, symlinks=os.name != 'nt').create(virtualenv)
             install_reviewed_wheel(virtualenv / 'bin/python', wheel, sha256(wheel), env, tmp)
             # Launcher permissions come from the installing umask; the resolver accepts only what it can see is safe.
             for mask in (0o022, 0o002, 0o077):
                 scoped = tmp / ('umask%03o' % mask)
                 previous = os.umask(mask)
                 try:
-                    venv.EnvBuilder(with_pip=True).create(scoped)
+                    venv.EnvBuilder(with_pip=True, symlinks=os.name != 'nt').create(scoped)
                     install_reviewed_wheel(scoped / 'bin/python', wheel, sha256(wheel), env, tmp)
                 finally:
                     os.umask(previous)
