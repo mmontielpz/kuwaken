@@ -9,7 +9,7 @@
 
 **Engineering the agentic era.**
 
-*Your AI. Your workflow. Our engineering foundation.*\
+*Your AI. Your workflow. One quality gate.*\
 *Simple outside. Rigorous inside.*
 
 [![CI](https://github.com/mmontielpz/kuwaken/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mmontielpz/kuwaken/actions/workflows/ci.yml)
@@ -20,7 +20,9 @@
 
 </div>
 
-A lightweight, provider-agnostic Agentic Engineering Framework for governed and verifiable development with native AI coding agents.
+Agree what an AI-assisted change may touch and which checks must pass. Do the work with your own agent. Then run one command that reports what happened.
+
+KUWAKEN is a lightweight, provider-agnostic Agentic Engineering Framework for governed and verifiable development with native AI coding agents.
 
 > [!WARNING]
 > **`2.0.0a1` has known security vulnerabilities, and there is no fixed release.** The `main` branch contains the same affected code: building it does **not** give you a fix.
@@ -33,6 +35,16 @@ A lightweight, provider-agnostic Agentic Engineering Framework for governed and 
 >
 > **Do now:** stop using `kw worker exec`, `kw mission resume --guided` and delivery. Keep every `PATH` entry absolute and outside repositories while using `kw` (an activated virtual environment inside a project counts as inside). Commands and versions not listed here were not all tested. Read both advisories for limits and for when to rotate credentials.
 
+## Release status
+
+| | `2.0.0a1` (published) | Reduced core (`2.0.0a3`, proposed) |
+|---|---|---|
+| Availability | GitHub pre-release and `main`; not on PyPI | **Not released**; not in this repository yet |
+| Security | Two high-severity advisories, no fix | Affected features removed; **not independently reviewed** |
+| Scope | Missions, checks, verifier, launchers, headless worker, delivery | Mission, checks and verifier only; starts no agent |
+
+Whether `2.0.0a3` is released depends on [product validation](https://github.com/mmontielpz/kuwaken/blob/main/docs/BENCHMARKS.md) and the gates in the [roadmap](https://github.com/mmontielpz/kuwaken/blob/main/docs/PUBLIC_ROADMAP.md).
+
 ## Why KUWAKEN?
 
 AI coding agents can drift out of scope, silently edit tests or governance files, or claim completion without verifiable evidence.
@@ -42,7 +54,7 @@ AI coding agents can drift out of scope, silently edit tests or governance files
 - **Check the result.** An offline verifier compares Git changes and test results with that agreement.
 - **You decide.** Nothing is accepted until you accept it.
 
-KUWAKEN is Experimental Alpha (`2.0.0a1`), tested on Linux only, and built from source: there is no PyPI package or release. It detects problems after the work is done. It is **not a sandbox**.
+KUWAKEN is Experimental Alpha (`2.0.0a1`), tested on Linux only, and not on PyPI: it is a GitHub pre-release, or built from source. It detects problems after the work is done. It is **not a sandbox**.
 
 ## Quick Start
 
@@ -132,11 +144,11 @@ KUWAKEN is experimental, supervised and `POLICY_ONLY`: it records decisions and 
 
 The guided Codex path accepts Codex `0.174.0`, `0.178.0`, `0.179.0` and `0.180.0`. With `0.180.0`, grant directories rather than single files: its Linux sandbox does not start when a permission profile makes one file writable. `kw codex` passes no task to Codex; type it in the session. With `0.180.0`, `kw` starts Codex with `--no-daemon`.
 
-Claude Code, OpenAI Codex, Google Antigravity and GitHub Copilot CLI have each had a minimum live observation on Linux, on earlier builds. That is not full support: deep qualification has not been run for any of them, and no benchmark has been run. The [qualification matrix](QUALIFICATION_MATRIX.md) records versions, scope and holds.
+Claude Code, OpenAI Codex, Google Antigravity and GitHub Copilot CLI have each had a minimum live observation on Linux, on earlier builds. That is not full support: deep qualification has not been run for any of them, and no benchmark has been run on agent quality or productivity ([what has been measured](https://github.com/mmontielpz/kuwaken/blob/main/docs/BENCHMARKS.md)). The [qualification matrix](QUALIFICATION_MATRIX.md) records versions, scope and holds.
 
 ## Documentation
 
-[Quickstart](docs/QUICKSTART.md) · [Workflow](WORKFLOW.md) · [Result contract](RESULT_CONTRACT.md) · [Delivery](docs/DELIVERY_EXECUTOR.md) · [All documentation](https://github.com/mmontielpz/kuwaken/blob/main/docs/README.md)
+[Quickstart](docs/QUICKSTART.md) · [Workflow](WORKFLOW.md) · [Result contract](RESULT_CONTRACT.md) · [Delivery](docs/DELIVERY_EXECUTOR.md) · [Benchmarks](https://github.com/mmontielpz/kuwaken/blob/main/docs/BENCHMARKS.md) · [All documentation](https://github.com/mmontielpz/kuwaken/blob/main/docs/README.md)
 
 ## Contributing and license
 

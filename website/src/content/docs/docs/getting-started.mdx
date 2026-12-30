@@ -3,9 +3,14 @@ title: Getting started
 description: "Run one bounded task with KUWAKEN, from plan approval to human acceptance."
 ---
 
+import { Aside } from '@astrojs/starlight/components';
 import CodeBlock from '../../../components/CodeBlock.astro';
 import { codeBlock } from '../../../lib/canonical.mjs';
 import { doc, page } from '../../../lib/links.mjs';
+
+<Aside type="danger" title="Known high-severity vulnerabilities">
+`2.0.0a1` and `main` are affected, and there is no fixed release. Anything you build or install from the installation page contains the affected code. Do not use `kw worker exec`, `kw mission resume --guided` or delivery, and keep every `PATH` entry absolute and outside repositories. <a href={page('security')}>Affected operations and mitigations</a>.
+</Aside>
 
 KUWAKEN handles one bounded task at a time, with two human gates by default (Gate 1 plan approval, Gate 2 exact-SHA acceptance). It is experimental.
 

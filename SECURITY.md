@@ -2,6 +2,15 @@
 
 KUWAKEN is a lightweight, provider-agnostic Agentic Engineering Framework: governance contracts, an Agent Skill and a deterministic offline CLI verifier. Its security boundary is policy only. It does not enforce agent permissions or provide a security boundary. Use repository access controls, tool permissions, and human review.
 
+## Published advisories
+
+| Advisory | Affects | Fixed release |
+|---|---|---|
+| [GHSA-5hj5-xmjj-r779](https://github.com/mmontielpz/kuwaken/security/advisories/GHSA-5hj5-xmjj-r779) (high) | `2.0.0a1`, `main`: headless worker and guided resume | none |
+| [GHSA-4p2r-qg5r-v8h6](https://github.com/mmontielpz/kuwaken/security/advisories/GHSA-4p2r-qg5r-v8h6) (high) | `2.0.0a1`, `main`: delivery, preflight and commands that look programs up on `PATH` | none |
+
+No released version is free of these. See the [README warning](README.md) for what to stop doing.
+
 ## What is and is not enforced
 
 KUWAKEN does **not** sandbox, authorize or stop an agent. Its controls fall into four classes; do not read a higher class into a lower one.
@@ -101,11 +110,9 @@ When a verified private route is available, provide the affected version or snap
 
 | Version or state | Support policy |
 | --- | --- |
-| Current unreleased experimental version (`2.0.0a1`) | Best-effort assessment against the identified commit; not a stable supported release. |
-| Published releases | None exist; no release branch currently receives fixes. |
+| `2.0.0a1` (experimental pre-release) and `main` | Best-effort assessment against the identified commit; not a stable supported release. It has [published advisories](#published-advisories). |
+| Release branches | None; no release currently receives fixes. |
 | After an authorized stable release | The historical support plan was to assess reports against the latest stable release, with no backports or response-time commitment. The release version and active support policy are decisions for release review. |
-
-Before publication, the owner must identify the target repository and verify that the private reporting route is enabled and usable, recording the repository identity, observation, and reviewed candidate. Do not send a test vulnerability report merely to validate configuration. Release remains BLOCKED until this is established. This is resolution of the existing security finding within release review, not an additional workflow approval gate.
 
 ## Safe evidence
 

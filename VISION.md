@@ -46,7 +46,7 @@ Everything above is direction, not demonstrated capability. The experience targe
 - `2.0.0.dev1`, `EXPERIMENTAL`: an offline Python stdlib CLI, the BOV Skill bundle, the deterministic verifier and the local Experience journal are implemented. Qualification status and claims: `QUALIFICATION_MATRIX.md`.
 - Public distribution, release and tagging are **not currently authorized** (OD-10). The release policy (including how a Developer Preview relates to gates `G1`–`G10`) is unresolved; no qualification exception is approved, and `G1`–`G10` and both human gates stay in force.
 - Initial Developer Preview audience (OD-17): developers using Claude Code on small Linux repositories. Ubuntu 24.04 LTS is the priority qualification target; Ubuntu WSL2 is deferred; Debian and Fedora are later candidates; CachyOS and Arch are observed only, never inferred as supported; macOS and native Windows are outside the immediate scope (OD-31).
-- No benchmark has run; efficiency, multi-agent and autonomy statements below are hypotheses or ambition, classified in `docs/research/RESEARCH_AGENDA.md`.
+- No benchmark of agent quality or productivity has run; efficiency, multi-agent and autonomy statements below are hypotheses or ambition, classified in `docs/research/RESEARCH_AGENDA.md`.
 
 ---
 

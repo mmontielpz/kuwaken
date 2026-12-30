@@ -9,6 +9,7 @@ export const page = (slug) => `${basePath}/docs/${slug}/`;
 export const docsPages = [
   { slug: 'getting-started', label: 'Getting started', summary: 'Your first bounded task' },
   { slug: 'installation', label: 'Installation', summary: 'Build, install, connect' },
+  { slug: 'security', label: 'Security', summary: 'Known vulnerabilities' },
   { slug: 'methodology', label: 'Methodology', summary: 'Bound, Observe, Verify' },
   { slug: 'framework', label: 'Framework', summary: 'CLI, Skill, contracts' },
   { slug: 'examples', label: 'Examples', summary: 'Evidence you can rerun' },

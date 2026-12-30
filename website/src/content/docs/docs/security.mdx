@@ -1,0 +1,44 @@
+---
+title: Security notice
+sidebar:
+  label: Security
+description: "Known high-severity vulnerabilities in KUWAKEN 2.0.0a1 and main: affected operations, mitigations and advisories."
+---
+
+import { doc } from '../../../lib/links.mjs';
+
+**`2.0.0a1` has known security vulnerabilities, and there is no fixed release.** The `main` branch contains the same affected code: building it does **not** give you a fix.
+
+## Affected operations
+
+### The agent can read your credential files
+
+- `kw worker exec` (confirmed with Codex)
+- `kw mission resume --guided` (possible, depending on the permission profile)
+
+Advisory: [GHSA-5hj5-xmjj-r779](https://github.com/mmontielpz/kuwaken/security/advisories/GHSA-5hj5-xmjj-r779) (high severity).
+
+### Your GitHub credential can be exposed to another server
+
+- `kw doctor preflight --delivery` (confirmed)
+- Mission delivery push and remote checks (same code)
+
+The checkout's Git settings can direct your credential to that server. Advisory: [GHSA-4p2r-qg5r-v8h6](https://github.com/mmontielpz/kuwaken/security/advisories/GHSA-4p2r-qg5r-v8h6) (high severity).
+
+### A program from the repository can run
+
+- `kw doctor`, `kw doctor preflight`, `kw mission status`, `kw baseline`
+
+This happens with a relative `PATH` entry or one inside the checkout (same advisory, GHSA-4p2r-qg5r-v8h6).
+
+## What to do now
+
+- Stop using `kw worker exec`, `kw mission resume --guided` and delivery.
+- Keep every `PATH` entry absolute and outside repositories while using `kw`. An activated virtual environment inside a project counts as inside.
+- Read both advisories for limits and for when to rotate credentials.
+
+Commands and versions not listed here were not all tested.
+
+## Report a vulnerability
+
+See the <a href={doc('SECURITY.md')}>security policy</a>.

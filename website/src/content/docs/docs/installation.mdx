@@ -3,12 +3,17 @@ title: Installation
 description: "Build the KUWAKEN CLI from source, install it offline, and connect a coding agent."
 ---
 
+import { Aside } from '@astrojs/starlight/components';
 import CodeBlock from '../../../components/CodeBlock.astro';
 import InstallSelector from '../../../components/InstallSelector.astro';
 import { codeBlock } from '../../../lib/canonical.mjs';
-import { doc } from '../../../lib/links.mjs';
+import { doc, page } from '../../../lib/links.mjs';
 
-There is one installation method: build a Python wheel from a checkout you have reviewed. No package, plugin, extension or binary is published.
+<Aside type="danger" title="Known high-severity vulnerabilities">
+`2.0.0a1` and `main` are affected, and there is no fixed release. Anything you build or install from this page contains the affected code. Do not use `kw worker exec`, `kw mission resume --guided` or delivery, and keep every `PATH` entry absolute and outside repositories. <a href={page('security')}>Affected operations and mitigations</a>.
+</Aside>
+
+There is one documented installation method: build a Python wheel from a checkout you have reviewed. Nothing is published to a package index, and there is no plugin or extension. The files attached to the `2.0.0a1` pre-release have the same known vulnerabilities.
 
 Tested on Ubuntu 24.04. The commands on this page are read from the <a href={doc('docs/QUICKSTART.md')}>canonical quickstart</a>.
 

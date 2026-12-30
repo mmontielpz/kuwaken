@@ -11,6 +11,7 @@ Start at the top and stop when you have what you need. Each topic has one canoni
 | [Quickstart](QUICKSTART.md) | Install, initialize a repository, verify a task, upgrade, uninstall |
 | [First five minutes](../examples/first-five-minutes/README.md) | See `PASS` and `BLOCKED` in a disposable repository, without running an agent |
 | [Small fix example](../examples/small-fix/README.md) | A repaired file and the baseline replay that proves the defect |
+| [Benchmarks](BENCHMARKS.md) | What has been measured, what has not, and the rule for the next decision |
 | [Architecture](../ARCHITECTURE.md) | Three diagrams: system and trust boundaries, adaptive lifecycle, end-to-end execution and recovery |
 
 ### Concepts

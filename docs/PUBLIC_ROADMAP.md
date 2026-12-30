@@ -2,7 +2,22 @@
 
 KUWAKEN is an experimental open-source, provider-agnostic Agentic Engineering Framework for governed and verifiable development with native AI coding agents. Its primary capability is deterministic engineering orchestration, and it runs independently of optional downstream layers such as the deferred KARASU. The [project roadmap](../ROADMAP.md) holds the canonical horizons, decisions, and sequence.
 
-**Status:** `2.0.0a1`, experimental alpha (`S1`–`S4` reduced Experimental Mini MVP completed under `SUPERVISED / POLICY_ONLY` on Linux `x86_64`; ST-03 minimum live observation across 4 Linux CLIs and scoped human clean-room `G3`/`G10` on `e0ef88c1`; deep qualification `Q2` and automated GitHub mission delivery `NOT TESTED`; frozen `2.0.0.dev1` internal baseline preserved at `9318309`). Source distribution only; PyPI publication and formal GitHub releases are deferred (`ST-05B`).
+**Status:** `2.0.0a1`, experimental alpha (`S1`–`S4` reduced Experimental Mini MVP completed under `SUPERVISED / POLICY_ONLY` on Linux `x86_64`; ST-03 minimum live observation across 4 Linux CLIs and scoped human clean-room `G3`/`G10` on `e0ef88c1`; deep qualification `Q2` and automated GitHub mission delivery `NOT TESTED`; frozen `2.0.0.dev1` internal baseline preserved at `9318309`). Published as a GitHub pre-release; not on PyPI. It has [known vulnerabilities](../SECURITY.md#published-advisories) and no fix.
+
+## Now: validate before building more (2026-12-29)
+
+The proposed next pre-release, `2.0.0a3`, is a **reduced core**: mission, checks and verifier. It starts no agent and opens no network connection. It is not released, and its release is conditional.
+
+| Step | State |
+|---|---|
+| 1. Simplify to the core | built, not published |
+| 2. Product validation | offline detection run; [paired real tasks not yet run](BENCHMARKS.md) |
+| 3. Consolidation (code, documents, website) | waits for a go decision |
+| 4. Release qualification: hosted CI, independent acceptance, install checks | not started |
+| 5. Pre-release `2.0.0a3` | conditional |
+
+If validation does not show value beyond ordinary Git and test tools, development stops at a small personal tool.
+The sections below are the earlier record and describe `2.0.0a1`.
 
 ## Product-first experimental Mini MVP sequence (2026-12-13)
 
@@ -58,7 +73,7 @@ Collect bounded experience from real use and separately authorized downstream or
 
 ## What is not established
 
-- No benchmark has been run, so no efficiency or productivity claim is made.
+- No benchmark of agent quality or productivity has been run, so no such claim is made ([what has been measured](BENCHMARKS.md)).
 - Verification detects problems after execution. It does not sandbox or confine an agent.
 - Production readiness, autonomous operation and industry adoption are not claimed.
 - Platform and agent evidence is limited to what the [qualification matrix](../QUALIFICATION_MATRIX.md) records.

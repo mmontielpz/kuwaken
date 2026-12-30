@@ -1,77 +1,91 @@
 ---
 import BoundsDiagram from './BoundsDiagram.astro';
-import CodeBlock from './CodeBlock.astro';
 import Demo from './Demo.astro';
 import Motion from './Motion.astro';
 import Tabs from './Tabs.astro';
 import { basePath, docsPages, page, repoUrl } from '../lib/links.mjs';
-import { codeBlock, pick, problem } from '../lib/canonical.mjs';
+import { problem } from '../lib/canonical.mjs';
 
-// Two commands from repository documents: get the code, then run the example's tests. No installation needed.
-const attempt = [
-  pick(codeBlock('docs/QUICKSTART.md', '1. Install', 1), 'git clone'),
-  codeBlock('examples/small-fix/README.md', 'Verify the repaired implementation'),
-].join('\n');
-const benefits = [
-  ['Keep your agent', 'Use the coding agent and subscription you already have.'],
-  ['Set the limits', 'Agree what may change before any edit starts.'],
-  ['Check the result', 'Compare the changes and test results with that agreement.'],
-  ['You decide', 'Nothing is accepted until you accept it.'],
+const steps = [
+  ['Define the mission', 'State the objective, what may change and which checks must pass. You approve it before work starts.'],
+  ['Work with your agent', 'Keep the coding agent, editor and subscription you already use.'],
+  ['Pass one quality gate', 'One check compares the changes with the agreement and runs your tests: PASS or BLOCKED.'],
+];
+const inputs = [
+  ['Scope', 'The files and folders the task may change.'],
+  ['Constraints', 'What must stay untouched, such as agent instructions and settings.'],
+  ['Tests', 'The commands you declare. The check runs them.'],
+  ['Acceptance criteria', 'What you judge the result by. The gate gives evidence; you accept.'],
 ];
 ---
 <div class="home not-content">
   <section class="hero" aria-labelledby="_top">
     <div class="hero-center">
-      <img class="hero-symbol on-dark" src={`${basePath}/brand/symbol-geo-on-dark.svg`} alt="" width="112" height="112" />
-      <img class="hero-symbol on-light" src={`${basePath}/brand/symbol-geo-on-light.svg`} alt="" width="112" height="112" />
+      <img class="hero-symbol on-dark" src={`${basePath}/brand/symbol-geo-on-dark.svg`} alt="" width="80" height="80" />
+      <img class="hero-symbol on-light" src={`${basePath}/brand/symbol-geo-on-light.svg`} alt="" width="80" height="80" />
       <p class="status"><span>Experimental</span> Alpha · MIT · Linux</p>
-      <h1 id="_top">Engineering the <em>agentic era.</em></h1>
-      <p class="tagline">Your AI. Your workflow. Our engineering foundation.</p>
-      <p class="lead"><strong>Simple outside. Rigorous inside.</strong> Use your favorite AI coding agent. You decide what can change, and you check the result before you ship.</p>
+      <h1 id="_top">Your AI. Your workflow. <em>One quality gate.</em></h1>
+      <p class="lead">Define the mission, let your preferred AI coding agent do the work, then check the result against what you agreed.</p>
       <p class="actions">
-        <a class="button primary" href={page('getting-started')}>Get Started</a>
+        <a class="button primary" href="#how">How it works</a>
         <a class="button github" href={repoUrl}>
           <img class="on-dark" src={`${basePath}/ecosystem/github-white.svg`} alt="" width="18" height="18" />
           <img class="on-light" src={`${basePath}/ecosystem/github-black.svg`} alt="" width="18" height="18" />
           GitHub
         </a>
       </p>
+      <p class="era">Engineering the agentic era.</p>
     </div>
-    <Demo />
-    <Tabs />
   </section>
 
-  <section aria-labelledby="lifecycle" class="band" data-animate="sequence">
-    <h2 id="lifecycle">You stay in control.</h2>
-    <p class="intro">{problem().replace(/\.\.$/, '.')} KUWAKEN puts a clear agreement around the work.</p>
-    <BoundsDiagram />
-    <ol class="lifecycle benefits">
-      {benefits.map(([name, text], i) => (
-        <li class={`phase phase-${(i % 3) + 1}`}><h3>{name}</h3><p>{text}</p></li>
+  <section id="how" aria-labelledby="lifecycle" class="band" data-animate="sequence">
+    <h2 id="lifecycle">Three steps. You stay in control.</h2>
+    <p class="intro">{problem().replace(/\.\.$/, '.')} KUWAKEN brings scope, constraints, tests and your acceptance criteria into one repeatable workflow.</p>
+    <ol class="lifecycle">
+      {steps.map(([name, text], i) => (
+        <li class={`phase phase-${i + 1}`}><span class="step-num" aria-hidden="true">0{i + 1}</span><h3>{name}</h3><p>{text}</p></li>
       ))}
     </ol>
+    <dl class="gate-inputs">
+      {inputs.map(([name, text]) => (
+        <div><dt>{name}</dt><dd>{text}</dd></div>
+      ))}
+    </dl>
+    <BoundsDiagram />
     <p class="note"><button type="button" data-replay hidden>Replay</button></p>
   </section>
 
-  <section class="split" aria-labelledby="try" data-animate="reveal">
+  <section class="example" aria-labelledby="example" data-animate="reveal">
+    <h2 id="example">Walk through one small task</h2>
+    <p class="intro">This example uses the standalone verifier, which compares the change with the agreement. <code>kw check</code> also runs your test commands.</p>
     <div>
-      <h2 id="try">Try it</h2>
-      <p>Linux, Python 3.9+ and Git. Built from source; nothing is published to a package index.</p>
-      <p><a href={page('installation')}>Install the CLI</a></p>
-    </div>
-    <div class="try">
-      <h3>Run a real example</h3>
-      <CodeBlock code={attempt} />
-      <p class="note">Runs the tests of a small repaired bug. Nothing is installed.</p>
+      <Demo />
+      <Tabs />
     </div>
   </section>
 
-  <section aria-labelledby="documentation" class="band" data-animate="reveal">
-    <h2 id="documentation">Works with your agent</h2>
-    <p class="intro">KUWAKEN is not a plugin and does not run it. It checks Git changes after the work, so it is not a sandbox. Claude Code, Codex, Antigravity and Copilot CLI have been observed on Linux. <a href={page('compatibility')}>See exactly what was tested</a>.</p>
+  <section aria-labelledby="status" class="band" data-animate="reveal">
+    <h2 id="status">Where it stands</h2>
+    <p class="intro">KUWAKEN is experimental. The published alpha and the smaller product we are working toward are not the same.</p>
+    <div class="editions">
+      <div>
+        <h3>Published alpha: 2.0.0a1</h3>
+        <p>A pre-release with the CLI, a Skill, agent launchers, headless execution and delivery. It has known high-severity vulnerabilities and no fixed release.</p>
+        <p><a href={page('security')}>Read the security notice</a></p>
+      </div>
+      <div class="proposed">
+        <h3>Proposed reduced core: not released</h3>
+        <p>Only mission start, check and mission end, around agents you launch yourself. In local development: not published and not independently reviewed.</p>
+      </div>
+    </div>
+    <p class="note">KUWAKEN is not a plugin and does not run it. It checks Git changes after the work, so it is not a sandbox. Claude Code, Codex, Antigravity and Copilot CLI have been observed on Linux. <a href={page('compatibility')}>See exactly what was tested</a>. Built from source; nothing is published to a package index.</p>
+  </section>
+
+  <section aria-labelledby="documentation" data-animate="reveal">
+    <h2 id="documentation">Documentation</h2>
     <ul class="docs">
       {docsPages.map((d) => (
-        <li><a href={page(d.slug)}><strong>{d.label}</strong></a></li>
+        <li><a href={page(d.slug)}><strong>{d.label}</strong><span>{d.summary}</span></a></li>
       ))}
     </ul>
   </section>
@@ -79,7 +93,13 @@ const benefits = [
 <Motion />
 
 <style>
-  .home .lifecycle.benefits {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
-  }
+  .home .lifecycle .step-num { display: block; }
+  .home .gate-inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 0 1.5rem; margin: 1.75rem 0 2rem; }
+  .home .gate-inputs > div { padding-block: 0.75rem; border-top: 2px solid var(--site-accent); }
+  .home .gate-inputs dd { margin: 0.25rem 0 0; color: var(--sl-color-gray-2); font-size: var(--sl-text-sm); line-height: 1.5; }
+  .home .editions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 1rem; }
+  .home .editions > div { display: flex; flex-direction: column; gap: 0.6rem; margin: 0; padding: 1.25rem; border: 1px solid var(--sl-color-hairline); border-radius: 10px; background: var(--site-raised); }
+  .home .editions > .proposed { border-style: dashed; }
+  .home .editions p { color: var(--sl-color-gray-2); font-size: var(--sl-text-sm); line-height: 1.55; }
+  .home .era { margin-top: 1.5rem; color: var(--sl-color-gray-3); font-family: var(--sl-font-mono); font-size: 0.8125rem; }
 </style>
