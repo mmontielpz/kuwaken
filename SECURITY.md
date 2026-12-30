@@ -101,8 +101,9 @@ When a verified private route is available, provide the affected version or snap
 
 | Version or state | Support policy |
 | --- | --- |
-| Current unreleased experimental version (`2.0.0a1`) | Best-effort assessment against the identified commit; not a stable supported release. |
-| Published releases | None exist; no release branch currently receives fixes. |
+| Current unreleased experimental version (`2.0.0a2`) | Best-effort assessment against the identified commit; not a stable supported release. |
+| `2.0.0a1` (GitHub pre-release) | Vulnerable: GHSA-5hj5-xmjj-r779 and GHSA-4p2r-qg5r-v8h6. Do not use the affected commands. |
+| Stable releases | None exist; no release branch currently receives fixes. |
 | After an authorized stable release | The historical support plan was to assess reports against the latest stable release, with no backports or response-time commitment. The release version and active support policy are decisions for release review. |
 
 Before publication, the owner must identify the target repository and verify that the private reporting route is enabled and usable, recording the repository identity, observation, and reviewed candidate. Do not send a test vulnerability report merely to validate configuration. Release remains BLOCKED until this is established. This is resolution of the existing security finding within release review, not an additional workflow approval gate.

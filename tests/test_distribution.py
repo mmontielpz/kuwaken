@@ -107,16 +107,16 @@ def installed_product_checks(python, cli, scratch):
 
 def stand_in_wheel(folder):
     """A wheel of the checkout's modules, written without a build backend. The installer generates `kw` from it."""
-    info = 'kuwaken-2.0.0a1.dist-info/'
+    info = 'kuwaken-2.0.0a2.dist-info/'
     files = {'kuwaken/' + p.name: p.read_bytes() for p in sorted((ROOT / 'kuwaken').glob('*.py'))}
-    files[info + 'METADATA'] = b'Metadata-Version: 2.1\nName: kuwaken\nVersion: 2.0.0a1\n'
+    files[info + 'METADATA'] = b'Metadata-Version: 2.1\nName: kuwaken\nVersion: 2.0.0a2\n'
     files[info + 'WHEEL'] = b'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n'
     files[info + 'entry_points.txt'] = b'[console_scripts]\nkw = kuwaken.cli:main\n'
     record = ''.join('%s,sha256=%s,%d\n' % (
         name, base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip('='), len(data))
         for name, data in files.items())
     files[info + 'RECORD'] = (record + info + 'RECORD,,\n').encode()
-    wheel = folder / 'kuwaken-2.0.0a1-py3-none-any.whl'
+    wheel = folder / 'kuwaken-2.0.0a2-py3-none-any.whl'
     with zipfile.ZipFile(wheel, 'w') as archive:
         for name, data in files.items():
             archive.writestr(name, data)
@@ -460,9 +460,9 @@ class VersionAndSkillTests(unittest.TestCase):
         line, = [row for row in section.splitlines() if row.startswith('/path/to/') and '--hash=sha256:' in row]
         with tempfile.TemporaryDirectory(prefix='kuwaken-hash-') as tmp:
             tmp = Path(tmp).resolve()
-            wheel = tmp / 'kuwaken-2.0.0a1-py3-none-any.whl'
-            info = 'kuwaken-2.0.0a1.dist-info/'
-            files = {info + 'METADATA': 'Metadata-Version: 2.1\nName: kuwaken\nVersion: 2.0.0a1\n',
+            wheel = tmp / 'kuwaken-2.0.0a2-py3-none-any.whl'
+            info = 'kuwaken-2.0.0a2.dist-info/'
+            files = {info + 'METADATA': 'Metadata-Version: 2.1\nName: kuwaken\nVersion: 2.0.0a2\n',
                      info + 'WHEEL': 'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n'}
             files[info + 'RECORD'] = ''.join(name + ',,\n' for name in list(files) + [info + 'RECORD'])
             with zipfile.ZipFile(wheel, 'w') as archive:  # a stand-in: only pip's hash enforcement is under test
@@ -734,7 +734,7 @@ class RepositoryPublicIdentityTest(unittest.TestCase):
         self.assertIn('https://github.com/mmontielpz/kuwaken/security/advisories/new', issue_cfg)
         security = (ROOT / 'SECURITY.md').read_text(encoding='utf-8')
         self.assertIn('https://github.com/mmontielpz/kuwaken/security/advisories/new', security)
-        self.assertIn('2.0.0a1', security)
+        self.assertIn('2.0.0a2', security)
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')
         self.assertIn('https://miguelmontiel.com/kuwaken/', readme)
         self.assertIn('kw verify --repo', readme)

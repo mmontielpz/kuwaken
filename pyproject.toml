@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kuwaken"
-version = "2.0.0a1"
+version = "2.0.0a2"
 description = "KUWAKEN — Agentic Engineering Framework: universal coding agent Skill and deterministic verification CLI"
 readme = "README.md"
 license = {text = "MIT"}

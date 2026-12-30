@@ -1,6 +1,6 @@
 # Contributing
 
-KUWAKEN is an experimental alpha (`2.0.0a1`) open-source project. Small documentation improvements and reports of confusing steps are useful. Keep the core beginner-friendly, tool-agnostic, and free of mandatory dependencies or services.
+KUWAKEN is an experimental alpha (`2.0.0a2`) open-source project. Small documentation improvements and reports of confusing steps are useful. Keep the core beginner-friendly, tool-agnostic, and free of mandatory dependencies or services.
 
 ## The short path
 

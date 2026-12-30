@@ -2,7 +2,7 @@
 
 This file records notable project changes. Entries under Unreleased are not released functionality.
 
-## Unreleased — security maintenance candidate (not published)
+## 2.0.0a2 (security maintenance candidate; not published)
 
 Addresses GHSA-5hj5-xmjj-r779 and GHSA-4p2r-qg5r-v8h6 by removing function. Nothing re-enables it.
 

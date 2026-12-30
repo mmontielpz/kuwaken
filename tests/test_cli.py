@@ -1179,9 +1179,9 @@ class LauncherResolution(unittest.TestCase):
         self.script = prefix / 'bin/kw'
         self.script.write_text(self.SCRIPT)
         self.script.chmod(0o755)
-        info = self.package.parents[1] / 'kuwaken-2.0.0a1.dist-info'
+        info = self.package.parents[1] / 'kuwaken-2.0.0a2.dist-info'
         info.mkdir()
-        (info / 'METADATA').write_text('Metadata-Version: 2.1\nName: kuwaken\nVersion: 2.0.0a1\n')
+        (info / 'METADATA').write_text('Metadata-Version: 2.1\nName: kuwaken\nVersion: 2.0.0a2\n')
         self.info = info
         self.record()
 
