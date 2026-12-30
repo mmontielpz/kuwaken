@@ -9,7 +9,7 @@
 
 **Engineering the agentic era.**
 
-*Your AI. Your workflow. Our engineering foundation.*\
+*Your AI. Your workflow. One quality gate.*\
 *Simple outside. Rigorous inside.*
 
 [![CI](https://github.com/mmontielpz/kuwaken/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mmontielpz/kuwaken/actions/workflows/ci.yml)

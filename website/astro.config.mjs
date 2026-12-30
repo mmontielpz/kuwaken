@@ -38,7 +38,7 @@ export default defineConfig({
         PageTitle: './src/components/PageTitle.astro',
       },
       sidebar: [
-        { label: 'Start', items: ['docs/getting-started', 'docs/installation'] },
+        { label: 'Start', items: ['docs/getting-started', 'docs/installation', 'docs/security'] },
         { label: 'Concepts', items: ['docs/methodology', 'docs/framework', 'docs/examples'] },
         { label: 'Project', items: ['docs/compatibility', 'docs/research', 'docs/roadmap', 'docs/contributing'] },
       ],
