@@ -4,9 +4,12 @@ This file records notable project changes. Entries under Unreleased are not rele
 
 ## Unreleased
 
-## 2.0.0a1 (release candidate; not released)
+## 2.0.0a1 (2026-12-29, GitHub pre-release; not on PyPI)
 
-First Experimental Alpha candidate. Everything from here down to the earlier development identities is part of it.
+**Known vulnerabilities, not fixed:** [GHSA-5hj5-xmjj-r779](https://github.com/mmontielpz/kuwaken/security/advisories/GHSA-5hj5-xmjj-r779) and
+[GHSA-4p2r-qg5r-v8h6](https://github.com/mmontielpz/kuwaken/security/advisories/GHSA-4p2r-qg5r-v8h6).
+
+First Experimental Alpha. Everything from here down to the earlier development identities is part of it.
 
 - Headless worker (`kw worker exec`, `kw worker identity`; `docs/WORKER_CONTRACT.md`): runs one bounded task from a
   spec and a separate authorization file and writes a receipt. It checks scope after the run; it is **not** a sandbox.

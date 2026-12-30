@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-message: "If you refer to this software, cite it with this record and name the commit you used. There is no release, DOI or publication yet."
+message: "If you refer to this software, cite it with this record and name the commit you used. The 2.0.0a1 pre-release has known security vulnerabilities and no fix. There is no DOI or publication."
 title: "KUWAKEN"
 abstract: "A lightweight, provider-agnostic Agentic Engineering Framework for governed and verifiable development with native AI coding agents. Experimental Alpha; formerly FORGI / AI-SDLC Lite."
 type: software
@@ -8,6 +8,8 @@ authors:
 repository-code: "https://github.com/mmontielpz/kuwaken"
 url: "https://miguelmontiel.com/kuwaken/"
 license: MIT
+version: "2.0.0a1"
+date-released: "2026-12-29"
 keywords:
   - "agentic engineering"
   - "AI coding agents"

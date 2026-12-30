@@ -4,6 +4,15 @@ This page describes what exists in this repository today and marks everything el
 
 KUWAKEN is an experimental alpha (`2.0.0a1`). It is a Python 3.9+ standard-library CLI plus an Agent Skill. It makes no direct model API calls. In guided missions it launches your own native Codex or Copilot CLI, which talks to its provider; in every other workflow your native agent does the editing.
 
+## The engineering workflow
+
+1. **Define the mission:** what may change and which checks must pass. You approve it.
+2. **Work with your agent** in your own tools.
+3. **Pass one quality gate:** `kw check` runs the checks and compares the Git changes with what you approved.
+
+The gate is local and after the fact. It is not CI, a code review or a sandbox. The proposed
+[reduced core](https://github.com/mmontielpz/kuwaken/blob/main/docs/PUBLIC_ROADMAP.md) keeps only this path; the diagrams below describe `2.0.0a1`.
+
 ## Legend
 
 Every KUWAKEN-owned node in the diagrams carries one of four maturity classes. Colour is secondary: the class is stated in words wherever it matters.
