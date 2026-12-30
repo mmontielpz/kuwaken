@@ -2395,6 +2395,7 @@ class LifecycleTests(unittest.TestCase):
         self.guided_launches = launched.call_count
         return outcome
 
+    @unittest.skip('maintenance: kw codex implement mode is disabled')
     def test_guided_worker_uses_checked_native_policy_before_starting(self):
         grant_result = self.grant()
         captured = d.load(self.directory / 'grant.json')

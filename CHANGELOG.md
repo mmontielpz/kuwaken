@@ -11,7 +11,12 @@ Addresses GHSA-5hj5-xmjj-r779 and GHSA-4p2r-qg5r-v8h6 by removing function. Noth
 - `kw` ignores `PATH` entries that are relative or inside the current or named checkout. Checks that relied on such
   an entry (for example an in-repository virtualenv) no longer find the program there.
 
-Not changed: `kw codex|claude|copilot|agy` and `kw check` (which runs the repository's declared commands unsandboxed).
+- `kw codex` implement mode refuses before any Codex process starts (`CODEX_IMPLEMENT_DISABLED`): its policy check
+  accepts read grants outside the repository. Pass `--mode observe`; a mission grant otherwise selects implement.
+
+Not changed: `kw claude|copilot|agy`, `kw codex --mode observe` (Codex's read-only policy limits writes, **not
+reads**: the session can read any file your account can) and `kw check` (which runs the repository's declared commands
+unsandboxed).
 
 ## Unreleased
 

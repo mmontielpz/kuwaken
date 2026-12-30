@@ -77,7 +77,7 @@ USAGE_ALL = (
     '  init [--dry-run] [--json]    set up offline Skills in the current Git repository\n'
     '  status [--repo PATH] [--verbose] [--json]  read-only HEAD, Skill, and active-task report\n'
     '  doctor [--repo PATH] [--verbose] [--json]  read-only environment and framework check\n'
-    '  codex                        launch native Codex with checked mission scope\n'
+    '  codex                        launch native Codex, observe mode only in this maintenance release\n'
     '  claude | agy                 launch Claude Code or Antigravity: observe, or implement under a grant\n'
     '  copilot                      launch native Copilot CLI with mission context\n'
     '  mission start|prepare|grant|status|end  mission preparation and state (resume, accept, reconcile are disabled)\n'
@@ -1196,7 +1196,7 @@ def _supports_auto(exe, provider='claude'):
 
 
 def _native_invocation(provider, exe, repo, profile, kuwaken_bin, mode_args=()):
-    from kuwaken import adapters, delivery, mission_run
+    from kuwaken import adapters, delivery, mission_run, safety
 
     delivery.require(os.environ.get('KUWAKEN_SESSION') != '1', 'NESTED_NATIVE_LAUNCH')
     _require_launcher_now(provider, kuwaken_bin)
@@ -1205,6 +1205,9 @@ def _native_invocation(provider, exe, repo, profile, kuwaken_bin, mode_args=()):
     for name in NATIVE_DROPPED_CREDENTIALS.get(provider, ()):
         env.pop(name, None)
     if provider == 'codex':
+        # Before any Codex process starts. See safety.CODEX_IMPLEMENT.
+        delivery.require(profile['mode'] != 'implement',
+                         safety.CODEX_IMPLEMENT + ': kw codex starts only with --mode observe in this release')
         for name in ('GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN',
                      'OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN'):
             env.pop(name, None)

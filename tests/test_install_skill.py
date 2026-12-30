@@ -14,6 +14,8 @@ from unittest.mock import patch
 
 
 SOURCE = Path(__file__).resolve().parents[1]
+# Native checks run the installed Copilot CLI, so they are opt-in and need it on PATH ahead of any stand-in.
+NATIVE = os.environ.get('KUWAKEN_NATIVE_TESTS') == '1' and shutil.which('copilot') is not None
 spec = importlib.util.spec_from_file_location('install_skill', SOURCE / 'scripts/install_skill.py')
 installer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(installer)
@@ -186,7 +188,7 @@ class InstallerTests(unittest.TestCase):
         self.assertIn('Invalid installer manifest', output)
         self.assertEqual(before, self.snapshot())
 
-    @unittest.skipUnless(shutil.which('copilot'), 'Copilot CLI unavailable; native discovery unverified')
+    @unittest.skipUnless(NATIVE, 'set KUWAKEN_NATIVE_TESTS=1 to run the installed Copilot CLI')
     def test_native_cli_discovery_and_rollback(self):
         command = [installer.sys.executable, '-B', str(SOURCE / 'scripts/install_skill.py'),
                    '--target', str(self.target)]
@@ -353,7 +355,7 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(self.config()[0], 1)
         self.assertEqual(outside.read_text(), '{}\n')
 
-    @unittest.skipUnless(shutil.which('copilot'), 'Copilot CLI unavailable')
+    @unittest.skipUnless(NATIVE, 'set KUWAKEN_NATIVE_TESTS=1 to run the installed Copilot CLI')
     def test_native_cli_recognizes_isolated_sandbox_settings(self):
         parent = self.target.parent / 'AGENTS.md'
         parent.write_text('Synthetic parent rules.\n')

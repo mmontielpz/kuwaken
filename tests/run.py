@@ -46,6 +46,7 @@ EXPECTED_SKIPS = frozenset((
     'test_install_skill.InstallerTests.test_native_cli_recognizes_isolated_sandbox_settings',
 ))
 MAINTENANCE_SKIPS = frozenset((
+    'test_mission_run.LifecycleTests.test_guided_worker_uses_checked_native_policy_before_starting',
     'test_adapter_contract.ClaudeAgyLauncherTests.test_a_relative_path_entry_probes_and_starts_the_same_executable',
     'test_delivery_native_integration.NativeCLITests.test_push_guard_against_real_receive_pack_and_cleanup',
     'test_delivery_native_integration.RealAdapterLaunchTests.test_a_missing_or_invalid_authority_fails_closed_without_a_process',
@@ -319,6 +320,24 @@ def _bytes(command, **kwargs):
     return subprocess.run(command, check=True, stdout=subprocess.PIPE, **kwargs).stdout
 
 
+PROVIDER_PROGRAMS = ('agy', 'claude', 'codewhale', 'codex', 'copilot')
+
+
+def install_stand_ins(folder):
+    """Put stand-in provider programs first on PATH, so no test reaches an installed one by inheriting PATH.
+    A stand-in answers a version probe and records every other call; a recorded call fails the run."""
+    record = os.path.join(folder, 'calls')
+    for name in PROVIDER_PROGRAMS:
+        path = pathlib.Path(folder, name)
+        path.write_text('#!/bin/sh\n'
+                        'case "$*" in *--version) echo "%s 0.0.0-stand-in"; exit 0;; esac\n'
+                        'printf "%%s %%s\\n" %s "$*" >> "%s"\n'
+                        'exit 97\n' % (name, name, record), encoding='utf-8')
+        path.chmod(0o755)
+    os.environ['PATH'] = folder + os.pathsep + os.environ.get('PATH', os.defpath)
+    return record
+
+
 def release(root):
     """Build wheel, sdist, rebuilt wheel and the reference wheel from this worktree and verify their lifecycle."""
     os.umask(0o022)
@@ -376,15 +395,28 @@ def main(argv):
         parser.error('naming modules selects part of the suite and requires --level 1')
     if args.ci and (args.level != 2 or args.release):
         parser.error('--ci runs the full suite only')
+    if args.ci and (shutil.which('copilot') or os.environ.get('UPDATE_GOLDEN')):
+        # No native-agent installation/authentication or inference in the hosted job.
+        print('Copilot must be absent and UPDATE_GOLDEN unset', file=sys.stderr)
+        return 1
+    with tempfile.TemporaryDirectory(prefix='kuwaken-stand-ins-') as folder:
+        record = os.path.join(folder, 'calls')
+        if os.environ.get('KUWAKEN_NATIVE_TESTS') != '1':
+            install_stand_ins(folder)
+        code = _selected(args, parser)
+        if os.path.exists(record):
+            calls = pathlib.Path(record).read_text(encoding='utf-8').splitlines()
+            print('RESULT: FAIL: a test called a provider stand-in: %s' % calls[:5], file=sys.stderr)
+            return 1
+    return code
+
+
+def _selected(args, parser):
     root = pathlib.Path.cwd()
     if args.release:
         if args.modules:
             parser.error('--release takes no modules')
         return release(root)
-    # No native-agent installation/authentication or inference in the hosted job.
-    if args.ci and (shutil.which('copilot') or os.environ.get('UPDATE_GOLDEN')):
-        print('Copilot must be absent and UPDATE_GOLDEN unset', file=sys.stderr)
-        return 1
     only = None
     if args.level == 1:
         only = list(dict.fromkeys(list(INVARIANTS) + [m[:-3] if m.endswith('.py') else m

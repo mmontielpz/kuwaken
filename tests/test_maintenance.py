@@ -37,6 +37,16 @@ class Refusals(unittest.TestCase):
                 self.assertIn(reason, text)
                 started.assert_not_called()
 
+    def test_codex_implement_refuses_before_any_codex_process(self):
+        profile = {'mode': 'implement'}
+        with mock.patch.object(cli, '_require_launcher_now'), mock.patch.object(cli, '_session_env', return_value={}), \
+                mock.patch.dict(os.environ, {'KUWAKEN_SESSION': ''}), \
+                mock.patch.object(subprocess, 'Popen') as popen, mock.patch.object(subprocess, 'run') as run:
+            with self.assertRaisesRegex(delivery.Rejected, safety.CODEX_IMPLEMENT):
+                cli._native_invocation('codex', '/nonexistent/codex', ROOT, profile, '/nonexistent/kw')
+            popen.assert_not_called()
+            run.assert_not_called()
+
     def test_module_entry_point_refuses_worker(self):
         done = subprocess.run([sys.executable, '-B', '-m', 'kuwaken', 'worker', 'exec'], cwd=ROOT,
                               capture_output=True, text=True, timeout=60)
