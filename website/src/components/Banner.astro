@@ -13,7 +13,9 @@ const advisory = 'https://github.com/mmontielpz/kuwaken/security/advisories';
 </div>
 
 <style>
-  .security-warning { padding: 0.75rem var(--sl-nav-pad-x); border-bottom: 2px solid var(--sl-color-orange); background: var(--sl-color-orange-low); color: var(--sl-color-white); font-size: var(--sl-text-sm); line-height: 1.5; overflow-wrap: anywhere; }
+  /* System fonts only: a late web font would re-wrap this block and move the whole page down. */
+  .security-warning { padding: 0.75rem var(--sl-nav-pad-x); border-bottom: 2px solid var(--sl-color-orange); background: var(--sl-color-orange-low); color: var(--sl-color-white); font-size: var(--sl-text-sm); font-family: system-ui, sans-serif; line-height: 1.5; overflow-wrap: anywhere; }
+  code { font-family: ui-monospace, monospace; }
   p, ul { margin: 0; }
   ul { padding-inline-start: 1.25rem; }
   a { color: inherit; }
