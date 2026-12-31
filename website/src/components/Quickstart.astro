@@ -15,7 +15,7 @@ const tabs = ['uv', 'pip', 'verify'].map((id, n) => ({ id, code: codeBlock('docs
     ))}
   </fieldset>
   {tabs.map((t) => (<div class={`panel panel-${t.id}`}><CodeBlock code={t.code} title={t.id} /></div>))}
-  <p>Installs from the <code>v2.0.0a2</code> release, and fails until it exists. <a href={doc('docs/QUICKSTART.md')}>Checksums and other methods</a>.</p>
+  <p>Installs from the <code>v2.0.0a2</code> release. <a href={doc('docs/QUICKSTART.md')}>Checksums and other methods</a>.</p>
 </div>
 
 <style>

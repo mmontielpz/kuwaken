@@ -20,7 +20,7 @@ checks passed. Deterministic verification for AI-assisted software engineering.
 </div>
 
 > [!WARNING]
-> `2.0.0a1` and unpatched `main` are vulnerable; no fix until `v2.0.0a2` is released. [Security details](#security).
+> `2.0.0a1` and builds of `main` from before `2.0.0a2` are vulnerable: use [`v2.0.0a2`](https://github.com/mmontielpz/kuwaken/releases/tag/v2.0.0a2) or later. [Security details](#security).
 
 ```mermaid
 flowchart LR
@@ -32,7 +32,7 @@ flowchart LR
 
 Linux, Git, Python 3.9+.
 
-**1. Install** (from the `v2.0.0a2` release; fails until it exists)
+**1. Install** from the [`v2.0.0a2` release](https://github.com/mmontielpz/kuwaken/releases/tag/v2.0.0a2)
 
 ```bash
 uv tool install https://github.com/mmontielpz/kuwaken/releases/download/v2.0.0a2/kuwaken-2.0.0a2-py3-none-any.whl
@@ -77,12 +77,11 @@ kw mission end --outcome ABANDONED   # type YES; ending is not acceptance
 
 ## Security
 
-**`2.0.0a1`, and `main` without the `2.0.0a2` maintenance change, have known high-severity vulnerabilities**
+**`2.0.0a1`, and builds of `main` from before `2.0.0a2`, have known high-severity vulnerabilities**
 ([GHSA-5hj5-xmjj-r779](https://github.com/mmontielpz/kuwaken/security/advisories/GHSA-5hj5-xmjj-r779),
-[GHSA-4p2r-qg5r-v8h6](https://github.com/mmontielpz/kuwaken/security/advisories/GHSA-4p2r-qg5r-v8h6)). Until `v2.0.0a2` is
-on the [releases page](https://github.com/mmontielpz/kuwaken/releases), it is pending independent review and there is no
-fixed release. On an affected build, stop using `kw worker exec`, `kw mission resume --guided` and delivery, and keep
-every `PATH` entry absolute and outside repositories. [Affected operations and mitigations](SECURITY.md).
+[GHSA-4p2r-qg5r-v8h6](https://github.com/mmontielpz/kuwaken/security/advisories/GHSA-4p2r-qg5r-v8h6)). [`v2.0.0a2`](https://github.com/mmontielpz/kuwaken/releases/tag/v2.0.0a2) removes the affected operations. On an older build,
+stop using `kw worker exec`, `kw mission resume --guided` and delivery, and keep every `PATH` entry absolute and outside
+repositories. [Affected operations and mitigations](SECURITY.md).
 
 KUWAKEN is **not a sandbox**: `kw check` runs your commands with your permissions. `PASS` is not acceptance, correctness
 or security, and records are unsigned. The tool requires `YES` to start and end a mission; `kw mission accept` refuses.

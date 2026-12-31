@@ -104,7 +104,7 @@ test('version and status come from the repository', () => {
   const version = readFileSync(join(repo, 'pyproject.toml'), 'utf8').match(/^version = "([^"]+)"/m)[1];
   assert.ok(text.includes(version));
   assert.match(text, /Experimental/);
-  assert.match(text, /no fixed release/i);
+  assert.match(text, /removes the affected operations/i);
 });
 
 test('compatibility statements match the repository records', () => {
@@ -133,7 +133,7 @@ test('compatibility statements match the repository records', () => {
   for (const evidence of ['2.1.329', 'Earlier bundle', 'c3a31d8', '9318309', 'e0ef88c1']) {
     assert.ok(shown.includes(evidence), `missing evidence context: ${evidence}`);
   }
-  for (const statement of ['Observed (ST-03', 'Deep qualification: NOT RUN', 'No fixed or stable release is published', 'belongs to an unrelated project', 'calls no model', 'The website version is not a framework release']) {
+  for (const statement of ['Observed (ST-03', 'Deep qualification: NOT RUN', 'no stable release is published', 'belongs to an unrelated project', 'calls no model', 'The website version is not a framework release']) {
     assert.ok(shown.includes(statement), `missing: ${statement}`);
   }
   assert.ok(shown.includes(JSON.parse(readFileSync('package.json', 'utf8')).version));
@@ -147,8 +147,8 @@ test('required limitations are stated', () => {
     ['', ['No demonstrated benefit', 'it is not a sandbox', 'is not a plugin and does not run it', 'nothing is published to a package index', 'Tested on Linux only']],
     ['framework', ['does not sandbox or confine an agent']],
     ['methodology', ['Today, work is human-supervised']],
-    ['security', ['there is no fixed release', 'GHSA-5hj5-xmjj-r779', 'GHSA-4p2r-qg5r-v8h6', 'What to do now']],
-    ['installation', ['there is no fixed release', 'Not verified.', 'There is no plugin or editor extension', 'No tested integration']],
+    ['security', ['removes the affected operations', 'GHSA-5hj5-xmjj-r779', 'GHSA-4p2r-qg5r-v8h6', 'What to do now']],
+    ['installation', ['removes the affected operations', 'Not verified.', 'There is no plugin or editor extension', 'No tested integration']],
     ['examples', ['Documented workflow']],
   ]) for (const statement of statements) assert.ok(shownOn(slug).includes(statement), `${slug || 'home'} missing: ${statement}`);
   // The detail behind these summaries lives in the canonical documents the page links to.
