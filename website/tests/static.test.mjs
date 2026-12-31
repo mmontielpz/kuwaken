@@ -351,7 +351,7 @@ test('rendered HTML enforces canonical KUWAKEN identity, CLI commands, URLs, and
   }
   const readme = readmeText();
   for (const [label, pattern] of forbidden) assert.doesNotMatch(readme, pattern, `README.md contains ${label}`);
-  for (const phrase of ['Evidence before', 'Acceptance Integrity']) {
+  for (const phrase of ['Evidence before', 'Deterministic verification']) {
     assert.ok(text.includes(phrase), `homepage missing: ${phrase}`);
     assert.ok(readme.includes(phrase), `README missing: ${phrase}`);
   }

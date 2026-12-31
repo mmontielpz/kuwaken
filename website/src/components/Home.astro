@@ -6,16 +6,10 @@ import Tabs from './Tabs.astro';
 import { basePath, docsPages, page, repoUrl } from '../lib/links.mjs';
 import { problem } from '../lib/canonical.mjs';
 
-const steps = [
-  ['Define the mission', 'State the objective, what may change and which checks must pass. You approve it before work starts.'],
-  ['Work with your agent', 'Keep the coding agent, editor and subscription you already use.'],
-  ['Check the result', 'One check compares the changes with the agreement and runs your tests: PASS or BLOCKED.'],
-];
-const inputs = [
-  ['Scope', 'The files and folders the task may change.'],
-  ['Constraints', 'What must stay untouched, such as agent instructions and settings.'],
-  ['Tests', 'The commands you declare. The check runs them.'],
-  ['Acceptance criteria', 'What you judge the result by. The gate gives evidence; you accept.'],
+const capabilities = [
+  ['Define scope', 'State which files may change and which checks must pass. Nothing starts until you type YES.'],
+  ['Verify changes', 'kw check compares the Git changes with that scope and runs your checks. The result is PASS or BLOCKED.'],
+  ['Inspect evidence', 'Each check leaves a record with a digest outside the repository. It is unsigned, and yours to read before you decide.'],
 ];
 ---
 <div class="home not-content">
@@ -25,7 +19,7 @@ const inputs = [
       <img class="hero-symbol on-light" src={`${basePath}/brand/symbol-geo-on-light.svg`} alt="" width="80" height="80" />
       <p class="status"><span>Experimental</span> Alpha · MIT · Linux</p>
       <h1 id="_top">Evidence before <em>acceptance.</em></h1>
-      <p class="lead">Define the mission, let your preferred AI coding agent do the work, then check the result against what you agreed.</p>
+      <p class="lead">Deterministic verification for AI-assisted software engineering.</p>
       <p class="actions">
         <a class="button primary" href="#how">How it works</a>
         <a class="button github" href={repoUrl}>
@@ -34,23 +28,18 @@ const inputs = [
           GitHub
         </a>
       </p>
-      <p class="era">Acceptance Integrity for AI-assisted software engineering.</p>
+      <p class="era">Keep your own coding agent. Check its work against what you agreed.</p>
     </div>
   </section>
 
   <section id="how" aria-labelledby="lifecycle" class="band" data-animate="sequence">
-    <h2 id="lifecycle">Three steps. You stay in control.</h2>
-    <p class="intro">{problem().replace(/\.\.$/, '.')} KUWAKEN brings scope, constraints, tests and your acceptance criteria into one repeatable workflow.</p>
+    <h2 id="lifecycle">Trust the evidence, not the claim.</h2>
+    <p class="intro">{problem().replace(/\.\.$/, '.')}</p>
     <ol class="lifecycle">
-      {steps.map(([name, text], i) => (
+      {capabilities.map(([name, text], i) => (
         <li class={`phase phase-${i + 1}`}><span class="step-num" aria-hidden="true">0{i + 1}</span><h3>{name}</h3><p>{text}</p></li>
       ))}
     </ol>
-    <dl class="gate-inputs">
-      {inputs.map(([name, text]) => (
-        <div><dt>{name}</dt><dd>{text}</dd></div>
-      ))}
-    </dl>
     <BoundsDiagram />
     <p class="note"><button type="button" data-replay hidden>Replay</button></p>
   </section>
@@ -69,7 +58,7 @@ const inputs = [
     <p class="intro">KUWAKEN is experimental. It is in maintenance: no new features. In one paired trial a development build did not meet its own decision rule.</p>
     <div class="editions">
       <div>
-        <h3>Published alpha: 2.0.0a1</h3>
+        <h3>Historical alpha: 2.0.0a1</h3>
         <p>A pre-release with the CLI, a Skill, agent launchers, headless execution and delivery. It has known high-severity vulnerabilities. Unless <code>v2.0.0a2</code> is listed on the releases page, there is no fixed release.</p>
         <p><a href={page('security')}>Read the security notice</a></p>
       </div>
@@ -78,7 +67,7 @@ const inputs = [
         <p>Only mission start, check and mission end, around agents you launch yourself. In local development: not published and not independently reviewed.</p>
       </div>
     </div>
-    <p class="note">KUWAKEN is not a plugin and does not run it. It checks Git changes after the work, so it is not a sandbox. Claude Code, Codex, Antigravity and Copilot CLI have been observed on Linux. <a href={page('compatibility')}>See exactly what was tested</a>. Built from source; nothing is published to a package index.</p>
+    <p class="note">KUWAKEN is not a plugin and does not run it. It checks Git changes after the work, so it is not a sandbox, and it does not run agents on its own: autonomous execution belongs to SHIKI, a separate project that is not part of KUWAKEN. Claude Code, Codex, Antigravity and Copilot CLI have been observed on Linux. <a href={page('compatibility')}>See exactly what was tested</a>. Built from source; nothing is published to a package index.</p>
   </section>
 
   <section aria-labelledby="documentation" data-animate="reveal">
@@ -94,12 +83,9 @@ const inputs = [
 
 <style>
   .home .lifecycle .step-num { display: block; }
-  .home .gate-inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 0 1.5rem; margin: 1.75rem 0 2rem; }
-  .home .gate-inputs > div { padding-block: 0.75rem; border-top: 2px solid var(--site-accent); }
-  .home .gate-inputs dd { margin: 0.25rem 0 0; color: var(--sl-color-gray-2); font-size: var(--sl-text-sm); line-height: 1.5; }
   .home .editions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 1rem; }
   .home .editions > div { display: flex; flex-direction: column; gap: 0.6rem; margin: 0; padding: 1.25rem; border: 1px solid var(--sl-color-hairline); border-radius: 10px; background: var(--site-raised); }
   .home .editions > .proposed { border-style: dashed; }
   .home .editions p { color: var(--sl-color-gray-2); font-size: var(--sl-text-sm); line-height: 1.55; }
-  .home .era { margin-top: 1.5rem; color: var(--sl-color-gray-3); font-family: var(--sl-font-mono); font-size: 0.8125rem; }
+  .home .era { margin-top: 1.5rem; color: var(--sl-color-gray-2); font-size: var(--sl-text-sm); }
 </style>

@@ -1,8 +1,23 @@
 # KUWAKEN: product overview
 
-**Evidence before acceptance.** An open-source Acceptance Integrity toolkit for AI-assisted software engineering.
+**Evidence before acceptance.** Deterministic verification for AI-assisted software engineering.
 
 Experimental alpha, Linux, MIT. In maintenance.
+
+## Ecosystem responsibilities
+The intended division of work. Only the KUWAKEN row describes something this release implements; no integration between
+these components is implemented or qualified.
+
+| Component | Intended responsibility |
+|---|---|
+| SHIKI | autonomous engineering operations, delegation, lifecycle, execution coordination and delivery |
+| KARASU | intelligence routing and provider selection |
+| SHAKEY | a specialized autonomous agent identity |
+| KUWAKEN | scope verification, engineering checks and evidence integrity |
+| Native AI agents | software implementation and task execution |
+
+The long-term aim is one instruction, bounded autonomous execution and verified results. KUWAKEN today is supervised: it
+requires typed confirmations, and acceptance and publication are human decisions.
 
 ## What it is for
 An agent says it finished. KUWAKEN lets you check two things against what you agreed beforehand: which paths changed,
@@ -23,7 +38,7 @@ checks run your repository's code with your permissions, and records are unsigne
 ## Releases
 | Release | State |
 |---|---|
-| `2.0.0a1` | published, **vulnerable** ([advisories](https://github.com/mmontielpz/kuwaken/security/advisories)) |
+| `2.0.0a1` | historical pre-release, **vulnerable** ([advisories](https://github.com/mmontielpz/kuwaken/security/advisories)) |
 | `2.0.0a2` | security maintenance: removes or disables the affected operations; published only after independent review, so if it is not on the releases page it is not released |
 | `2.0.0a3` | smaller core (mission, check, verifier); private, unqualified, no release planned |
 | beta, stable | frozen: they require protected verification and demonstrated value, neither of which exists |

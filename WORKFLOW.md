@@ -2,6 +2,8 @@
 
 Use one bounded task at a time. This guide helps a human and an agent navigate the process; the canonical contracts remain [AGENTS.md](AGENTS.md), [TASK.md](TASK.md), [CHECKLIST.md](CHECKLIST.md), [RESULT.md](templates/RESULT.md), and [RESULT_CONTRACT.md](RESULT_CONTRACT.md). See [README.md](README.md) for BOV, lifecycle concepts, and outcome definitions. Preserve existing project instructions and work when adopting the process.
 
+**In `2.0.0a2`:** the tool requires a typed `YES` at `kw mission start` and `kw mission end`. Gate 2 is your own decision, made outside the tool: `kw mission accept` and authenticated delivery refuse. What follows describes the method; KUWAKEN does not execute it unattended.
+
 ## Daily workflow at a glance
 
 Autonomous E2E lifecycle:

@@ -4,7 +4,7 @@ import { siteOrigin, basePath } from './src/lib/links.mjs';
 
 // GitHub Pages project site. Publishing is manual (.github/workflows/pages.yml) and needs the owner to enable Pages.
 const card = `${siteOrigin}${basePath}/social-card.png`;
-const cardAlt = 'KUWAKEN — Evidence before acceptance. Acceptance Integrity for AI-assisted software engineering. Experimental.';
+const cardAlt = 'KUWAKEN — Evidence before acceptance. Deterministic verification for AI-assisted software engineering. Experimental.';
 export default defineConfig({
   site: siteOrigin,
   base: basePath,

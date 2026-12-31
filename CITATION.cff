@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "If you refer to this software, cite it with this record and name the commit you used. The 2.0.0a1 pre-release has known security vulnerabilities; 2.0.0a2 removes the affected operations. There is no DOI or publication."
 title: "KUWAKEN"
-abstract: "An open-source Acceptance Integrity toolkit for AI-assisted software engineering. Experimental Alpha; formerly FORGI / AI-SDLC Lite."
+abstract: "An open-source Acceptance Integrity toolkit: deterministic verification for AI-assisted software engineering. Experimental Alpha; formerly FORGI / AI-SDLC Lite."
 type: software
 authors:
   - name: "KUWAKEN contributors"

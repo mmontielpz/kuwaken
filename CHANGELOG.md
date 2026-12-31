@@ -10,7 +10,8 @@ Addresses GHSA-5hj5-xmjj-r779 and GHSA-4p2r-qg5r-v8h6 by removing function. Noth
 
 Also in this release, with no further code change: KUWAKEN is described as an Acceptance Integrity toolkit ("Evidence
 before acceptance"), a product overview is added, the paired trial result is published (its decision rule was not met),
-and the project is in maintenance.
+and the project is in maintenance. The README now leads with a runnable example, and the workflow description states which
+confirmations the tool requires.
 
 - `kw worker exec`, `kw mission resume` (including `--guided`), `mission accept` and `mission reconcile` refuse.
 - `kw doctor preflight --delivery` refuses, and no GitHub CLI call or Git network operation is started.

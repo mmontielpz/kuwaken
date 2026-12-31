@@ -1,6 +1,8 @@
 # Contributing
 
-KUWAKEN is an experimental alpha (`2.0.0a2`) open-source project; a [reduced core is being validated](https://github.com/mmontielpz/kuwaken/blob/main/docs/PUBLIC_ROADMAP.md), so agree on features before writing them. Small documentation improvements and reports of confusing steps are useful. Keep the core beginner-friendly, tool-agnostic, and free of mandatory dependencies or services.
+KUWAKEN is an experimental alpha (`2.0.0a2`) open-source project in maintenance. Contributions are limited to security
+fixes, confirmed defects, dependency and compatibility maintenance and documentation accuracy. New features are not
+accepted without a demonstrated user need.
 
 ## The short path
 

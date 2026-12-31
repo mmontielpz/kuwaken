@@ -15,6 +15,11 @@ in **maintenance**: no new features. See the [product overview](PRODUCT.md).
 One paired trial did not meet its decision rule ([benchmarks](BENCHMARKS.md)). No productivity or quality benefit is
 claimed.
 
+## Distribution
+
+GitHub Releases with a reproducible wheel, source archive and SHA-256 checksums. PyPI and pipx may follow, subject to
+package name availability, security review and explicit authorization.
+
 ## Historical record
 
 Everything below is superseded. It records earlier plans and describes `2.0.0a1`.

@@ -3,8 +3,8 @@
 // A path that leaves the bounds is reported by verification afterwards; nothing here stops it.
 // The markup is the final state. Motion.astro replays it once as a sequence: bounds, Gate 1, work, Gate 2, report.
 const label =
-  'Diagram. A task passes Gate 1, where a human approves the plan, into the approved bounds. The agent edits and runs checks inside them, ' +
-  'and the result is verified before Gate 2, where a human accepts it. A dashed alternative shows a change outside the bounds, which verification reports as BLOCKED.';
+  'Diagram. A task passes Gate 1, where you confirm the scope by typing YES, into the approved bounds. The agent edits and runs checks inside them, ' +
+  'and the result is verified before Gate 2, where you decide, outside the tool. A dashed alternative shows a change outside the bounds, which verification reports as BLOCKED.';
 
 const layouts = [
   {
@@ -21,8 +21,8 @@ const layouts = [
     steps: [[230, 240, 'edit'], [430, 190, 'test'], [860, 90, 'verify']],
     texts: [
       { x: 144, y: 76, value: 'approved bounds', kind: 'muted' },
-      { x: 120, y: 356, value: 'Gate 1', kind: 'strong' }, { x: 120, y: 382, value: 'approve the plan', kind: 'muted' },
-      { x: 968, y: 356, value: 'Gate 2', kind: 'strong', anchor: 'end' }, { x: 968, y: 382, value: 'accept the result', kind: 'muted', anchor: 'end' },
+      { x: 120, y: 356, value: 'Gate 1', kind: 'strong' }, { x: 120, y: 382, value: 'you type YES', kind: 'muted' },
+      { x: 968, y: 356, value: 'Gate 2', kind: 'strong', anchor: 'end' }, { x: 968, y: 382, value: 'you decide, outside kw', kind: 'muted', anchor: 'end' },
       { x: 468, y: 356, value: 'out of bounds', kind: 'muted' }, { x: 468, y: 382, value: 'BLOCKED', kind: 'strong' },
     ],
   },
@@ -39,10 +39,10 @@ const layouts = [
     start: [82, 6], end: [248, 492],
     steps: [[88, 130, 'edit'], [224, 312, 'test'], [260, 396, 'verify', 'before']],
     texts: [
-      { x: 124, y: 44, value: 'Gate 1 · approve', kind: 'strong' },
+      { x: 124, y: 44, value: 'Gate 1 · type YES', kind: 'strong' },
       { x: 304, y: 100, value: 'approved bounds', kind: 'muted', anchor: 'end' },
       { x: 36, y: 348, value: 'out of bounds', kind: 'muted' }, { x: 36, y: 372, value: 'BLOCKED', kind: 'strong' },
-      { x: 224, y: 486, value: 'Gate 2 · accept', kind: 'strong', anchor: 'end' },
+      { x: 224, y: 486, value: 'Gate 2 · you decide', kind: 'strong', anchor: 'end' },
     ],
   },
 ];
@@ -73,7 +73,7 @@ const layouts = [
       {v.texts.map((t) => <text class:list={[t.kind, { report: /out of bounds|BLOCKED/.test(t.value) }]} x={t.x} y={t.y} text-anchor={t.anchor ?? 'start'}>{t.value}</text>)}
     </svg>
   ))}
-  <figcaption>Solid: a change inside the bounds. Dashed: one outside them, reported after the work. Verification does not sandbox or confine an agent.</figcaption>
+  <figcaption>Solid: a change inside the bounds. Dashed: one outside them, reported after the work. Verification does not sandbox or confine an agent. You type <code>YES</code> to start a mission and to end it; Gate 2 is your own decision, which kw does not record.</figcaption>
 </figure>
 
 <style>
