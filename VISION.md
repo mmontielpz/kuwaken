@@ -1,5 +1,8 @@
 # KUWAKEN — Vision & Strategic Direction
 
+> **Historical document.** Superseded on 2026-12-31 by [the product overview](docs/PRODUCT.md). The framework, autonomy and
+> platform ambitions below are not being pursued.
+
 **Product Name:** KUWAKEN (formerly FORGI / AI-SDLC Lite)
 **Research Discipline:** Efficient Agentic Software Engineering
 **Long-Term Strategic Direction:** Efficient Autonomous Software Engineering (an intended evolution, **not** an achieved capability)

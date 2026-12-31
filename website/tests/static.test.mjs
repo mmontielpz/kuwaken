@@ -144,7 +144,7 @@ test('required limitations are stated', () => {
   const shownOn = (slug) => textOf(pages.find((p) => p.file === join(dist, ...(slug ? ['docs', slug] : []), 'index.html')).html);
   // Each limitation is required on the page that owns it; the homepage keeps the ones a first reader needs.
   for (const [slug, statements] of [
-    ['', ['No benchmark has been run', 'it is not a sandbox', 'is not a plugin and does not run it', 'nothing is published to a package index', 'Tested on Linux only']],
+    ['', ['No demonstrated benefit', 'it is not a sandbox', 'is not a plugin and does not run it', 'nothing is published to a package index', 'Tested on Linux only']],
     ['framework', ['does not sandbox or confine an agent']],
     ['methodology', ['Today, work is human-supervised']],
     ['security', ['there is no fixed release', 'GHSA-5hj5-xmjj-r779', 'GHSA-4p2r-qg5r-v8h6', 'What to do now']],
@@ -351,7 +351,7 @@ test('rendered HTML enforces canonical KUWAKEN identity, CLI commands, URLs, and
   }
   const readme = readmeText();
   for (const [label, pattern] of forbidden) assert.doesNotMatch(readme, pattern, `README.md contains ${label}`);
-  for (const phrase of ['Engineering the agentic era.', 'Your AI. Your workflow. One quality gate.']) {
+  for (const phrase of ['Evidence before', 'Acceptance Integrity']) {
     assert.ok(text.includes(phrase), `homepage missing: ${phrase}`);
     assert.ok(readme.includes(phrase), `README missing: ${phrase}`);
   }

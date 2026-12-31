@@ -9,7 +9,7 @@ import { problem } from '../lib/canonical.mjs';
 const steps = [
   ['Define the mission', 'State the objective, what may change and which checks must pass. You approve it before work starts.'],
   ['Work with your agent', 'Keep the coding agent, editor and subscription you already use.'],
-  ['Pass one quality gate', 'One check compares the changes with the agreement and runs your tests: PASS or BLOCKED.'],
+  ['Check the result', 'One check compares the changes with the agreement and runs your tests: PASS or BLOCKED.'],
 ];
 const inputs = [
   ['Scope', 'The files and folders the task may change.'],
@@ -24,7 +24,7 @@ const inputs = [
       <img class="hero-symbol on-dark" src={`${basePath}/brand/symbol-geo-on-dark.svg`} alt="" width="80" height="80" />
       <img class="hero-symbol on-light" src={`${basePath}/brand/symbol-geo-on-light.svg`} alt="" width="80" height="80" />
       <p class="status"><span>Experimental</span> Alpha · MIT · Linux</p>
-      <h1 id="_top">Your AI. Your workflow. <em>One quality gate.</em></h1>
+      <h1 id="_top">Evidence before <em>acceptance.</em></h1>
       <p class="lead">Define the mission, let your preferred AI coding agent do the work, then check the result against what you agreed.</p>
       <p class="actions">
         <a class="button primary" href="#how">How it works</a>
@@ -34,7 +34,7 @@ const inputs = [
           GitHub
         </a>
       </p>
-      <p class="era">Engineering the agentic era.</p>
+      <p class="era">Acceptance Integrity for AI-assisted software engineering.</p>
     </div>
   </section>
 
@@ -66,7 +66,7 @@ const inputs = [
 
   <section aria-labelledby="status" class="band" data-animate="reveal">
     <h2 id="status">Where it stands</h2>
-    <p class="intro">KUWAKEN is experimental. The published alpha and the smaller product we are working toward are not the same.</p>
+    <p class="intro">KUWAKEN is experimental. It is in maintenance: no new features. In one paired trial a development build did not meet its own decision rule.</p>
     <div class="editions">
       <div>
         <h3>Published alpha: 2.0.0a1</h3>
@@ -74,7 +74,7 @@ const inputs = [
         <p><a href={page('security')}>Read the security notice</a></p>
       </div>
       <div class="proposed">
-        <h3>Proposed reduced core: not released</h3>
+        <h3>Reduced core: not released</h3>
         <p>Only mission start, check and mission end, around agents you launch yourself. In local development: not published and not independently reviewed.</p>
       </div>
     </div>

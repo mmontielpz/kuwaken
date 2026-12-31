@@ -46,13 +46,18 @@ One Linux x86_64 workstation, Python 3.14.10. A smaller package comes from remov
 | `--help`, median | 25 ms | 32 ms | 28 ms |
 | `doctor`, median | 29 ms | 59 ms | 55 ms |
 
-## Next: paired real tasks (prepared, not run)
+## Paired real tasks (2026-12-29): the rule was not met
 
-A feature, a bug fix and a refactor, each done with and without KUWAKEN by the same person with the same agent.
-Measured: acceptance checks passed, owner-active and elapsed time, prompts and commands, tokens where shown, useful
-detections, false blocks and rework.
+A feature, a bug fix and a refactor, each done with and without KUWAKEN by one person with the same agent, on a reduced
+development build (not a published release). The rule was fixed beforehand.
 
-**Decision rule, fixed beforehand.** Continue only if quality is not worse, owner time is at most 15 % higher, prompts and
-commands rise by at most five per task, at most one block is false, and either a block catches a real problem that Git and tests would likely have let through, or
-owner time falls by at least 15 %. An inconclusive result allows one more round of three.
-Consistency and traceability are recorded but do not decide on their own.
+| Condition | Result |
+|---|---|
+| Quality not worse | met |
+| At most one false block | met (none) |
+| Prompts and commands rise by at most five per task | **not met**: 25 with KUWAKEN against 3 without, over three tasks |
+| Owner time at most 15 % higher | **not met** |
+| A detection Git and tests would likely have missed, or owner time down by at least 15 % | **not met** |
+
+One defect was missed. **Decision: keep KUWAKEN as a small personal tool.** Three tasks by one person are not a study:
+they cannot show that KUWAKEN never helps, and they give no reason to claim that it does.

@@ -7,10 +7,9 @@
   </picture>
 </h1>
 
-**Engineering the agentic era.**
+**Evidence before acceptance.**
 
-*Your AI. Your workflow. One quality gate.*\
-*Simple outside. Rigorous inside.*
+*An open-source Acceptance Integrity toolkit for AI-assisted software engineering.*
 
 [![CI](https://github.com/mmontielpz/kuwaken/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mmontielpz/kuwaken/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -22,7 +21,7 @@
 
 Agree what an AI-assisted change may touch and which checks must pass. Do the work with your own agent. Then run one command that reports what happened.
 
-KUWAKEN is a lightweight, provider-agnostic Agentic Engineering Framework for governed and verifiable development with native AI coding agents.
+It checks what a change was allowed to touch and whether the declared checks passed. It does not make the change, contain the agent or accept the result for you. [Product overview](docs/PRODUCT.md): positioning, use cases, releases, limits and results.
 
 > [!WARNING]
 > **`2.0.0a1`, and builds of `main` made before the `2.0.0a2` maintenance change, have known security vulnerabilities.** `2.0.0a2` removes the affected operations. Unless `v2.0.0a2` is listed on the [releases page](https://github.com/mmontielpz/kuwaken/releases), there is no fixed release.
@@ -37,13 +36,16 @@ KUWAKEN is a lightweight, provider-agnostic Agentic Engineering Framework for go
 
 ## Release status
 
-| | `2.0.0a1` | `2.0.0a2` (security maintenance) | Reduced core (`2.0.0a3`, proposed) |
-|---|---|---|---|
-| Availability | GitHub pre-release; not on PyPI | Released only if on the [releases page](https://github.com/mmontielpz/kuwaken/releases); not on PyPI | **Not released**; not in this repository yet |
-| Security | Two high-severity advisories | Affected operations removed | Affected features removed; **not independently reviewed** |
-| Scope | Missions, checks, verifier, launchers, headless worker, delivery | Missions, checks, verifier, guided launchers, local delivery | Mission, checks and verifier only; starts no agent |
+| Release | State |
+|---|---|
+| `2.0.0a1` | Published pre-release, also on `main`. **Vulnerable:** two high-severity advisories |
+| `2.0.0a2` | Security maintenance release. **Not published** until an independent review accepts it; check the releases page |
+| `2.0.0a3` | Reduced core in private development. Not released and not qualified |
 
-Whether `2.0.0a3` is released depends on [product validation](https://github.com/mmontielpz/kuwaken/blob/main/docs/BENCHMARKS.md) and the gates in the [roadmap](https://github.com/mmontielpz/kuwaken/blob/main/docs/PUBLIC_ROADMAP.md).
+New capabilities are frozen. The project is in maintenance: security and integrity fixes, compatibility and corrections.
+
+In one paired trial (three tasks, one person, one project) a reduced development build **did not meet its own decision
+rule**, and no detection in real work was attributable to KUWAKEN. See [benchmarks](docs/BENCHMARKS.md).
 
 ## Why KUWAKEN?
 

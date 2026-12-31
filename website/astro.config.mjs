@@ -17,7 +17,7 @@ export default defineConfig({
     starlight({
       title: 'KUWAKEN',
       description:
-        'KUWAKEN — Engineering the agentic era. A lightweight, provider-agnostic Agentic Engineering Framework for governed and verifiable development with native AI coding agents. Experimental Alpha.',
+        'KUWAKEN — Evidence before acceptance. An open-source Acceptance Integrity toolkit for AI-assisted software engineering. Experimental Alpha.',
       favicon: '/brand/favicon.svg',
       head: [
         { tag: 'link', attrs: { rel: 'icon', type: 'image/png', sizes: '32x32', href: `${basePath}/brand/favicon-32.png` } },
