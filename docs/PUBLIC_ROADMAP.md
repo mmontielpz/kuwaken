@@ -20,6 +20,21 @@ claimed.
 GitHub Releases with a reproducible wheel, source archive and SHA-256 checksums. PyPI and pipx may follow, subject to
 package name availability, security review and explicit authorization.
 
+## Ecosystem responsibilities
+The intended division of work. Only the KUWAKEN row describes something this release implements; no integration between
+these components is implemented or qualified.
+
+| Component | Intended responsibility |
+|---|---|
+| SHIKI | autonomous engineering operations, delegation, lifecycle, execution coordination and delivery |
+| KARASU | intelligence routing and provider selection |
+| SHAKEY | a specialized autonomous agent identity |
+| KUWAKEN | scope verification, engineering checks and evidence integrity |
+| Native AI agents | software implementation and task execution |
+
+The long-term aim is one instruction, bounded autonomous execution and verified results. KUWAKEN today is supervised: it
+requires typed confirmations, and acceptance and publication are human decisions.
+
 ## Historical record
 
 Everything below is superseded. It records earlier plans and describes `2.0.0a1`.

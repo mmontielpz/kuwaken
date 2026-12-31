@@ -4,21 +4,6 @@
 
 Experimental alpha, Linux, MIT. In maintenance.
 
-## Ecosystem responsibilities
-The intended division of work. Only the KUWAKEN row describes something this release implements; no integration between
-these components is implemented or qualified.
-
-| Component | Intended responsibility |
-|---|---|
-| SHIKI | autonomous engineering operations, delegation, lifecycle, execution coordination and delivery |
-| KARASU | intelligence routing and provider selection |
-| SHAKEY | a specialized autonomous agent identity |
-| KUWAKEN | scope verification, engineering checks and evidence integrity |
-| Native AI agents | software implementation and task execution |
-
-The long-term aim is one instruction, bounded autonomous execution and verified results. KUWAKEN today is supervised: it
-requires typed confirmations, and acceptance and publication are human decisions.
-
 ## What it is for
 An agent says it finished. KUWAKEN lets you check two things against what you agreed beforehand: which paths changed,
 and whether your declared checks passed. You then decide.

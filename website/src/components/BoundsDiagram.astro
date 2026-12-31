@@ -1,105 +1,52 @@
 ---
-// The central visual: an agent's observed path inside approved bounds, between the two human gates.
-// A path that leaves the bounds is reported by verification afterwards; nothing here stops it.
-// The markup is the final state. Motion.astro replays it once as a sequence: bounds, Gate 1, work, Gate 2, report.
-const label =
-  'Diagram. A task passes Gate 1, where you confirm the scope by typing YES, into the approved bounds. The agent edits and runs checks inside them, ' +
-  'and the result is verified before Gate 2, where you decide, outside the tool. A dashed alternative shows a change outside the bounds, which verification reports as BLOCKED.';
-
-const layouts = [
-  {
-    name: 'wide', box: '0 0 1088 400', area: [120, 40, 848, 280],
-    frame: 'M120 218V40H968V68 M968 112V320H120V262',
-    corners: 'M120 64V40H144 M944 40H968V64 M968 296V320H944 M144 320H120V296',
-    gates: [
-      ['M108 218H132', 0, 22, 1], ['M108 262H132', 0, -22, 1], ['M956 68H980', 0, 22, 2], ['M956 112H980', 0, -22, 2],
-    ],
-    path: 'M12 240H312V190H548V140H760V90H1064',
-    stray: 'M312 215H440V366',
-    cross: 'M432 358l16 16 M448 358l-16 16',
-    start: [6, 234], end: [1052, 78],
-    steps: [[230, 240, 'edit'], [430, 190, 'test'], [860, 90, 'verify']],
-    texts: [
-      { x: 144, y: 76, value: 'approved bounds', kind: 'muted' },
-      { x: 120, y: 356, value: 'Gate 1', kind: 'strong' }, { x: 120, y: 382, value: 'you type YES', kind: 'muted' },
-      { x: 968, y: 356, value: 'Gate 2', kind: 'strong', anchor: 'end' }, { x: 968, y: 382, value: 'you decide, outside kw', kind: 'muted', anchor: 'end' },
-      { x: 468, y: 356, value: 'out of bounds', kind: 'muted' }, { x: 468, y: 382, value: 'BLOCKED', kind: 'strong' },
-    ],
-  },
-  {
-    name: 'tall', box: '0 0 340 520', area: [20, 64, 300, 380],
-    frame: 'M66 64H20V444H238 M282 444H320V64H110',
-    corners: 'M20 88V64H44 M296 64H320V88 M320 420V444H296 M44 444H20V420',
-    gates: [
-      ['M66 52V76', 22, 0, 1], ['M110 52V76', -22, 0, 1], ['M238 432V456', 22, 0, 2], ['M282 432V456', -22, 0, 2],
-    ],
-    path: 'M88 12V168H170V268H224V356H260V504',
-    stray: 'M170 220H100V318H8',
-    cross: 'M2 310l16 16 M18 310l-16 16',
-    start: [82, 6], end: [248, 492],
-    steps: [[88, 130, 'edit'], [224, 312, 'test'], [260, 396, 'verify', 'before']],
-    texts: [
-      { x: 124, y: 44, value: 'Gate 1 · type YES', kind: 'strong' },
-      { x: 304, y: 100, value: 'approved bounds', kind: 'muted', anchor: 'end' },
-      { x: 36, y: 348, value: 'out of bounds', kind: 'muted' }, { x: 36, y: 372, value: 'BLOCKED', kind: 'strong' },
-      { x: 224, y: 486, value: 'Gate 2 · you decide', kind: 'strong', anchor: 'end' },
-    ],
-  },
+// The supervised mission loop. The markup is the final state; with motion allowed the steps appear in order once.
+const steps = [
+  { tone: 'plan', who: 'you', title: 'Start', cmd: 'kw mission start', text: 'Agree scope and checks.', chip: 'type YES' },
+  { tone: 'build', who: 'agent', title: 'Work', cmd: 'your agent', text: 'Edits your repository. Not sandboxed.' },
+  { tone: 'verify', who: 'kw', title: 'Verify', cmd: 'kw check', text: 'Scope and tests: PASS or BLOCKED.' },
+  { tone: 'human', who: 'you', title: 'Gate 2', cmd: 'diff + evidence', text: 'Accept or send back.', chip: 'your decision' },
+  { tone: 'plan', who: 'you', title: 'Close', cmd: 'kw mission end', text: 'Ends the mission. Not acceptance.', chip: 'type YES' },
 ];
 ---
-<figure class="bounds">
-  {layouts.map((v) => (
-    <svg class={v.name} viewBox={v.box} role="img" aria-label={label}>
-      <defs>
-        <pattern id={`dots-${v.name}`} width="24" height="24" patternUnits="userSpaceOnUse">
-          <rect class="dot" x="11" y="11" width="2" height="2" />
-        </pattern>
-      </defs>
-      <rect x={v.area[0]} y={v.area[1]} width={v.area[2]} height={v.area[3]} fill={`url(#dots-${v.name})`} />
-      <path class="frame" d={v.frame} />
-      <path class="corner" d={v.corners} />
-      {v.gates.map(([d, dx, dy, gate]) => <path class={`gate gate-${gate}`} d={d} style={`--dx:${dx}px;--dy:${dy}px`} />)}
-      <path class="stray" d={v.stray} />
-      <path class="cross" d={v.cross} />
-      <path class="path" pathLength="1" d={v.path} />
-      <rect class="start" x={v.start[0]} y={v.start[1]} width="12" height="12" />
-      <rect class="end" x={v.end[0]} y={v.end[1]} width="24" height="24" />
-      {v.steps.map(([x, y, name, side], i) => (
-        <g class={`step step-${i + 1}`}>
-          <rect class="node" x={x - 6} y={y - 6} width="12" height="12" />
-          <text class="muted" x={v.name === 'wide' ? x : x + (side ? -16 : 16)} y={v.name === 'wide' ? y - 18 : y + 5} text-anchor={v.name === 'wide' ? 'middle' : side ? 'end' : 'start'}>{name}</text>
-        </g>
-      ))}
-      {v.texts.map((t) => <text class:list={[t.kind, { report: /out of bounds|BLOCKED/.test(t.value) }]} x={t.x} y={t.y} text-anchor={t.anchor ?? 'start'}>{t.value}</text>)}
-    </svg>
-  ))}
-  <figcaption>Solid: a change inside the bounds. Dashed: one outside them, reported after the work. Verification does not sandbox or confine an agent. You type <code>YES</code> to start a mission and to end it; Gate 2 is your own decision, which kw does not record.</figcaption>
+<figure class="loop">
+  <ol>
+    {steps.map((s, i) => (
+      <li class={s.tone} style={`--i:${i}`}>
+        <span class="who">{i + 1} · {s.who}</span>
+        <h3>{s.title}</h3>
+        <code>{s.cmd}</code>
+        <p>{s.text}</p>
+        {s.chip && <span class="chip">{s.chip}</span>}
+      </li>
+    ))}
+  </ol>
+  <figcaption>KUWAKEN checks the work after it is done; it does not contain or sandbox an agent. Gate 2 is your own decision, which kw does not record.</figcaption>
 </figure>
 
 <style>
-  .bounds { margin: 0; }
-  svg { display: block; width: 100%; height: auto; overflow: visible; }
-  .wide { display: none; }
-  .tall { max-width: 19rem; margin-inline: auto; }
-  path { fill: none; }
-  .dot { fill: var(--site-dot); }
-  .frame { stroke: var(--site-line); stroke-width: 1.5; }
-  .corner { stroke: var(--tone-plan); stroke-width: 2.5; }
-  .gate { stroke: var(--tone-human); stroke-width: 3; }
-  .path { stroke: var(--tone-build); stroke-width: 2.5; stroke-dasharray: 1; }
-  .stray { stroke: var(--tone-stop); stroke-width: 1.5; stroke-dasharray: 5 6; }
-  .cross { stroke: var(--tone-stop); stroke-width: 2.5; }
-  .start { fill: var(--sl-color-bg); stroke: var(--tone-plan); stroke-width: 2.5; }
-  .node { fill: var(--sl-color-bg); stroke: var(--tone-build); stroke-width: 2; }
-  .step-3 .node { stroke: var(--tone-verify); }
-  .end { fill: var(--tone-verify); }
-  text { font-family: var(--sl-font-mono); font-size: 15px; }
-  .muted { fill: var(--sl-color-gray-3); }
-  .strong { fill: var(--sl-color-white); font-weight: 600; }
-  figcaption { margin-top: 1.25rem; color: var(--sl-color-gray-3); font-size: var(--sl-text-sm); }
-  @media (min-width: 48rem) {
-    .wide { display: block; }
-    .tall { display: none; }
+  .loop { margin: 0; }
+  ol { display: grid; gap: 1.5rem; margin: 0; padding: 0; list-style: none; }
+  li { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 0.5rem; margin: 0; padding: 1.25rem; border: 1px solid var(--sl-color-hairline); border-top: 3px solid var(--tone); border-radius: 10px; background: var(--site-raised); }
+  li + li::before { content: '↓'; position: absolute; top: -1.45rem; left: 1.25rem; color: var(--sl-color-gray-3); line-height: 1.2rem; }
+  .plan { --tone: var(--tone-plan); }
+  .build { --tone: var(--tone-build); }
+  .verify { --tone: var(--tone-verify); }
+  .human { --tone: var(--tone-human); }
+  .who { color: var(--sl-color-gray-2); font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; }
+  h3 { margin: 0; font-size: 1.25rem; }
+  code { padding: 0; background: transparent; color: var(--sl-color-white); font-family: var(--sl-font-mono); font-size: 0.8125rem; }
+  p { margin: 0; color: var(--sl-color-gray-2); font-size: var(--sl-text-sm); line-height: 1.5; }
+  .chip { margin-top: auto; padding: 0.15rem 0.6rem; border: 1px solid var(--tone); border-radius: 999px; color: var(--sl-color-white); font-family: var(--sl-font-mono); font-size: 0.75rem; }
+  figcaption { margin-top: 1.25rem; color: var(--sl-color-gray-2); font-size: var(--sl-text-sm); }
+  @media (min-width: 64rem) {
+    ol { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 1.25rem; }
+    li + li::before { content: '→'; top: 2.25rem; left: -1.15rem; }
   }
-  @media (min-width: 48rem) and (max-width: 71.99rem) { text { font-size: 20px; } }
+  @media (prefers-reduced-motion: no-preference) {
+    li { transition: transform 150ms ease, border-color 150ms ease; }
+    li:hover { transform: translateY(-4px); border-color: var(--tone); }
+    :global([data-motion='ready']) li { opacity: 0; }
+    :global([data-motion='play']) li { animation: step 450ms calc(var(--i) * 450ms) both; }
+  }
+  @keyframes step { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; } }
 </style>

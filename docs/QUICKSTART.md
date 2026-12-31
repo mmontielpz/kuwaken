@@ -7,6 +7,39 @@ This guide walks from installation to your first verified `PASS` and `BLOCKED` r
 > `kw codex` implement mode refuse. Text elsewhere that describes them applies to earlier builds. See the
 > changelog in the source repository.
 
+## 0. From the release
+
+These commands install the `v2.0.0a2` release asset and fail until that release exists. To verify checksums first, download the wheel and `SHA256SUMS` and run
+`sha256sum --check --ignore-missing SHA256SUMS`.
+
+```bash
+uv tool install https://github.com/mmontielpz/kuwaken/releases/download/v2.0.0a2/kuwaken-2.0.0a2-py3-none-any.whl
+kw --version
+```
+
+Or with `pip`, in an environment of its own:
+
+```bash
+python3 -m venv ~/.venvs/kuwaken
+~/.venvs/kuwaken/bin/pip install https://github.com/mmontielpz/kuwaken/releases/download/v2.0.0a2/kuwaken-2.0.0a2-py3-none-any.whl
+~/.venvs/kuwaken/bin/kw --version
+```
+
+Then try it in a disposable repository:
+
+```bash
+cd "$(mktemp -d)" && git init -q && mkdir src && echo 'answer = 41' > src/answer.py
+git config user.name Example && git config user.email example@example.invalid
+git add -A && git commit -qm base
+
+kw mission start --mission-text "make it 42" --allow src/ --check "grep -q 42 src/answer.py"   # type YES
+echo 'answer = 42' > src/answer.py
+kw check          # PASS
+echo notes > NOTES.md
+kw check          # BLOCKED: CHANGE_OUTSIDE_GRANT, NOTES.md
+kw mission end --outcome ABANDONED   # type YES; ending is not acceptance
+```
+
 ## 1. Install
 
 Acquiring the source and Ubuntu build prerequisites requires network access unless you already have local copies. Building the wheel from that checkout, installing it, initializing the Skill and running the deterministic example can then run offline. The wheel has no runtime dependencies.
