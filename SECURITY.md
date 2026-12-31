@@ -13,10 +13,14 @@ Unless `v2.0.0a2` is listed on the [releases page](https://github.com/mmontielpz
 
 ## Known limitations of 2.0.0a2
 
-- **A refused `kw check` can leave an earlier `PASS` as the latest record.** If `kw check` refuses before it starts an
-  attempt (for example after the bound checks are edited, the branch changes or an executable Git filter is added), it
-  exits non-zero and reports `BLOCKED`, but records nothing: `kw mission status` still shows the earlier result. Trust
-  the exit status and output of a new `kw check`, not the recorded last result. This is not fixed in `2.0.0a2`.
+- **`kw mission status` is not current verification: it can show an earlier `PASS`.** `2.0.0a2` updates the last
+  recorded result only when a `kw check` completes and publishes an attempt. Otherwise the previous result stays shown.
+  Examples that were reproduced: a check refused before it starts (changed branch, detached `HEAD`, edited bound checks,
+  executable Git filter, unusable lock file), a full disk, a read-only mission directory, and a killed check. The list
+  may not be complete.
+- **`kw mission status` does not check the evidence behind a result.** It still shows `PASS` after the check logs are
+  removed. The end record of a mission is built from the same result.
+- Trust only an exit status of `0` from a `kw check` that you observed. Neither limitation is fixed in `2.0.0a2`.
 - **`kw codex --mode observe` limits writes, not reads.** The session can read any file your account can.
 - **`kw check` runs the repository's declared commands unsandboxed.**
 

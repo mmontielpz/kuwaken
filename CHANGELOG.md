@@ -20,8 +20,9 @@ Not changed: `kw claude|copilot|agy`, `kw codex --mode observe` (Codex's read-on
 reads**: the session can read any file your account can) and `kw check` (which runs the repository's declared commands
 unsandboxed).
 
-Known limitation, not fixed here: when `kw check` refuses before starting an attempt, `kw mission status` still shows
-the previous result, which may be `PASS`. See `SECURITY.md`.
+Known limitations, not fixed here: `kw mission status` and the mission end record can show an earlier `PASS` when a
+later check did not complete and record a result, and they do not check that the evidence still exists. Trust only an
+exit status of `0` from a new `kw check`. See `SECURITY.md`.
 
 ## 2.0.0a1 (2026-12-29, GitHub pre-release; not on PyPI)
 
