@@ -92,6 +92,8 @@ or security, and records are unsigned. The tool requires `YES` to start and end 
 Experimental, in maintenance, tested on Linux only, not on PyPI. In one paired trial a development build **did not meet
 its own decision rule** ([benchmarks](https://github.com/mmontielpz/kuwaken/blob/main/docs/BENCHMARKS.md)).
 
+## Compatibility and qualification
+
 <details><summary>Agent compatibility for 2.0.0a2</summary>
 
 | Provider | Status for `2.0.0a2` | Headless worker |
