@@ -21,7 +21,7 @@
 
 Agree what an AI-assisted change may touch and which checks must pass. Do the work with your own agent. Then run one command that reports what happened.
 
-It checks what a change was allowed to touch and whether the declared checks passed. It does not make the change, contain the agent or accept the result for you. [Product overview](docs/PRODUCT.md): positioning, use cases, releases, limits and results.
+It checks what a change was allowed to touch and whether the declared checks passed. It does not make the change, contain the agent or accept the result for you. [Product overview](https://github.com/mmontielpz/kuwaken/blob/main/docs/PRODUCT.md): positioning, use cases, releases, limits and results.
 
 > [!WARNING]
 > **`2.0.0a1`, and builds of `main` made before the `2.0.0a2` maintenance change, have known security vulnerabilities.** `2.0.0a2` removes the affected operations. Unless `v2.0.0a2` is listed on the [releases page](https://github.com/mmontielpz/kuwaken/releases), there is no fixed release.
