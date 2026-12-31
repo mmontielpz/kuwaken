@@ -28,18 +28,18 @@ class Dev3VersionAndMetadataTests(unittest.TestCase):
     def test_version_is_2_0_0_dev3_everywhere(self):
         import kuwaken
 
-        self.assertEqual(kuwaken.__version__, '2.0.0a1')
+        self.assertEqual(kuwaken.__version__, '2.0.0a2')
         pyproject = (ROOT / 'pyproject.toml').read_text(encoding='utf-8')
-        self.assertIn('version = "2.0.0a1"', pyproject)
+        self.assertIn('version = "2.0.0a2"', pyproject)
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')
-        self.assertIn('`2.0.0a1`', readme)
+        self.assertIn('`2.0.0a2`', readme)
         changelog = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8')
         self.assertIn('`2.0.0.dev3`', changelog)
         self.assertIn('Current development identity is `2.0.0.dev3`', changelog)
 
         res = run_cli('--version')
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertTrue(res.stdout.startswith('kuwaken 2.0.0a1 '), res.stdout)
+        self.assertTrue(res.stdout.startswith('kuwaken 2.0.0a2 '), res.stdout)
 
 
 class Dev3MethodologyAndSkillTests(unittest.TestCase):

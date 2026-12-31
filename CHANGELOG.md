@@ -4,6 +4,25 @@ This file records notable project changes. Entries under Unreleased are not rele
 
 ## Unreleased
 
+## 2.0.0a2 (security maintenance; released only if `v2.0.0a2` is on the releases page)
+
+Addresses GHSA-5hj5-xmjj-r779 and GHSA-4p2r-qg5r-v8h6 by removing function. Nothing re-enables it.
+
+- `kw worker exec`, `kw mission resume` (including `--guided`), `mission accept` and `mission reconcile` refuse.
+- `kw doctor preflight --delivery` refuses, and no GitHub CLI call or Git network operation is started.
+- `kw` ignores `PATH` entries that are relative or inside the current or named checkout. Checks that relied on such
+  an entry (for example an in-repository virtualenv) no longer find the program there.
+
+- `kw codex` implement mode refuses before any Codex process starts (`CODEX_IMPLEMENT_DISABLED`): its policy check
+  accepts read grants outside the repository. Pass `--mode observe`; a mission grant otherwise selects implement.
+
+Not changed: `kw claude|copilot|agy`, `kw codex --mode observe` (Codex's read-only policy limits writes, **not
+reads**: the session can read any file your account can) and `kw check` (which runs the repository's declared commands
+unsandboxed).
+
+Known limitation, not fixed here: when `kw check` refuses before starting an attempt, `kw mission status` still shows
+the previous result, which may be `PASS`. See `SECURITY.md`.
+
 ## 2.0.0a1 (2026-12-29, GitHub pre-release; not on PyPI)
 
 **Known vulnerabilities, not fixed:** [GHSA-5hj5-xmjj-r779](https://github.com/mmontielpz/kuwaken/security/advisories/GHSA-5hj5-xmjj-r779) and

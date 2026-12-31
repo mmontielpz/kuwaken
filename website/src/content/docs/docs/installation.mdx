@@ -10,10 +10,10 @@ import { codeBlock } from '../../../lib/canonical.mjs';
 import { doc, page } from '../../../lib/links.mjs';
 
 <Aside type="danger" title="Known high-severity vulnerabilities">
-`2.0.0a1` and `main` are affected, and there is no fixed release. Anything you build or install from this page contains the affected code. Do not use `kw worker exec`, `kw mission resume --guided` or delivery, and keep every `PATH` entry absolute and outside repositories. <a href={page('security')}>Affected operations and mitigations</a>.
+`2.0.0a1` and earlier builds of `main` are affected. Unless `v2.0.0a2` is listed on the releases page, there is no fixed release. Anything you build or install from an earlier commit using this page contains the affected code. Do not use `kw worker exec`, `kw mission resume --guided` or delivery, and keep every `PATH` entry absolute and outside repositories. <a href={page('security')}>Affected operations and mitigations</a>.
 </Aside>
 
-There is one documented installation method: build a Python wheel from a checkout you have reviewed. Nothing is published to a package index, and there is no plugin or extension. The files attached to the `2.0.0a1` pre-release have the same known vulnerabilities.
+There is one documented installation method: build a Python wheel from a checkout you have reviewed. Nothing is published to a package index, and there is no plugin or extension. The files attached to the `2.0.0a1` pre-release have the known vulnerabilities.
 
 Tested on Ubuntu 24.04. The commands on this page are read from the <a href={doc('docs/QUICKSTART.md')}>canonical quickstart</a>.
 

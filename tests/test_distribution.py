@@ -98,26 +98,25 @@ def installed_product_checks(python, cli, scratch):
         check.assertFalse(origin.startswith(str(ROOT) + os.sep), origin)
     isolated = [str(python), '-I', '-B', str(cli), 'doctor', 'preflight']
     check.assertIn('classification.', run(isolated))
-    output = run(isolated + ['--delivery', 'o/r', '--evidence', str(evidence)])
-    for line in ('fact.delivery.repository_readback=OBSERVED', 'fact.delivery.write_permission=OBSERVED',
-                 'fact.delivery.transport_readback=OBSERVED', 'fact.delivery.push_capability=UNKNOWN',
-                 'fact.delivery.evidence_directory=OBSERVED', 'classification.delivery.profile=NATIVE_HANDOFF'):
-        check.assertIn(line, output)
+    refused = subprocess.run(isolated + ['--delivery', 'o/r', '--evidence', str(evidence)], cwd=work, env=env,
+                             capture_output=True, text=True, timeout=120)
+    check.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+    check.assertIn('AUTHENTICATED_DELIVERY_DISABLED', refused.stderr)
     check.assertEqual(list(evidence.iterdir()), [])
 
 
 def stand_in_wheel(folder):
     """A wheel of the checkout's modules, written without a build backend. The installer generates `kw` from it."""
-    info = 'kuwaken-2.0.0a1.dist-info/'
+    info = 'kuwaken-2.0.0a2.dist-info/'
     files = {'kuwaken/' + p.name: p.read_bytes() for p in sorted((ROOT / 'kuwaken').glob('*.py'))}
-    files[info + 'METADATA'] = b'Metadata-Version: 2.1\nName: kuwaken\nVersion: 2.0.0a1\n'
+    files[info + 'METADATA'] = b'Metadata-Version: 2.1\nName: kuwaken\nVersion: 2.0.0a2\n'
     files[info + 'WHEEL'] = b'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n'
     files[info + 'entry_points.txt'] = b'[console_scripts]\nkw = kuwaken.cli:main\n'
     record = ''.join('%s,sha256=%s,%d\n' % (
         name, base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip('='), len(data))
         for name, data in files.items())
     files[info + 'RECORD'] = (record + info + 'RECORD,,\n').encode()
-    wheel = folder / 'kuwaken-2.0.0a1-py3-none-any.whl'
+    wheel = folder / 'kuwaken-2.0.0a2-py3-none-any.whl'
     with zipfile.ZipFile(wheel, 'w') as archive:
         for name, data in files.items():
             archive.writestr(name, data)
@@ -173,7 +172,7 @@ def verify_release_artifacts(output, reference_source, expected_wheel_digest):
         unrelated = project / 'owner.txt'
         unrelated.write_text('preserve this file\n', encoding='utf-8')
         virtualenv = Path(tmp) / 'venv'
-        venv.EnvBuilder(with_pip=True).create(virtualenv)
+        venv.EnvBuilder(with_pip=True, symlinks=os.name != 'nt').create(virtualenv)
         python = virtualenv / 'bin/python'
         cli = virtualenv / 'bin/kw'
         current_cli = {}
@@ -390,7 +389,7 @@ class VersionAndSkillTests(unittest.TestCase):
                 return done.returncode == 0 and done.stdout.startswith('kuwaken ')
 
             def pip_environment(folder):
-                venv.EnvBuilder(with_pip=True).create(folder)
+                venv.EnvBuilder(with_pip=True, symlinks=os.name != 'nt').create(folder)
                 done = run([folder / 'bin/python', '-I', '-m', 'pip', 'install', '--no-index', '--no-deps',
                             '--isolated', '--disable-pip-version-check', wheel])
                 self.assertEqual(done.returncode, 0, done.stderr[-600:])
@@ -461,15 +460,15 @@ class VersionAndSkillTests(unittest.TestCase):
         line, = [row for row in section.splitlines() if row.startswith('/path/to/') and '--hash=sha256:' in row]
         with tempfile.TemporaryDirectory(prefix='kuwaken-hash-') as tmp:
             tmp = Path(tmp).resolve()
-            wheel = tmp / 'kuwaken-2.0.0a1-py3-none-any.whl'
-            info = 'kuwaken-2.0.0a1.dist-info/'
-            files = {info + 'METADATA': 'Metadata-Version: 2.1\nName: kuwaken\nVersion: 2.0.0a1\n',
+            wheel = tmp / 'kuwaken-2.0.0a2-py3-none-any.whl'
+            info = 'kuwaken-2.0.0a2.dist-info/'
+            files = {info + 'METADATA': 'Metadata-Version: 2.1\nName: kuwaken\nVersion: 2.0.0a2\n',
                      info + 'WHEEL': 'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n'}
             files[info + 'RECORD'] = ''.join(name + ',,\n' for name in list(files) + [info + 'RECORD'])
             with zipfile.ZipFile(wheel, 'w') as archive:  # a stand-in: only pip's hash enforcement is under test
                 for name, body in files.items():
                     archive.writestr(name, body)
-            venv.EnvBuilder(with_pip=True).create(tmp / 'venv')
+            venv.EnvBuilder(with_pip=True, symlinks=os.name != 'nt').create(tmp / 'venv')
             env = {k: v for k, v in os.environ.items() if not k.startswith(('PIP_', 'PYTHON'))}
 
             def install(requirement):
@@ -629,14 +628,14 @@ class InstalledProductTests(unittest.TestCase):
                 '-w', str(tmp / 'wheel'), str(unpacked), cwd=tmp)
             wheel, = (tmp / 'wheel').glob('*.whl')
             virtualenv = tmp / 'venv'
-            venv.EnvBuilder(with_pip=True).create(virtualenv)
+            venv.EnvBuilder(with_pip=True, symlinks=os.name != 'nt').create(virtualenv)
             install_reviewed_wheel(virtualenv / 'bin/python', wheel, sha256(wheel), env, tmp)
             # Launcher permissions come from the installing umask; the resolver accepts only what it can see is safe.
             for mask in (0o022, 0o002, 0o077):
                 scoped = tmp / ('umask%03o' % mask)
                 previous = os.umask(mask)
                 try:
-                    venv.EnvBuilder(with_pip=True).create(scoped)
+                    venv.EnvBuilder(with_pip=True, symlinks=os.name != 'nt').create(scoped)
                     install_reviewed_wheel(scoped / 'bin/python', wheel, sha256(wheel), env, tmp)
                 finally:
                     os.umask(previous)
@@ -735,7 +734,7 @@ class RepositoryPublicIdentityTest(unittest.TestCase):
         self.assertIn('https://github.com/mmontielpz/kuwaken/security/advisories/new', issue_cfg)
         security = (ROOT / 'SECURITY.md').read_text(encoding='utf-8')
         self.assertIn('https://github.com/mmontielpz/kuwaken/security/advisories/new', security)
-        self.assertIn('2.0.0a1', security)
+        self.assertIn('2.0.0a2', security)
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')
         self.assertIn('https://miguelmontiel.com/kuwaken/', readme)
         self.assertIn('kw verify --repo', readme)

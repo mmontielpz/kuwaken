@@ -6,10 +6,19 @@ KUWAKEN is a lightweight, provider-agnostic Agentic Engineering Framework: gover
 
 | Advisory | Affects | Fixed release |
 |---|---|---|
-| [GHSA-5hj5-xmjj-r779](https://github.com/mmontielpz/kuwaken/security/advisories/GHSA-5hj5-xmjj-r779) (high) | `2.0.0a1`, `main`: headless worker and guided resume | none |
-| [GHSA-4p2r-qg5r-v8h6](https://github.com/mmontielpz/kuwaken/security/advisories/GHSA-4p2r-qg5r-v8h6) (high) | `2.0.0a1`, `main`: delivery, preflight and commands that look programs up on `PATH` | none |
+| [GHSA-5hj5-xmjj-r779](https://github.com/mmontielpz/kuwaken/security/advisories/GHSA-5hj5-xmjj-r779) (high) | `2.0.0a1` and earlier builds of `main`: headless worker and guided resume | `2.0.0a2`, by removal, once published |
+| [GHSA-4p2r-qg5r-v8h6](https://github.com/mmontielpz/kuwaken/security/advisories/GHSA-4p2r-qg5r-v8h6) (high) | `2.0.0a1` and earlier builds of `main`: delivery, preflight and commands that look programs up on `PATH` | `2.0.0a2`, by removal, once published |
 
-No released version is free of these. See the [README warning](README.md) for what to stop doing.
+Unless `v2.0.0a2` is listed on the [releases page](https://github.com/mmontielpz/kuwaken/releases), there is no fixed release. See the [README warning](README.md) for what to stop doing on affected builds.
+
+## Known limitations of 2.0.0a2
+
+- **A refused `kw check` can leave an earlier `PASS` as the latest record.** If `kw check` refuses before it starts an
+  attempt (for example after the bound checks are edited, the branch changes or an executable Git filter is added), it
+  exits non-zero and reports `BLOCKED`, but records nothing: `kw mission status` still shows the earlier result. Trust
+  the exit status and output of a new `kw check`, not the recorded last result. This is not fixed in `2.0.0a2`.
+- **`kw codex --mode observe` limits writes, not reads.** The session can read any file your account can.
+- **`kw check` runs the repository's declared commands unsandboxed.**
 
 ## What is and is not enforced
 
@@ -110,8 +119,9 @@ When a verified private route is available, provide the affected version or snap
 
 | Version or state | Support policy |
 | --- | --- |
-| `2.0.0a1` (experimental pre-release) and `main` | Best-effort assessment against the identified commit; not a stable supported release. It has [published advisories](#published-advisories). |
-| Release branches | None; no release currently receives fixes. |
+| `2.0.0a2` (security maintenance) and `main` | Best-effort assessment against the identified commit; not a stable supported release. |
+| `2.0.0a1` (GitHub pre-release) | Vulnerable: GHSA-5hj5-xmjj-r779 and GHSA-4p2r-qg5r-v8h6. Do not use the affected commands. |
+| Stable releases | None exist; no release branch currently receives fixes. |
 | After an authorized stable release | The historical support plan was to assess reports against the latest stable release, with no backports or response-time commitment. The release version and active support policy are decisions for release review. |
 
 ## Safe evidence

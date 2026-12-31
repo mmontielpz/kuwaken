@@ -516,6 +516,7 @@ class LifecycleTests(unittest.TestCase):
         if directory.is_dir():
             directory.rmdir()  # an empty directory is refused too, as before
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_a_loose_or_packed_replacement_ref_is_refused_before_any_mutation(self):
         for packed in (False, True):
             with self.subTest(packed=packed):
@@ -531,6 +532,7 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual((code, result['phase']), (0, 'AWAITING_GATE_2'), result)
             self.fresh()
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_a_replacement_ref_refuses_initial_delivery_before_any_delivery_artifact(self):
         for packed in (False, True):
             with self.subTest(packed=packed):
@@ -549,6 +551,7 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual((code, result['phase']), (0, 'AWAITING_GATE_2'), result)
             self.fresh()
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_a_replacement_ref_packed_after_the_commit_stops_the_push(self):
         self.grant()
         from kuwaken.delivery_executor import Executor
@@ -573,6 +576,7 @@ class LifecycleTests(unittest.TestCase):
         rows = [json.loads(line) for line in (self.directory / 'mission.jsonl').read_text().splitlines()]
         return sorted(row['operation'] for row in rows if row.get('event') == 'consume')
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_a_failure_before_launch_leaves_nothing_pending_and_resume_sends_each_effect_once(self):
         for step, name, sent in (('push', 'check_hooks', []), ('push', 'check_base', []), ('push', 'lookup_pr', []),
                                  ('pull_request', 'check_base', ['push']), ('pull_request', 'find_pr', ['push'])):
@@ -598,6 +602,7 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual(self.consumed(), ['commit', 'pull_request', 'push', 'stage'])
             self.fresh()
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_a_failure_at_or_after_launch_stays_pending_and_is_never_redispatched(self):
         self.grant()
         self.host.deny = 'push'
@@ -622,6 +627,7 @@ class LifecycleTests(unittest.TestCase):
                 self.blocked('REMOTE_OUTCOME_AMBIGUOUS')
         self.assertEqual((self.steps()['pull_request'], len(sent), self.host.mutations), ('pending', 1, ['push']))
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_a_lock_at_commit_recovery_records_nothing_and_resume_continues_after_it_is_removed(self):
         from kuwaken.native_git import Journal
 
@@ -693,6 +699,7 @@ class LifecycleTests(unittest.TestCase):
         proposal.pop('note')
         return proposal
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_native_lifecycle_closes_with_two_native_decisions_and_no_terminal(self):
         grant, candidate = self.native_delivered()
         self.assertEqual(json.loads((self.directory / 'grant.json').read_text())['backend'], 'claude-native')
@@ -769,6 +776,7 @@ class LifecycleTests(unittest.TestCase):
             result, failed = self.native('kuwaken_gate1_propose', **self.native_facts())  # asserts stdout stays empty
         self.assertEqual((failed, result['phase']), (False, 'X'))
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_a_grant_relabelled_with_the_other_backend_is_refused_by_its_journal(self):  # the digest binds the label
         for first in ('native', 'terminal'):
             with self.subTest(first):
@@ -808,6 +816,7 @@ class LifecycleTests(unittest.TestCase):
                 run, name, side_effect=lambda *a, _call=original, **k: _call(*a, clock=lambda: now, **k)))
         return stack
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_a_reply_echoed_verbatim_is_recorded_at_both_gates(self):
         for gate, record in self.GATES:
             with self.subTest(gate):
@@ -818,6 +827,7 @@ class LifecycleTests(unittest.TestCase):
                 self.assertFalse(failed, result)
                 self.assertTrue((self.directory / record).exists())
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_only_the_exact_note_is_set_aside_and_every_other_difference_is_refused(self):
         for gate, record in self.GATES:
             tool, reply, facts = getattr(self, gate)()
@@ -839,6 +849,7 @@ class LifecycleTests(unittest.TestCase):
             self.assertFalse(failed, result)  # the same proposal without the note still records
             self.fresh()
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_freshness_boundaries_hold_through_the_mcp_handlers(self):
         for gate, record in self.GATES:
             for seconds, recorded in ((0, True), (m.NATIVE_WINDOW, True), (m.NATIVE_WINDOW + 1, False), (-1, False)):
@@ -851,6 +862,7 @@ class LifecycleTests(unittest.TestCase):
                     if not recorded:
                         self.assertEqual(result['reasons'], ['NATIVE_PROPOSAL_STALE'])
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_an_empty_gate_two_proposal_is_rejected_and_records_nothing(self):
         self.native_delivered()
         facts = dict(repo=str(self.repo), mission_dir=str(self.directory))
@@ -934,6 +946,7 @@ class LifecycleTests(unittest.TestCase):
                                      facts['check'], base='master', proposed=proposal)
         self.assertEqual((list((home / 'escape').iterdir()), list(outside.iterdir())), ([], []))
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_gate_two_freshness_is_checked_at_the_last_boundary_before_any_mutation(self):
         self.inside_fixture()
         self.native_grant()
@@ -982,6 +995,7 @@ class LifecycleTests(unittest.TestCase):
                           (self.directory / 'acceptance.json').exists(),
                           list(self.directory.glob('closure.interrupted-*.jsonl'))), (1, kept, False, []))
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_a_proposal_must_match_in_bytes_not_only_in_python_equality(self):
         proposal, _ = self.native('kuwaken_gate1_propose', **self.native_facts())
         proposal.pop('note')
@@ -997,6 +1011,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual((failed, result['reasons']), (True, ['NATIVE_PROPOSAL_STALE']))
         self.assertFalse((self.directory / 'acceptance.json').exists())
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_a_proposal_that_ages_out_during_derivation_is_not_recorded(self):
         self.inside_fixture()
         proposal, _ = self.native('kuwaken_gate1_propose', **self.native_facts())
@@ -1018,6 +1033,7 @@ class LifecycleTests(unittest.TestCase):
                               clock=lambda: accepted['captured_at'] + next(ages))
         self.assertFalse((self.directory / 'acceptance.json').exists())
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_replay_and_duplicate_confirmation_record_nothing_more(self):
         proposal = self.native_grant()
         before = (self.directory / 'grant.json').read_bytes()
@@ -1035,6 +1051,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual((failed, result['reasons']), (True, ['GRANT_EXISTS']))
         self.assertEqual((self.directory / 'acceptance.json').read_bytes(), first)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_a_stale_or_altered_gate_two_proposal_is_not_recorded(self):
         self.inside_fixture()
         self.native_delivered()
@@ -1054,6 +1071,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual((failed, result['reasons']), (True, ['WORKTREE_CHANGED']))
         self.assertFalse((self.directory / 'acceptance.json').exists())
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_neither_backend_can_stand_in_for_the_other_at_either_gate(self):
         # a terminal grant cannot be accepted natively
         self.grant()
@@ -1087,6 +1105,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertNotEqual(self.here('resume')[0], 0)
         self.assertEqual(self.host.mutations, before)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_no_supported_command_line_route_reaches_the_native_backend(self):
         from kuwaken import cli
         complete = ('--repo', str(self.repo), '--mission-text', 'Change a', '--allow', 'a.txt', '--check', 'ci-gate',
@@ -1177,6 +1196,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse(direct['isError'], direct)
         self.assertEqual(json.loads((self.directory / 'grant.json').read_text())['backend'], 'claude-native')
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_no_entry_point_can_confirm_a_gate_without_a_terminal(self):
         grant_args = ('--mission-text', 'Change a', '--allow', 'a.txt', '--check', 'ci-gate', '--base', 'master')
         environments = (('a typed answer without a terminal', {}),
@@ -1205,6 +1225,7 @@ class LifecycleTests(unittest.TestCase):
                 run._guided_checkout(self.repo, target, self.base, 'feature/test', 'master')
         self.assertFalse(target.exists())
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_no_flag_stands_in_for_the_typed_confirmation(self):
         from kuwaken import cli
         grant_args = ('--mission-text', 'Change a', '--allow', 'a.txt', '--check', 'ci-gate', '--base', 'master')
@@ -1238,6 +1259,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(list(inspect.signature(m.confirm).parameters), ['prompt'])
         self.assertEqual(list(inspect.signature(m.require_terminal).parameters), [])
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_grant_resume_accept_reaches_verified_closure_without_prompts_or_files(self):
         candidate = self.delivered()
         code, result, prompts = self.accept()
@@ -1258,6 +1280,7 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual(fx_sha(self.directory / name), digest, name)
         self.assertEqual(self.directory.stat().st_mode & 0o077, 0)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_resume_without_a_description_or_a_terminal_says_exactly_what_next(self):
         self.blocked('GRANT_MISSING')
         self.grant()
@@ -1271,6 +1294,7 @@ class LifecycleTests(unittest.TestCase):
         self.blocked('APPROVAL_REQUIRED', 'accept', answer='no\n')
         self.assertFalse((self.directory / 'acceptance.json').exists())
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_unavailable_capability_hands_off_the_one_resume_command(self):
         self.grant()
         with patch.object(self.host, 'gh_json', side_effect=native.d.Rejected('NATIVE_COMMAND_FAILED')):
@@ -1280,6 +1304,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
         self.assertEqual(self.here('resume', '--message', 'Change a')[1]['phase'], 'AWAITING_GATE_2')
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_changes_outside_the_envelope_and_foreign_git_variables_refuse(self):
         self.grant()
         (self.repo / 'b.txt').write_text('outside')
@@ -1291,6 +1316,7 @@ class LifecycleTests(unittest.TestCase):
         os.environ.update(GIT_EDITOR='false', GIT_PAGER='cat')
         self.assertEqual(self.here('resume', '--message', 'Change a')[1]['phase'], 'AWAITING_GATE_2')
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_ci_states_stay_distinct_through_delivery_and_acceptance(self):
         self.grant()
         for rows, phase, code, reason in (
@@ -1303,6 +1329,7 @@ class LifecycleTests(unittest.TestCase):
             self.blocked(reason, 'accept')
         self.assertEqual(self.host.mutations, ['push', 'create'])
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_a_failed_closure_journal_sync_stops_closure_without_a_further_append(self):
         self.delivered()
         failed, real = {'on': False}, run.ClosureJournal.append
@@ -1322,6 +1349,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(events[-1], 'done', 'nothing was appended after the entry whose sync failed')
         self.assertEqual(self.host.mutations, ['push', 'create', 'ready', 'merge'])
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_closure_run_on_the_same_object_after_a_failed_sync_returns_nothing_and_does_nothing(self):
         self.delivered()
         real_append, real_run, held = run.ClosureJournal.append, run.Closure.run, []
@@ -1377,6 +1405,7 @@ class LifecycleTests(unittest.TestCase):
         path.write_bytes(b''.join(lines[:-count]))
         return [json.loads(line) for line in lines[-count:]]
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_fresh_load_after_a_failed_sync_closes_once_whether_the_trailing_entry_survives_or_not(self):
         for step, drop in (('receipt', 0), ('receipt', 1), ('merge', 0), ('merge', 1)):
             with self.subTest(step=step, trailing_entry='lost' if drop else 'survives'):
@@ -1395,6 +1424,7 @@ class LifecycleTests(unittest.TestCase):
                 self.assertTrue((self.directory / 'closure-receipt.json').exists())
                 self.fresh()
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_a_recorded_done_without_the_observed_effect_is_never_success(self):
         self.delivered()
         self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
@@ -1407,6 +1437,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.host.mutations, before, 'nothing is dispatched again')
 
     # ---- serialized acceptance publication and closure admission (cooperative directory lock) ----
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_grant_authority_is_bound_to_delivery_and_closure_launches(self):
         self.delivered()
         self.assertTrue(self.host.requires_authority and callable(self.host.authority))  # delivery: Mission._live
@@ -1429,6 +1460,7 @@ class LifecycleTests(unittest.TestCase):
             return ready(number)
         return patch.object(run, 'Closure', factory), patch.object(self.host, 'mark_ready', launch)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_expiry_between_the_closure_check_and_the_launch_dispatches_nothing_and_is_not_redispatched(self):
         self.delivered()
         factory, launch = self.launch_boundary(True)
@@ -1441,6 +1473,7 @@ class LifecycleTests(unittest.TestCase):
         self.blocked('CLOSURE_OUTCOME_UNRESOLVED', 'resume')  # recorded attempt: no blind redispatch
         self.assertEqual(self.host.mutations, written)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_the_same_closure_launch_boundary_dispatches_while_the_acceptance_is_live(self):
         self.delivered()
         factory, launch = self.launch_boundary(False)  # healthy control
@@ -1455,6 +1488,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn(MERGE, heads)
         self.assertLessEqual(heads, {self.host.parents[1], MERGE})  # never another commit
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_a_head_that_moves_while_required_checks_are_read_is_refused_before_acceptance(self):
         self.delivered()
         real = self.host.ci
@@ -1469,6 +1503,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.host.mutations, ['push', 'create'])  # nothing was readied or merged
         self.assertFalse((self.directory / 'acceptance.json').exists())
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_the_grant_named_checks_are_decided_on_the_candidate_commit_not_the_pull_request_read(self):
         # `gh pr checks` reports green (it may have read another head) while the candidate's own check run says otherwise
         for label, runs, reason in (('failing', {'ci-gate': ('completed', 'failure')}, 'REQUIRED_CHECKS_FAILED'),
@@ -1485,11 +1520,13 @@ class LifecycleTests(unittest.TestCase):
                 self.assertFalse((self.directory / 'acceptance.json').exists())
                 self.fresh()
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_closure_reads_remote_identity_only_for_the_merge_and_the_candidate(self):
         self.delivered()
         self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
         self.assertClosureReadsOnlyTheMerge()  # healthy control
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_the_double_detects_a_closure_that_asks_about_the_wrong_commit(self):
         self.delivered()
         real = self.host.contains
@@ -1498,6 +1535,7 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaises(AssertionError):  # but the recorded request shows the candidate was asked about
             self.assertClosureReadsOnlyTheMerge()
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_closure_refuses_contradictory_remote_identity_evidence(self):
         def contradictory_compare(real):
             def gh_json(*args):
@@ -1533,6 +1571,7 @@ class LifecycleTests(unittest.TestCase):
                 self.assertTrue((self.directory / 'closure-receipt.json').exists())
                 self.fresh()
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_a_launch_refused_for_expiry_is_never_redispatched(self):
         self.delivered()
 
@@ -1545,6 +1584,7 @@ class LifecycleTests(unittest.TestCase):
         self.blocked('CLOSURE_OUTCOME_UNRESOLVED', 'resume')  # the recorded attempt blocks a blind redispatch
         self.assertEqual(self.host.mutations, written)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_acceptance_publication_refuses_while_the_mission_lock_is_held_and_works_after(self):
         self.delivered()
         with run._mission_lock(self.directory):
@@ -1553,6 +1593,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse((self.directory / 'closure.jsonl').exists())
         self.assertEqual(self.accept()[1]['phase'], 'CLOSED')  # healthy control: the same call after release
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_closure_admission_refuses_while_the_mission_lock_is_held_and_works_after(self):
         self.delivered()
         self.host.crash = ('before', 'ready')
@@ -1564,6 +1605,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual((self.directory / 'closure.jsonl').read_bytes(), journal)  # nothing appended while locked
         self.blocked('CLOSURE_OUTCOME_UNRESOLVED', 'resume')  # healthy control: the known behavior after release
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_a_record_that_appears_before_the_lock_is_acquired_owns_the_journal(self):
         self.delivered()
         real = run._mission_lock
@@ -1581,6 +1623,7 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual((self.directory / name).read_bytes(), data)  # neither was replaced or moved
         self.assertEqual(list(self.directory.glob('closure.interrupted-*')), [])
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_acceptance_drift_mutates_nothing(self):
         self.delivered()
         for change, restore, reason in (
@@ -1601,6 +1644,7 @@ class LifecycleTests(unittest.TestCase):
         self.blocked('COMMIT_IDENTITY_MISMATCH', 'accept')
         self.assertFalse((self.directory / 'acceptance.json').exists())
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_altered_expired_relocated_or_substituted_acceptance_never_merges(self):
         self.delivered()
         self.host.deny = 'ready'
@@ -1633,6 +1677,7 @@ class LifecycleTests(unittest.TestCase):
         self.blocked('GRANT_RELOCATED', 'resume', '--mission', str(copied))
         self.assertEqual(self.host.mutations, ['push', 'create'])
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_expired_acceptance_cannot_mutate(self):
         self.delivered()
         past = time.time() - 7200
@@ -1642,6 +1687,7 @@ class LifecycleTests(unittest.TestCase):
                 self.accept()
         self.blocked('GRANT_EXPIRED')
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_denied_merge_is_not_retried_and_a_native_merge_is_reconciled(self):
         self.delivered()
         self.host.deny = 'merge'
@@ -1654,6 +1700,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.here('resume')[1]['phase'], 'CLOSED')
         self.assertEqual(self.host.mutations, CLOSURE_MUTATIONS)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_trunk_results_gate_closure(self):
         for change, reason in ((dict(tree='f' * 40), 'TRUNK_TREE_MISMATCH'),
                                (dict(parents=['f' * 40, 'a' * 40]), 'TRUNK_PARENTS_MISMATCH'),
@@ -1673,6 +1720,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.here('resume')[1]['phase'], 'CLOSED')
         self.assertEqual(self.host.mutations, CLOSURE_MUTATIONS)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_interruption_around_ready_and_merge_never_replays(self):
         for name in ('ready', 'merge'):
             for when in ('before', 'after'):
@@ -1691,6 +1739,7 @@ class LifecycleTests(unittest.TestCase):
                                          (['CLOSURE_OUTCOME_UNRESOLVED'], written))
                     self.fresh()
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_interruption_around_the_receipt_reconciles(self):
         real = run._write
         for when in ('before', 'after'):
@@ -1722,6 +1771,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(result['phase'], 'CLOSED', result)
         return result['retirement']
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_each_missing_retirement_prerequisite_retains_the_branch(self):
         self.merged_with_retirement()
         self.git('switch', '--detach')
@@ -1753,6 +1803,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.retirement(), 'RETIRED')
         self.assertEqual(self.host.mutations, CLOSURE_MUTATIONS + ['delete'])
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_retirement_interruption_and_denial_never_replay(self):
         for fault in (('before', None), ('after', None), (None, 'delete')):
             with self.subTest(fault=fault):
@@ -1771,6 +1822,7 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual(self.host.mutations.count('delete'), 1 if fault[0] == 'after' else 0)
                 self.fresh()
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_interrupted_delivery_resumes_through_the_one_command(self):
         for name in ('push', 'create'):
             with self.subTest(after=name):
@@ -1786,6 +1838,7 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual(self.git('rev-list', '--count', 'HEAD').strip(), '2')
                 self.fresh()
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_interrupted_gate_two_capture_is_preserved_and_captured_again(self):
         self.delivered()
         with patch.object(run.os, 'open', _interrupted_record):
@@ -1794,6 +1847,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.accept()[1]['phase'], 'CLOSED')
         self.assertEqual(len(list(self.directory.glob('closure.interrupted-*.jsonl'))), 1)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_a_fresh_process_resumes_from_the_mission_directory_alone(self):
         self.delivered()
         self.host.trunk = {}
@@ -1828,6 +1882,7 @@ class LifecycleTests(unittest.TestCase):
         self.host.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
         return result['candidate_sha']
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_one_correction_gets_its_own_identity_journal_and_evidence_then_closes(self):
         first = self.failed_candidate()
         before = {n: (self.directory / n).read_bytes() for n in ('mission.jsonl', 'delivery.jsonl', 'plan.json')}
@@ -1850,6 +1905,7 @@ class LifecycleTests(unittest.TestCase):
         (self.repo / 'a.txt').write_text('after acceptance')
         self.blocked('CANDIDATE_ALREADY_ACCEPTED', 'resume', '--message', 'Late')
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_correction_refuses_without_spending_anything(self):
         def moved_base():
             self.host.base_tip = 'd' * 40
@@ -1876,6 +1932,7 @@ class LifecycleTests(unittest.TestCase):
                 self.assertFalse((self.directory / 'mission-2.jsonl').exists())
                 self.fresh()
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_a_correction_refused_for_a_replacement_ref_spends_no_attempt(self):
         for packed in (False, True):
             with self.subTest(packed=packed):
@@ -1896,6 +1953,7 @@ class LifecycleTests(unittest.TestCase):
                 self.assertTrue((self.directory / 'mission-2.jsonl').exists())
             self.fresh()
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_expired_grant_allows_no_correction(self):
         self.failed_candidate()
         later = time.time() + 80 * 3600
@@ -1904,6 +1962,7 @@ class LifecycleTests(unittest.TestCase):
                 with run.m.Mission(self.repo, self.directory, clock=lambda: later) as held:
                     held.correctable()
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_unsettled_first_attempt_cannot_be_corrected(self):
         self.grant('--attempts', '2')
         self.host.interrupt = 'create'
@@ -1913,6 +1972,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse((self.directory / 'mission-2.jsonl').exists())
         self.assertEqual(self.host.mutations, ['push', 'create'])
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_a_candidate_replaced_during_the_gate_two_question_is_not_accepted(self):
         self.delivered()
         real, calls = run._plan, []
@@ -1926,6 +1986,7 @@ class LifecycleTests(unittest.TestCase):
             self.blocked('ACCEPTANCE_STALE', 'accept')
         self.assertFalse((self.directory / 'acceptance.json').exists())
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_an_acceptance_never_carries_over_to_another_candidate(self):
         self.delivered()
         self.host.trunk = {}
@@ -1993,6 +2054,7 @@ class LifecycleTests(unittest.TestCase):
 
     # ---- terminal outcomes ----
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_missing_grant_prints_the_complete_command_from_the_given_facts(self):
         code, result, _ = self.here('resume', '--mission-text', "Fix the owner's bug", '--allow', 'a.txt',
                                     '--check', 'ci-gate', '--attempts', '2')
@@ -2122,9 +2184,11 @@ class LifecycleTests(unittest.TestCase):
             self.assertIn(text, summary)
         return directory
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_launcher_lost_at_the_gate_one_prompt_starts_and_records_nothing(self):
         self.assertFalse((self.lost_launcher('prompt') / 'worker').exists())
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_launcher_lost_during_the_last_grant_read_starts_nothing(self):
         self.lost_launcher('grant read')
 
@@ -2151,6 +2215,7 @@ class LifecycleTests(unittest.TestCase):
                 self.assertNotIn('mission resume', text)
                 self.assertIsNone(re.search(r'[#<>|;&$`]', text), text)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_every_phase_states_outcome_limits_decision_and_next_on_stderr(self):
         self.here('resume')
         summaries = [self.summary]
@@ -2182,6 +2247,7 @@ class LifecycleTests(unittest.TestCase):
             for label in ('KUWAKEN mission:', 'Outcome:', 'Limitations:', 'Decision:', 'Next:'):
                 self.assertIn(label, text)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_a_retained_branch_offers_no_misleading_next(self):
         self.assertNotIn('next', self.merged_with_retirement())
 
@@ -2197,6 +2263,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse(run._durable(Path('/tmp/mission')))
         self.assertTrue(run._durable(Path('/var/lib/kuwaken/mission')))
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_generated_grant_command_initializes_absent_default_directory(self):
         self.git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/master')
         self.assertFalse(self.directory.exists())
@@ -2281,6 +2348,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertNotIn(str(bad_link), res['next'])
         self.assertIn(str(self.directory), res['next'])
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_no_changes_to_deliver_surfaces_actionable_guidance(self):
         (self.repo / 'a.txt').write_text('one\n')
         self.git('add', 'a.txt')
@@ -2327,6 +2395,7 @@ class LifecycleTests(unittest.TestCase):
         self.guided_launches = launched.call_count
         return outcome
 
+    @unittest.skip('maintenance: kw codex implement mode is disabled')
     def test_guided_worker_uses_checked_native_policy_before_starting(self):
         grant_result = self.grant()
         captured = d.load(self.directory / 'grant.json')
@@ -2339,6 +2408,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse((self.directory / 'worker' / 'codex.jsonl').exists())
         self.assertEqual(self.host.mutations, [])
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_guided_fixture_closes_with_one_invocation_two_prompts_and_one_worker(self):
         self.host.security = {'CodeQL': ('completed', 'success')}
         self.host.trunk['CodeQL'] = ('completed', 'success')
@@ -2350,12 +2420,14 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(d.load(Path(result['receipt']))['trunk_checks'],
                          {'ci-gate': 'pass', 'CodeQL': 'pass'})
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_guided_declined_grant_does_not_start_worker(self):
         code, result, prompts = self.guided(answer='NO\n')
         self.assertEqual((code, result['reasons'], self.guided_launches), (2, ['APPROVAL_REQUIRED'], 0), result)
         self.assertEqual(prompts.count('Type YES'), 1)
         self.assertEqual(self.host.mutations, [])
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_guided_declined_gate_two_leaves_exact_candidate(self):
         self.host.security = {'CodeQL': ('completed', 'success')}
         code, result, _ = self.guided(answer='YES\nNO\n')
@@ -2363,12 +2435,14 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.host.mutations, ['push', 'create'])
         self.assertIn('mission accept', result['next'])
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_guided_requires_result_before_any_delivery(self):
         code, result, _ = self.guided(fake_result=False)
         self.assertEqual((code, result['reasons'], self.guided_launches), (2, ['GUIDED_RESULT_MISSING'], 1), result)
         self.assertEqual(self.host.mutations, [])
         self.assertIn('--message', result['next'])
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_guided_waits_for_trunk_security_and_resumes_without_replay(self):
         self.host.security = {'CodeQL': ('completed', 'success')}
         code, result, _ = self.guided()
@@ -2379,6 +2453,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual((code, result['phase']), (0, 'CLOSED'), result)
         self.assertEqual(self.host.mutations, CLOSURE_MUTATIONS)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_guided_failing_candidate_security_prevents_gate_two(self):
         self.host.security = {'CodeQL': ('completed', 'failure')}
         code, result, prompts = self.guided()
@@ -2395,6 +2470,7 @@ class LifecycleTests(unittest.TestCase):
     def resume_guided(self):
         return self.invoke('resume', '--repo', str(self.guided_target))
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_guided_explicit_trunk_security_closes_on_a_trunk_without_the_candidate_aggregate(self):
         code, result, prompts = self.realistic_trunk(extra=TRUNK_FLAGS)
         self.assertEqual((code, result.get('phase'), self.guided_launches), (0, 'CLOSED', 1), result)
@@ -2409,6 +2485,7 @@ class LifecycleTests(unittest.TestCase):
         for name in ANALYSES:
             self.assertIn(name, d.load(self.guided_directory / 'grant.json')['mission'])
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_guided_without_trunk_names_keeps_records_and_stays_fail_closed(self):
         code, result, _ = self.realistic_trunk()
         self.assertEqual((code, result['phase'], result['checks']['CodeQL']),
@@ -2417,6 +2494,7 @@ class LifecycleTests(unittest.TestCase):
         for name in ('context.json', 'acceptance.json'):
             self.assertNotIn('trunk_security_checks', d.load(self.guided_directory / name))
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_trunk_security_rejects_missing_pending_skipped_failed_and_ambiguous_checks(self):
         self.host.security = {'CodeQL': ('completed', 'success')}
         code, result, _ = self.guided(extra=TRUNK_FLAGS)  # the trunk reports ci-gate and nothing else
@@ -2447,17 +2525,20 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual((code, result['phase']), (0, 'CLOSED'), result)
         self.assertEqual(self.host.mutations, CLOSURE_MUTATIONS)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_explicit_trunk_closure_decides_from_one_check_run_response(self):
         # Two reads would let a pass that the second response already supersedes close the mission.
         code, result, _ = self.realistic_trunk(extra=TRUNK_FLAGS)
         self.assertEqual((code, result.get('phase'), self.host.merge_reads), (0, 'CLOSED', 1), result)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_explicit_trunk_closure_refuses_namesakes_of_required_ci_too(self):
         self.host.trunk_namesakes = [('ci-gate', 'completed', 'success')]
         _, result, _ = self.realistic_trunk(extra=TRUNK_FLAGS)
         self.assertEqual(result['reasons'], ['TRUNK_CHECK_AMBIGUOUS'], result)
         self.assertFalse((self.guided_directory / 'closure-receipt.json').exists())
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_trunk_closure_consistently_refuses_namesakes_without_explicit_trunk_names(self):
         self.host.trunk_namesakes = [('ci-gate', 'completed', 'success')]
         self.host.security = {'CodeQL': ('completed', 'success')}
@@ -2467,6 +2548,7 @@ class LifecycleTests(unittest.TestCase):
                          (2, 'BLOCKED', ['TRUNK_CHECK_AMBIGUOUS']), result)
         self.assertFalse((self.guided_directory / 'closure-receipt.json').exists())
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_trunk_names_do_not_weaken_candidate_security(self):
         for state, expected in ((('completed', 'failure'), 'CI_FAILED'), (None, 'AWAITING_SECURITY_CHECKS')):
             with self.subTest(expected=expected):
@@ -2478,6 +2560,7 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual(prompts.count('Type YES'), 1)
                 self.assertEqual(self.host.mutations, ['push', 'create'])
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_trunk_names_cannot_be_changed_after_gate_one(self):
         for name, mutate in (('removed', lambda row: row.pop('trunk_security_checks')),
                              ('narrowed', lambda row: row.update(trunk_security_checks=[ANALYSES[0]])),
@@ -2496,6 +2579,7 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual(result['reasons'], ['MISSION_CONTEXT_MISMATCH'], result)
                 self.assertEqual(self.host.mutations, ['push', 'create'])
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_trunk_names_cannot_be_changed_after_gate_two(self):
         self.host.security = {'CodeQL': ('completed', 'success')}
         _, result, _ = self.guided(extra=TRUNK_FLAGS)
@@ -2520,6 +2604,7 @@ class LifecycleTests(unittest.TestCase):
                 path.write_bytes(original)
         self.assertEqual(self.host.mutations, CLOSURE_MUTATIONS)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_trunk_security_usage_is_refused_before_any_authority(self):
         for name, extra in (('empty', ('--trunk-security-check', '')),
                             ('missing value', ('--trunk-security-check',))):
@@ -2559,6 +2644,7 @@ class LifecycleTests(unittest.TestCase):
         self.git('add', 'AGENTS.md', '.agents/skills/kuwaken/SKILL.md')
         self.git('commit', '-m', 'Add context')
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_guided_copilot_end_to_end_reuses_lifecycle_with_narrow_profile_and_fresh_usage(self):
         self.git('restore', '--', 'a.txt')
         self.git('branch', '-m', 'master')
@@ -2642,6 +2728,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(ev['reported_usage']['dollar_cost'], 'UNKNOWN')
         self.assertEqual(ev['native_approval_prompts'], 'UNKNOWN')
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_guided_copilot_starts_nothing_when_the_grant_stops_being_valid_during_preparation(self):
         self.git('restore', '--', 'a.txt')
         self.git('branch', '-m', 'master')
@@ -2689,6 +2776,7 @@ class LifecycleTests(unittest.TestCase):
                     answer='YES\n', tty=True)
                 self.assertEqual((code, result['reasons'], started), (2, [reason], []), result)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_guided_copilot_blocks_missing_context_second_worker_and_invalid_artifacts(self):
         # Missing Copilot context blocks before Gate 1 capture and never launches a worker.
         self.git('restore', '--', 'a.txt')
@@ -2772,6 +2860,7 @@ class LifecycleTests(unittest.TestCase):
             self.directory / 'worker' / 'copilot.jsonl', str(self.directory / 'worker' / 'absent-usage.json'), None)
         self.assertEqual((usage, status, denials), ('UNKNOWN', 'MISSING (metrics UNKNOWN)', 0))
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_guided_copilot_verify_runner_execution_revalidation_and_tamper_controls(self):
         self.git('restore', '--', 'a.txt')
         self.git('branch', '-m', 'master')
@@ -4093,6 +4182,7 @@ class MissionCheckScopeTests(unittest.TestCase):
     blocked = LifecycleTests.blocked
     fresh = LifecycleTests.fresh
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_mission_check_scope_01_accepts_and_closes_when_non_ruleset_checks_pass_on_exact_sha(self):
         self.grant('--check', 'Analyze (actions)', '--check', 'Analyze (python)')
         self.host.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
@@ -4108,6 +4198,7 @@ class MissionCheckScopeTests(unittest.TestCase):
         self.assertEqual((code, closed['phase']), (0, 'CLOSED'), closed)
         self.assertTrue((self.directory / 'closure-receipt.json').is_file())
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_mission_check_scope_01_blocks_unauthorized_producer_and_pending_non_ruleset_check(self):
         self.grant('--check', 'Analyze (python)')
         self.host.ci_rows = [{'name': 'ci-gate', 'bucket': 'pass'}]
@@ -4148,6 +4239,7 @@ class MissionCheckScopeTests(unittest.TestCase):
         with patch.object(self.host, 'gh_json', side_effect=duplicated):
             self.blocked('TRUNK_CHECK_AMBIGUOUS', 'accept')
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_f4_consistent_pre_merge_and_post_merge_ruleset_and_classic_ci_policy(self):
         """F4 (Option B): Acceptance snapshots branch policy; closure evaluates union of accepted + live policy on exact merge SHA."""
         self.grant()  # Grant only names ci-gate; branch ruleset also requires ruleset-only-gate (15368).
@@ -4260,6 +4352,7 @@ class MissionCheckScopeTests(unittest.TestCase):
         self.assertEqual((code, closed['phase']), (0, 'CLOSED'), closed)
         self.assertTrue((self.directory / 'closure-receipt.json').is_file())
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_f4_legacy_acceptance_without_policy_snapshot_stays_compatible_without_migration(self):
         """Legacy kuwaken-acceptance/1 records without branch_check_policy load unchanged and still enforce live policy."""
         self.grant()
@@ -4294,6 +4387,7 @@ class MissionCheckScopeTests(unittest.TestCase):
         self.assertEqual(acc_path.read_bytes(), legacy_bytes)
         self.assertNotIn('branch_check_policy', d.load(acc_path))
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_i1_gate2_observes_policy_once_and_persists_exact_verified_snapshot(self):
         """I1 (F3a/F4): _acceptable observes branch policy once and passes that exact snapshot to ci(), commit_checks(), and acceptance.json."""
         self.grant()
@@ -4332,6 +4426,7 @@ class MissionCheckScopeTests(unittest.TestCase):
         self.assertEqual(accepted['branch_check_policy'],
                          {'ci-gate': 15368, 'ephemeral-gate': 15368})
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_i3_post_receipt_resume_validates_sealed_receipt_under_policy_drift_and_guards_retirement(self):
         """I3 (F4): Sealed receipt survives post-closure policy additions/changes, rejects missing/altered/mismatched receipts, and preserves retirement preconditions."""
         self.grant()
@@ -4436,6 +4531,7 @@ class MissionCheckScopeTests(unittest.TestCase):
         self.assertEqual((code, resumed_no_retire['phase'], resumed_no_retire['retirement'], self.host.mutations),
                          (0, 'CLOSED', 'NOT_GRANTED', before_no_retire), resumed_no_retire)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_r5_receipt_type_exact_identity_and_pre_seal_private_mode(self):
         """R5 (Inv1 & Inv8 / R4 Finding 3): Reject pull_request bool/float coercion on sealed resume and reject pre-existing 0644 receipt before sealing done('receipt')."""
         # Part A: Type-exact identity on post-seal resume (pull_request: true or 1.0 MUST NOT match PR 1!).
@@ -4542,6 +4638,7 @@ class MissionCheckScopeTests(unittest.TestCase):
         code, ok_post, _ = self.invoke('resume', '--repo', str(self.repo), '--mission', str(self.directory))
         self.assertEqual((code, ok_post['phase'], ok_post['retirement']), (0, 'CLOSED', 'RETIRED'), ok_post)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_s2_dir_fsync_closure_journal_order_and_aud04_replacements(self):
         """S2 (M-CORE-MIN-01): _write fsyncs parent dir; ClosureJournal enforces begin->done & step order; AUD-04 refuses replacement refs before closure mutations."""
         # 1. Parent-directory fsync after atomic replacement in mission_run._write:

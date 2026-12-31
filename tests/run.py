@@ -39,12 +39,130 @@ EXPECTED_MODULES = frozenset((
     'test_verify_contract', 'test_verify_foundation', 'test_verify_scope', 'test_verify_summary',
     'test_readiness', 'test_adaptive_methodology', 'test_forgi_migration', 'test_m04_onboarding', 'test_measurement',
     'test_mission', 'test_mission_run', 'test_knowledge_foundation', 'test_measurement_review',
-    'test_verification_study', 'test_verify_cross_agent', 'test_runner', 'test_worker_exec',
+    'test_verification_study', 'test_verify_cross_agent', 'test_runner', 'test_worker_exec', 'test_maintenance',
 ))
 EXPECTED_SKIPS = frozenset((
     'test_install_skill.InstallerTests.test_native_cli_discovery_and_rollback',
     'test_install_skill.InstallerTests.test_native_cli_recognizes_isolated_sandbox_settings',
 ))
+MAINTENANCE_SKIPS = frozenset((
+    'test_mission_run.LifecycleTests.test_guided_worker_uses_checked_native_policy_before_starting',
+    'test_adapter_contract.ClaudeAgyLauncherTests.test_a_relative_path_entry_probes_and_starts_the_same_executable',
+    'test_delivery_native_integration.NativeCLITests.test_push_guard_against_real_receive_pack_and_cleanup',
+    'test_delivery_native_integration.RealAdapterLaunchTests.test_a_missing_or_invalid_authority_fails_closed_without_a_process',
+    'test_delivery_native_integration.RealAdapterLaunchTests.test_an_adapter_without_a_grant_still_launches_and_read_only_calls_never_ask',
+    'test_delivery_native_integration.RealAdapterLaunchTests.test_authority_is_asked_after_argument_and_environment_preparation',
+    'test_delivery_native_integration.RealAdapterLaunchTests.test_each_launch_asks_authority_first_and_expiry_creates_no_process',
+    'test_mission_run.LifecycleTests.test_a_candidate_replaced_during_the_gate_two_question_is_not_accepted',
+    'test_mission_run.LifecycleTests.test_a_correction_refused_for_a_replacement_ref_spends_no_attempt',
+    'test_mission_run.LifecycleTests.test_a_failed_closure_journal_sync_stops_closure_without_a_further_append',
+    'test_mission_run.LifecycleTests.test_a_failure_at_or_after_launch_stays_pending_and_is_never_redispatched',
+    'test_mission_run.LifecycleTests.test_a_failure_before_launch_leaves_nothing_pending_and_resume_sends_each_effect_once',
+    'test_mission_run.LifecycleTests.test_a_fresh_process_resumes_from_the_mission_directory_alone',
+    'test_mission_run.LifecycleTests.test_a_grant_relabelled_with_the_other_backend_is_refused_by_its_journal',
+    'test_mission_run.LifecycleTests.test_a_head_that_moves_while_required_checks_are_read_is_refused_before_acceptance',
+    'test_mission_run.LifecycleTests.test_a_launch_refused_for_expiry_is_never_redispatched',
+    'test_mission_run.LifecycleTests.test_a_lock_at_commit_recovery_records_nothing_and_resume_continues_after_it_is_removed',
+    'test_mission_run.LifecycleTests.test_a_loose_or_packed_replacement_ref_is_refused_before_any_mutation',
+    'test_mission_run.LifecycleTests.test_a_proposal_must_match_in_bytes_not_only_in_python_equality',
+    'test_mission_run.LifecycleTests.test_a_proposal_that_ages_out_during_derivation_is_not_recorded',
+    'test_mission_run.LifecycleTests.test_a_record_that_appears_before_the_lock_is_acquired_owns_the_journal',
+    'test_mission_run.LifecycleTests.test_a_recorded_done_without_the_observed_effect_is_never_success',
+    'test_mission_run.LifecycleTests.test_a_replacement_ref_packed_after_the_commit_stops_the_push',
+    'test_mission_run.LifecycleTests.test_a_replacement_ref_refuses_initial_delivery_before_any_delivery_artifact',
+    'test_mission_run.LifecycleTests.test_a_reply_echoed_verbatim_is_recorded_at_both_gates',
+    'test_mission_run.LifecycleTests.test_a_retained_branch_offers_no_misleading_next',
+    'test_mission_run.LifecycleTests.test_a_stale_or_altered_gate_two_proposal_is_not_recorded',
+    'test_mission_run.LifecycleTests.test_acceptance_drift_mutates_nothing',
+    'test_mission_run.LifecycleTests.test_acceptance_publication_refuses_while_the_mission_lock_is_held_and_works_after',
+    'test_mission_run.LifecycleTests.test_altered_expired_relocated_or_substituted_acceptance_never_merges',
+    'test_mission_run.LifecycleTests.test_an_acceptance_never_carries_over_to_another_candidate',
+    'test_mission_run.LifecycleTests.test_an_empty_gate_two_proposal_is_rejected_and_records_nothing',
+    'test_mission_run.LifecycleTests.test_changes_outside_the_envelope_and_foreign_git_variables_refuse',
+    'test_mission_run.LifecycleTests.test_ci_states_stay_distinct_through_delivery_and_acceptance',
+    'test_mission_run.LifecycleTests.test_closure_admission_refuses_while_the_mission_lock_is_held_and_works_after',
+    'test_mission_run.LifecycleTests.test_closure_reads_remote_identity_only_for_the_merge_and_the_candidate',
+    'test_mission_run.LifecycleTests.test_closure_refuses_contradictory_remote_identity_evidence',
+    'test_mission_run.LifecycleTests.test_closure_run_on_the_same_object_after_a_failed_sync_returns_nothing_and_does_nothing',
+    'test_mission_run.LifecycleTests.test_correction_refuses_without_spending_anything',
+    'test_mission_run.LifecycleTests.test_denied_merge_is_not_retried_and_a_native_merge_is_reconciled',
+    'test_mission_run.LifecycleTests.test_each_missing_retirement_prerequisite_retains_the_branch',
+    'test_mission_run.LifecycleTests.test_every_phase_states_outcome_limits_decision_and_next_on_stderr',
+    'test_mission_run.LifecycleTests.test_expired_acceptance_cannot_mutate',
+    'test_mission_run.LifecycleTests.test_expired_grant_allows_no_correction',
+    'test_mission_run.LifecycleTests.test_expiry_between_the_closure_check_and_the_launch_dispatches_nothing_and_is_not_redispatched',
+    'test_mission_run.LifecycleTests.test_explicit_trunk_closure_decides_from_one_check_run_response',
+    'test_mission_run.LifecycleTests.test_explicit_trunk_closure_refuses_namesakes_of_required_ci_too',
+    'test_mission_run.LifecycleTests.test_fresh_load_after_a_failed_sync_closes_once_whether_the_trailing_entry_survives_or_not',
+    'test_mission_run.LifecycleTests.test_freshness_boundaries_hold_through_the_mcp_handlers',
+    'test_mission_run.LifecycleTests.test_gate_two_freshness_is_checked_at_the_last_boundary_before_any_mutation',
+    'test_mission_run.LifecycleTests.test_generated_grant_command_initializes_absent_default_directory',
+    'test_mission_run.LifecycleTests.test_grant_authority_is_bound_to_delivery_and_closure_launches',
+    'test_mission_run.LifecycleTests.test_grant_resume_accept_reaches_verified_closure_without_prompts_or_files',
+    'test_mission_run.LifecycleTests.test_guided_copilot_blocks_missing_context_second_worker_and_invalid_artifacts',
+    'test_mission_run.LifecycleTests.test_guided_copilot_end_to_end_reuses_lifecycle_with_narrow_profile_and_fresh_usage',
+    'test_mission_run.LifecycleTests.test_guided_copilot_starts_nothing_when_the_grant_stops_being_valid_during_preparation',
+    'test_mission_run.LifecycleTests.test_guided_copilot_verify_runner_execution_revalidation_and_tamper_controls',
+    'test_mission_run.LifecycleTests.test_guided_declined_gate_two_leaves_exact_candidate',
+    'test_mission_run.LifecycleTests.test_guided_declined_grant_does_not_start_worker',
+    'test_mission_run.LifecycleTests.test_guided_explicit_trunk_security_closes_on_a_trunk_without_the_candidate_aggregate',
+    'test_mission_run.LifecycleTests.test_guided_failing_candidate_security_prevents_gate_two',
+    'test_mission_run.LifecycleTests.test_guided_fixture_closes_with_one_invocation_two_prompts_and_one_worker',
+    'test_mission_run.LifecycleTests.test_guided_requires_result_before_any_delivery',
+    'test_mission_run.LifecycleTests.test_guided_waits_for_trunk_security_and_resumes_without_replay',
+    'test_mission_run.LifecycleTests.test_guided_without_trunk_names_keeps_records_and_stays_fail_closed',
+    'test_mission_run.LifecycleTests.test_interrupted_delivery_resumes_through_the_one_command',
+    'test_mission_run.LifecycleTests.test_interrupted_gate_two_capture_is_preserved_and_captured_again',
+    'test_mission_run.LifecycleTests.test_interruption_around_ready_and_merge_never_replays',
+    'test_mission_run.LifecycleTests.test_interruption_around_the_receipt_reconciles',
+    'test_mission_run.LifecycleTests.test_launcher_lost_at_the_gate_one_prompt_starts_and_records_nothing',
+    'test_mission_run.LifecycleTests.test_launcher_lost_during_the_last_grant_read_starts_nothing',
+    'test_mission_run.LifecycleTests.test_missing_grant_prints_the_complete_command_from_the_given_facts',
+    'test_mission_run.LifecycleTests.test_native_lifecycle_closes_with_two_native_decisions_and_no_terminal',
+    'test_mission_run.LifecycleTests.test_neither_backend_can_stand_in_for_the_other_at_either_gate',
+    'test_mission_run.LifecycleTests.test_no_changes_to_deliver_surfaces_actionable_guidance',
+    'test_mission_run.LifecycleTests.test_no_entry_point_can_confirm_a_gate_without_a_terminal',
+    'test_mission_run.LifecycleTests.test_no_flag_stands_in_for_the_typed_confirmation',
+    'test_mission_run.LifecycleTests.test_no_supported_command_line_route_reaches_the_native_backend',
+    'test_mission_run.LifecycleTests.test_one_correction_gets_its_own_identity_journal_and_evidence_then_closes',
+    'test_mission_run.LifecycleTests.test_only_the_exact_note_is_set_aside_and_every_other_difference_is_refused',
+    'test_mission_run.LifecycleTests.test_replay_and_duplicate_confirmation_record_nothing_more',
+    'test_mission_run.LifecycleTests.test_resume_without_a_description_or_a_terminal_says_exactly_what_next',
+    'test_mission_run.LifecycleTests.test_retirement_interruption_and_denial_never_replay',
+    'test_mission_run.LifecycleTests.test_the_double_detects_a_closure_that_asks_about_the_wrong_commit',
+    'test_mission_run.LifecycleTests.test_the_grant_named_checks_are_decided_on_the_candidate_commit_not_the_pull_request_read',
+    'test_mission_run.LifecycleTests.test_the_same_closure_launch_boundary_dispatches_while_the_acceptance_is_live',
+    'test_mission_run.LifecycleTests.test_trunk_closure_consistently_refuses_namesakes_without_explicit_trunk_names',
+    'test_mission_run.LifecycleTests.test_trunk_names_cannot_be_changed_after_gate_one',
+    'test_mission_run.LifecycleTests.test_trunk_names_cannot_be_changed_after_gate_two',
+    'test_mission_run.LifecycleTests.test_trunk_names_do_not_weaken_candidate_security',
+    'test_mission_run.LifecycleTests.test_trunk_results_gate_closure',
+    'test_mission_run.LifecycleTests.test_trunk_security_rejects_missing_pending_skipped_failed_and_ambiguous_checks',
+    'test_mission_run.LifecycleTests.test_trunk_security_usage_is_refused_before_any_authority',
+    'test_mission_run.LifecycleTests.test_unavailable_capability_hands_off_the_one_resume_command',
+    'test_mission_run.LifecycleTests.test_unsettled_first_attempt_cannot_be_corrected',
+    'test_mission_run.MissionCheckScopeTests.test_f4_consistent_pre_merge_and_post_merge_ruleset_and_classic_ci_policy',
+    'test_mission_run.MissionCheckScopeTests.test_f4_legacy_acceptance_without_policy_snapshot_stays_compatible_without_migration',
+    'test_mission_run.MissionCheckScopeTests.test_i1_gate2_observes_policy_once_and_persists_exact_verified_snapshot',
+    'test_mission_run.MissionCheckScopeTests.test_i3_post_receipt_resume_validates_sealed_receipt_under_policy_drift_and_guards_retirement',
+    'test_mission_run.MissionCheckScopeTests.test_mission_check_scope_01_accepts_and_closes_when_non_ruleset_checks_pass_on_exact_sha',
+    'test_mission_run.MissionCheckScopeTests.test_mission_check_scope_01_blocks_unauthorized_producer_and_pending_non_ruleset_check',
+    'test_mission_run.MissionCheckScopeTests.test_r5_receipt_type_exact_identity_and_pre_seal_private_mode',
+    'test_mission_run.MissionCheckScopeTests.test_s2_dir_fsync_closure_journal_order_and_aud04_replacements',
+    'test_worker_exec.WorkerExecTests.test_bwrap_os_enforced_protected_path_readonly',
+    'test_worker_exec.WorkerExecTests.test_codewhale_mock_execution_complete_stream',
+    'test_worker_exec.WorkerExecTests.test_copilot_mock_execution_usage_and_denials',
+    'test_worker_exec.WorkerExecTests.test_negative_controls_auth_and_spec_rejection',
+    'test_worker_exec.WorkerExecTests.test_non_replay_blocks_second_run_without_spawning_agent',
+    'test_worker_exec.WorkerExecTests.test_process_group_signal_during_final_git_check',
+    'test_worker_exec.WorkerExecTests.test_scope_violation_out_of_scope_and_protected_path',
+    'test_worker_exec.WorkerExecTests.test_scope_violation_unauthorized_git_commit',
+    'test_worker_exec.WorkerExecTests.test_timeout_sigkill_preserves_codewhale_partial_usage_and_ambiguous_outcome',
+    'test_worker_exec.WorkerExecTests.test_valid_hmac_auth_and_codex_mock_execution',
+    'test_worker_exec.WorkerExecTests.test_worker_signals_before_provider_run',
+    'test_worker_exec.WorkerExecTests.test_worker_signals_terminate_provider_group',
+))
+EXPECTED_SKIPS |= MAINTENANCE_SKIPS
 INVARIANTS = ('test_experience_cli', 'test_verify_scope')
 SLOW_FIRST = ('test_install_skill', 'test_cli', 'test_experience_journal', 'test_distribution',
               'test_result_template', 'test_mission_run', 'test_init_task_targets', 'test_verify_scope')
@@ -202,6 +320,24 @@ def _bytes(command, **kwargs):
     return subprocess.run(command, check=True, stdout=subprocess.PIPE, **kwargs).stdout
 
 
+PROVIDER_PROGRAMS = ('agy', 'claude', 'codewhale', 'codex', 'copilot')
+
+
+def install_stand_ins(folder):
+    """Put stand-in provider programs first on PATH, so no test reaches an installed one by inheriting PATH.
+    A stand-in answers a version probe and records every other call; a recorded call fails the run."""
+    record = os.path.join(folder, 'calls')
+    for name in PROVIDER_PROGRAMS:
+        path = pathlib.Path(folder, name)
+        path.write_text('#!/bin/sh\n'
+                        'case "$*" in *--version) echo "%s 0.0.0-stand-in"; exit 0;; esac\n'
+                        'printf "%%s %%s\\n" %s "$*" >> "%s"\n'
+                        'exit 97\n' % (name, name, record), encoding='utf-8')
+        path.chmod(0o755)
+    os.environ['PATH'] = folder + os.pathsep + os.environ.get('PATH', os.defpath)
+    return record
+
+
 def release(root):
     """Build wheel, sdist, rebuilt wheel and the reference wheel from this worktree and verify their lifecycle."""
     os.umask(0o022)
@@ -259,15 +395,28 @@ def main(argv):
         parser.error('naming modules selects part of the suite and requires --level 1')
     if args.ci and (args.level != 2 or args.release):
         parser.error('--ci runs the full suite only')
+    if args.ci and (shutil.which('copilot') or os.environ.get('UPDATE_GOLDEN')):
+        # No native-agent installation/authentication or inference in the hosted job.
+        print('Copilot must be absent and UPDATE_GOLDEN unset', file=sys.stderr)
+        return 1
+    with tempfile.TemporaryDirectory(prefix='kuwaken-stand-ins-') as folder:
+        record = os.path.join(folder, 'calls')
+        if os.environ.get('KUWAKEN_NATIVE_TESTS') != '1':
+            install_stand_ins(folder)
+        code = _selected(args, parser)
+        if os.path.exists(record):
+            calls = pathlib.Path(record).read_text(encoding='utf-8').splitlines()
+            print('RESULT: FAIL: a test called a provider stand-in: %s' % calls[:5], file=sys.stderr)
+            return 1
+    return code
+
+
+def _selected(args, parser):
     root = pathlib.Path.cwd()
     if args.release:
         if args.modules:
             parser.error('--release takes no modules')
         return release(root)
-    # No native-agent installation/authentication or inference in the hosted job.
-    if args.ci and (shutil.which('copilot') or os.environ.get('UPDATE_GOLDEN')):
-        print('Copilot must be absent and UPDATE_GOLDEN unset', file=sys.stderr)
-        return 1
     only = None
     if args.level == 1:
         only = list(dict.fromkeys(list(INVARIANTS) + [m[:-3] if m.endswith('.py') else m

@@ -2,7 +2,7 @@
 
 KUWAKEN is an experimental open-source, provider-agnostic Agentic Engineering Framework for governed and verifiable development with native AI coding agents. Its primary capability is deterministic engineering orchestration, and it runs independently of optional downstream layers such as the deferred KARASU. The [project roadmap](../ROADMAP.md) holds the canonical horizons, decisions, and sequence.
 
-**Status:** `2.0.0a1`, experimental alpha (`S1`–`S4` reduced Experimental Mini MVP completed under `SUPERVISED / POLICY_ONLY` on Linux `x86_64`; ST-03 minimum live observation across 4 Linux CLIs and scoped human clean-room `G3`/`G10` on `e0ef88c1`; deep qualification `Q2` and automated GitHub mission delivery `NOT TESTED`; frozen `2.0.0.dev1` internal baseline preserved at `9318309`). Published as a GitHub pre-release; not on PyPI. It has [known vulnerabilities](../SECURITY.md#published-advisories) and no fix.
+**Status:** `2.0.0a2` (security maintenance of `2.0.0a1`), experimental alpha (`S1`–`S4` reduced Experimental Mini MVP completed under `SUPERVISED / POLICY_ONLY` on Linux `x86_64`; ST-03 minimum live observation across 4 Linux CLIs and scoped human clean-room `G3`/`G10` on `e0ef88c1`; deep qualification `Q2` and automated GitHub mission delivery `NOT TESTED`; frozen `2.0.0.dev1` internal baseline preserved at `9318309`). `2.0.0a1` was published as a GitHub pre-release, not on PyPI, and has [known vulnerabilities](../SECURITY.md#published-advisories). Unless `v2.0.0a2` is listed on the [releases page](https://github.com/mmontielpz/kuwaken/releases), there is no fixed release.
 
 ## Now: validate before building more (2026-12-29)
 

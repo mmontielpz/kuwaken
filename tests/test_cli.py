@@ -1097,8 +1097,11 @@ class PreflightRemediation(unittest.TestCase):
         shells = [path for path in (shutil.which('bash'), shutil.which('fish')) if path]
         self.assertTrue(shells, 'at least one of bash or fish must be present')
         command = '%s -B -m kuwaken doctor preflight --declared agy=1.5.22' % sys.executable
-        outputs = [subprocess.run([shell, '-c', command], env=cli_env(), capture_output=True).stdout
-                   for shell in shells]
+        # An empty home: the user's shell configuration must not put installed providers back on PATH.
+        with tempfile.TemporaryDirectory() as home:
+            env = dict(cli_env(), HOME=home, XDG_CONFIG_HOME=home, XDG_DATA_HOME=home)
+            outputs = [subprocess.run([shell, '-c', command], env=env, capture_output=True).stdout
+                       for shell in shells]
         for output in outputs:
             self.assertEqual(output, outputs[0])
             self.assertIn(b'classification.shell.semantic_equivalence=', output)
@@ -1176,9 +1179,9 @@ class LauncherResolution(unittest.TestCase):
         self.script = prefix / 'bin/kw'
         self.script.write_text(self.SCRIPT)
         self.script.chmod(0o755)
-        info = self.package.parents[1] / 'kuwaken-2.0.0a1.dist-info'
+        info = self.package.parents[1] / 'kuwaken-2.0.0a2.dist-info'
         info.mkdir()
-        (info / 'METADATA').write_text('Metadata-Version: 2.1\nName: kuwaken\nVersion: 2.0.0a1\n')
+        (info / 'METADATA').write_text('Metadata-Version: 2.1\nName: kuwaken\nVersion: 2.0.0a2\n')
         self.info = info
         self.record()
 

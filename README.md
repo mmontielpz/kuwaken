@@ -25,7 +25,7 @@ Agree what an AI-assisted change may touch and which checks must pass. Do the wo
 KUWAKEN is a lightweight, provider-agnostic Agentic Engineering Framework for governed and verifiable development with native AI coding agents.
 
 > [!WARNING]
-> **`2.0.0a1` has known security vulnerabilities, and there is no fixed release.** The `main` branch contains the same affected code: building it does **not** give you a fix.
+> **`2.0.0a1`, and builds of `main` made before the `2.0.0a2` maintenance change, have known security vulnerabilities.** `2.0.0a2` removes the affected operations. Unless `v2.0.0a2` is listed on the [releases page](https://github.com/mmontielpz/kuwaken/releases), there is no fixed release.
 >
 > | Affected operation | Risk |
 > |---|---|
@@ -37,11 +37,11 @@ KUWAKEN is a lightweight, provider-agnostic Agentic Engineering Framework for go
 
 ## Release status
 
-| | `2.0.0a1` (published) | Reduced core (`2.0.0a3`, proposed) |
-|---|---|---|
-| Availability | GitHub pre-release and `main`; not on PyPI | **Not released**; not in this repository yet |
-| Security | Two high-severity advisories, no fix | Affected features removed; **not independently reviewed** |
-| Scope | Missions, checks, verifier, launchers, headless worker, delivery | Mission, checks and verifier only; starts no agent |
+| | `2.0.0a1` | `2.0.0a2` (security maintenance) | Reduced core (`2.0.0a3`, proposed) |
+|---|---|---|---|
+| Availability | GitHub pre-release; not on PyPI | Released only if on the [releases page](https://github.com/mmontielpz/kuwaken/releases); not on PyPI | **Not released**; not in this repository yet |
+| Security | Two high-severity advisories | Affected operations removed | Affected features removed; **not independently reviewed** |
+| Scope | Missions, checks, verifier, launchers, headless worker, delivery | Missions, checks, verifier, guided launchers, local delivery | Mission, checks and verifier only; starts no agent |
 
 Whether `2.0.0a3` is released depends on [product validation](https://github.com/mmontielpz/kuwaken/blob/main/docs/BENCHMARKS.md) and the gates in the [roadmap](https://github.com/mmontielpz/kuwaken/blob/main/docs/PUBLIC_ROADMAP.md).
 
@@ -54,7 +54,12 @@ AI coding agents can drift out of scope, silently edit tests or governance files
 - **Check the result.** An offline verifier compares Git changes and test results with that agreement.
 - **You decide.** Nothing is accepted until you accept it.
 
-KUWAKEN is Experimental Alpha (`2.0.0a1`), tested on Linux only, and not on PyPI: it is a GitHub pre-release, or built from source. It detects problems after the work is done. It is **not a sandbox**.
+KUWAKEN is Experimental Alpha (`2.0.0a2`), tested on Linux only, and not on PyPI. It detects problems after the work is done. It is **not a sandbox**.
+
+> **2.0.0a2 is a security maintenance release that removes function.** `kw worker exec`, `kw mission resume`,
+> `kw mission accept`, `kw mission reconcile`, `kw doctor preflight --delivery`, native authenticated delivery and
+> `kw codex` implement mode refuse. Text elsewhere that describes them applies to earlier builds. See the
+> [changelog](CHANGELOG.md), including its known limitations.
 
 ## Quick Start
 
@@ -133,16 +138,13 @@ KUWAKEN is experimental, supervised and `POLICY_ONLY`: it records decisions and 
 
 ## Compatibility and qualification
 
-| Provider | Status for `2.0.0a1` | Headless worker |
+| Provider | Status for `2.0.0a2` | Headless worker |
 |---|---|---|
-| OpenAI Codex, headless | **Qualified on the earlier build `9c40812`** (one live run, Linux `x86_64`, Codex `0.180.0`); this release has offline evidence only | Yes |
-| OpenAI Codex, guided (`kw codex`) | **Unqualified**: the live session ended without running a turn | No |
-| Claude Code, guided only (`kw claude`, `kw mission start`) | **Experimental**: verify with `kw check --mission` from your own shell | No |
-| Google Antigravity | Experimental; not requalified for this release | No |
-| GitHub Copilot CLI | Experimental; not requalified for this release | Yes, experimental |
-| CodeWhale | Experimental; worker only | Yes, experimental |
-
-The guided Codex path accepts Codex `0.174.0`, `0.178.0`, `0.179.0` and `0.180.0`. With `0.180.0`, grant directories rather than single files: its Linux sandbox does not start when a permission profile makes one file writable. `kw codex` passes no task to Codex; type it in the session. With `0.180.0`, `kw` starts Codex with `--no-daemon`.
+| OpenAI Codex | `kw codex --mode observe` only; its read-only policy does not limit what the session can read | Disabled |
+| Claude Code, guided only (`kw claude`, `kw mission start`) | **Experimental**: verify with `kw check --mission` from your own shell | None |
+| Google Antigravity | Experimental; not requalified for this release | None |
+| GitHub Copilot CLI | Experimental; not requalified for this release | Disabled |
+| CodeWhale | Worker only | Disabled |
 
 Claude Code, OpenAI Codex, Google Antigravity and GitHub Copilot CLI have each had a minimum live observation on Linux, on earlier builds. That is not full support: deep qualification has not been run for any of them, and no benchmark has been run on agent quality or productivity ([what has been measured](https://github.com/mmontielpz/kuwaken/blob/main/docs/BENCHMARKS.md)). The [qualification matrix](QUALIFICATION_MATRIX.md) records versions, scope and holds.
 

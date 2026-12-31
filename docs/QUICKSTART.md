@@ -2,6 +2,11 @@
 
 This guide walks from installation to your first verified `PASS` and `BLOCKED` result. The CLI uses Python 3.9+ and Git. Ubuntu 24.04 is the tested platform. macOS and Windows are untested.
 
+> **2.0.0a2 is a security maintenance release that removes function.** `kw worker exec`, `kw mission resume`,
+> `kw mission accept`, `kw mission reconcile`, `kw doctor preflight --delivery`, native authenticated delivery and
+> `kw codex` implement mode refuse. Text elsewhere that describes them applies to earlier builds. See the
+> changelog in the source repository.
+
 ## 1. Install
 
 Acquiring the source and Ubuntu build prerequisites requires network access unless you already have local copies. Building the wheel from that checkout, installing it, initializing the Skill and running the deterministic example can then run offline. The wheel has no runtime dependencies.
@@ -56,7 +61,7 @@ The wheel carries the CLI and the reviewed Skill bundle. An agent that finds no 
 **Optional: pin the wheel by digest.** Take the digest from the reviewed artifact record before installation, not from the file you are about to install. Write `reviewed-requirements.txt` first, with one explicit local path and that digest:
 
 ```text
-/path/to/kuwaken-2.0.0a1-py3-none-any.whl --hash=sha256:<recorded-digest>
+/path/to/kuwaken-2.0.0a2-py3-none-any.whl --hash=sha256:<recorded-digest>
 ```
 
 ```bash
