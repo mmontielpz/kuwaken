@@ -247,6 +247,7 @@ class WorkerExecTests(unittest.TestCase):
             env=env, capture_output=True, text=True, check=False,
         )
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_valid_hmac_auth_and_codex_mock_execution(self):
         env_dump = self.ctrl / 'child-env.json'
         mock_codex = _make_executable(self.bin_dir / 'mock-codex', f"""#!{sys.executable}
@@ -317,6 +318,7 @@ print(json.dumps({{'type': 'turn.completed', 'usage': {{
         self.assertFalse(child_env['has_gh'])
         self.assertEqual(child_env['git_prompt'], '0')
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_copilot_mock_execution_usage_and_denials(self):
         mock_copilot = _make_executable(self.bin_dir / 'mock-copilot', f"""#!{sys.executable}
 import json, sys
@@ -351,6 +353,7 @@ print(json.dumps({{'type': 'tool.execution_complete', 'data': {{'error': {{'code
         self.assertIsNone(receipt['reported_cost_usd'])
         self.assertEqual(receipt['scope_check']['status'], 'PASS')
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_codewhale_mock_execution_complete_stream(self):
         ev1 = _codewhale_receipt_event(request_index=1, input_tokens=1000, cache_hit=400, cache_miss=600,
                                        output_tokens=200, reasoning_tokens=50)
@@ -390,6 +393,7 @@ for line in {stream_lines!r}:
         self.assertEqual(receipt['uncertainty'], 'none')
         self.assertEqual(receipt['scope_check']['status'], 'PASS')
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_timeout_sigkill_preserves_codewhale_partial_usage_and_ambiguous_outcome(self):
         ev1 = _codewhale_receipt_event(request_index=1, input_tokens=800, cache_hit=300, cache_miss=500,
                                        output_tokens=100, reasoning_tokens=20)
@@ -417,6 +421,7 @@ time.sleep(30)
         self.assertEqual(receipt['usage']['output_tokens'], 100)
         self.assertLess(receipt['exit_code'], 0)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_worker_signals_terminate_provider_group(self):
         for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             with self.subTest(signum=signum):
@@ -476,6 +481,7 @@ else:
                         if proc.poll() is None:
                             proc.kill()
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_worker_signals_before_provider_run(self):
         ran_marker = self.ctrl / 'interrupted-provider-ran'
         executable = _make_executable(self.bin_dir / 'mock-pre-run-signal', f"""#!{sys.executable}
@@ -510,6 +516,7 @@ Path({str(ran_marker)!r}).write_text('RAN')
                     self.assertFalse(receipt['timed_out'])
                     self.assertNotEqual(receipt['exit_code'], 0)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_process_group_signal_during_final_git_check(self):
         executable = _make_executable(self.bin_dir / 'mock-final-check',
                                       f'#!{sys.executable}\nprint("mock")\n')
@@ -586,6 +593,7 @@ else:
             worker.exec_worker(self.ctrl / 'missing.json', self.ctrl / 'auth.json', self.ctrl / 'receipt.json')
         self.assertEqual({signum: signal.getsignal(signum) for signum in signals}, before)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_non_replay_blocks_second_run_without_spawning_agent(self):
         invocations = self.ctrl / 'invocations.txt'
         mock_codex = _make_executable(self.bin_dir / 'mock-codex-replay', f"""#!{sys.executable}
@@ -607,6 +615,7 @@ with Path({str(invocations)!r}).open('a', encoding='utf-8') as f:
         self.assertIn('WORKER_REPLAY_DENIED', second.stderr)
         self.assertEqual(invocations.read_text(encoding='utf-8').splitlines(), ['ran'])
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_negative_controls_auth_and_spec_rejection(self):
         ran_marker = self.ctrl / 'should-never-run.txt'
         mock_codex = _make_executable(self.bin_dir / 'mock-never', f"""#!{sys.executable}
@@ -749,6 +758,7 @@ Path({str(ran_marker)!r}).write_text('RAN', encoding='utf-8')
 
         self.assertFalse(ran_marker.exists(), 'Agent must never execute on rejected authorization')
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_scope_violation_out_of_scope_and_protected_path(self):
         mock_bad = _make_executable(self.bin_dir / 'mock-scope-violator', f"""#!{sys.executable}
 import sys
@@ -773,6 +783,7 @@ Path('AGENTS.md').write_text('# TAMPERED\\n', encoding='utf-8')
         self.assertEqual(sc['out_of_scope_paths'], ['AGENTS.md', 'other.txt'])
         self.assertEqual(sc['protected_violations'], ['AGENTS.md'])
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_scope_violation_unauthorized_git_commit(self):
         mock_committer = _make_executable(self.bin_dir / 'mock-committer', f"""#!{sys.executable}
 import os, subprocess, sys
@@ -797,6 +808,7 @@ subprocess.run(['git', 'commit', '-m', 'unauthorized commit'], env=env, check=Tr
         self.assertFalse(sc['head_unchanged'])
         self.assertIn('src/app.py', sc['changed_paths'])
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_bwrap_os_enforced_protected_path_readonly(self):
         bwrap = shutil.which('bwrap')
         if not bwrap:

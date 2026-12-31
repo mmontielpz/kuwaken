@@ -2,12 +2,12 @@
 title: Security notice
 sidebar:
   label: Security
-description: "Known high-severity vulnerabilities in KUWAKEN 2.0.0a1 and main: affected operations, mitigations and advisories."
+description: "Known high-severity vulnerabilities in KUWAKEN 2.0.0a1: affected operations, mitigations and advisories."
 ---
 
 import { doc } from '../../../lib/links.mjs';
 
-**`2.0.0a1` has known security vulnerabilities, and there is no fixed release.** The `main` branch contains the same affected code: building it does **not** give you a fix.
+**`2.0.0a1`, and builds of `main` made before the `2.0.0a2` maintenance change, have known security vulnerabilities.** `2.0.0a2` removes the affected operations. Unless `v2.0.0a2` is listed on the releases page, there is no fixed release.
 
 ## Affected operations
 
@@ -38,6 +38,10 @@ This happens with a relative `PATH` entry or one inside the checkout (same advis
 - Read both advisories for limits and for when to rotate credentials.
 
 Commands and versions not listed here were not all tested.
+
+## Known limitation in 2.0.0a2
+
+A refused `kw check` can leave an earlier `PASS` as the latest record. `kw check` itself exits non-zero and reports `BLOCKED`; trust that, not the recorded last result.
 
 ## Report a vulnerability
 

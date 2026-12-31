@@ -1,23 +1,43 @@
 # KUWAKEN roadmap
 
-KUWAKEN is an experimental open-source, provider-agnostic Agentic Engineering Framework for governed and verifiable development with native AI coding agents. Its primary capability is deterministic engineering orchestration, and it runs independently of optional downstream layers such as the deferred KARASU. The [project roadmap](../ROADMAP.md) holds the canonical horizons, decisions, and sequence.
+KUWAKEN is an open-source Acceptance Integrity toolkit for AI-assisted software engineering. It is an experimental alpha
+in **maintenance**: no new features. See the [product overview](PRODUCT.md).
 
-**Status:** `2.0.0a1`, experimental alpha (`S1`–`S4` reduced Experimental Mini MVP completed under `SUPERVISED / POLICY_ONLY` on Linux `x86_64`; ST-03 minimum live observation across 4 Linux CLIs and scoped human clean-room `G3`/`G10` on `e0ef88c1`; deep qualification `Q2` and automated GitHub mission delivery `NOT TESTED`; frozen `2.0.0.dev1` internal baseline preserved at `9318309`). Published as a GitHub pre-release; not on PyPI. It has [known vulnerabilities](../SECURITY.md#published-advisories) and no fix.
-
-## Now: validate before building more (2026-12-29)
-
-The proposed next pre-release, `2.0.0a3`, is a **reduced core**: mission, checks and verifier. It starts no agent and opens no network connection. It is not released, and its release is conditional.
+## Now
 
 | Step | State |
 |---|---|
-| 1. Simplify to the core | built, not published |
-| 2. Product validation | offline detection run; [paired real tasks not yet run](BENCHMARKS.md) |
-| 3. Consolidation (code, documents, website) | waits for a go decision |
-| 4. Release qualification: hosted CI, independent acceptance, install checks | not started |
-| 5. Pre-release `2.0.0a3` | conditional |
+| Security maintenance release `2.0.0a2` | published only after independent review; see the releases page |
+| Maintenance | security and integrity fixes, compatibility, corrections |
+| Reduced core `2.0.0a3` | private, unqualified; no release planned |
+| Beta and stable | frozen: they require protected verification and demonstrated value |
 
-If validation does not show value beyond ordinary Git and test tools, development stops at a small personal tool.
-The sections below are the earlier record and describe `2.0.0a1`.
+One paired trial did not meet its decision rule ([benchmarks](BENCHMARKS.md)). No productivity or quality benefit is
+claimed.
+
+## Distribution
+
+GitHub Releases with a reproducible wheel, source archive and SHA-256 checksums. PyPI and pipx may follow, subject to
+package name availability, security review and explicit authorization.
+
+## Ecosystem responsibilities
+The intended division of work. Only the KUWAKEN row describes something this release implements; no integration between
+these components is implemented or qualified.
+
+| Component | Intended responsibility |
+|---|---|
+| SHIKI | autonomous engineering operations, delegation, lifecycle, execution coordination and delivery |
+| KARASU | intelligence routing and provider selection |
+| SHAKEY | a specialized autonomous agent identity |
+| KUWAKEN | scope verification, engineering checks and evidence integrity |
+| Native AI agents | software implementation and task execution |
+
+The long-term aim is one instruction, bounded autonomous execution and verified results. KUWAKEN today is supervised: it
+requires typed confirmations, and acceptance and publication are human decisions.
+
+## Historical record
+
+Everything below is superseded. It records earlier plans and describes `2.0.0a1`.
 
 ## Product-first experimental Mini MVP sequence (2026-12-13)
 

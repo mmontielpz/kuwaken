@@ -1,21 +1,15 @@
 ---
 import BoundsDiagram from './BoundsDiagram.astro';
+import Quickstart from './Quickstart.astro';
 import Demo from './Demo.astro';
 import Motion from './Motion.astro';
 import Tabs from './Tabs.astro';
 import { basePath, docsPages, page, repoUrl } from '../lib/links.mjs';
-import { problem } from '../lib/canonical.mjs';
 
-const steps = [
-  ['Define the mission', 'State the objective, what may change and which checks must pass. You approve it before work starts.'],
-  ['Work with your agent', 'Keep the coding agent, editor and subscription you already use.'],
-  ['Pass one quality gate', 'One check compares the changes with the agreement and runs your tests: PASS or BLOCKED.'],
-];
-const inputs = [
-  ['Scope', 'The files and folders the task may change.'],
-  ['Constraints', 'What must stay untouched, such as agent instructions and settings.'],
-  ['Tests', 'The commands you declare. The check runs them.'],
-  ['Acceptance criteria', 'What you judge the result by. The gate gives evidence; you accept.'],
+const capabilities = [
+  ['Define scope', 'Which files may change, which checks must pass.'],
+  ['Verify changes', 'Git changes and test exit codes, compared with that scope.'],
+  ['Inspect evidence', 'A local, unsigned record of every attempt.'],
 ];
 ---
 <div class="home not-content">
@@ -24,35 +18,36 @@ const inputs = [
       <img class="hero-symbol on-dark" src={`${basePath}/brand/symbol-geo-on-dark.svg`} alt="" width="80" height="80" />
       <img class="hero-symbol on-light" src={`${basePath}/brand/symbol-geo-on-light.svg`} alt="" width="80" height="80" />
       <p class="status"><span>Experimental</span> Alpha · MIT · Linux</p>
-      <h1 id="_top">Your AI. Your workflow. <em>One quality gate.</em></h1>
-      <p class="lead">Define the mission, let your preferred AI coding agent do the work, then check the result against what you agreed.</p>
+      <p class="kicker">Evidence before acceptance.</p>
+      <h1 id="_top">Trust the evidence, <em>not the claim.</em></h1>
+      <p class="lead">Your agent says it is done. KUWAKEN shows what actually changed and whether your checks passed.</p>
       <p class="actions">
-        <a class="button primary" href="#how">How it works</a>
+        <a class="button primary" href="#quickstart">Quickstart</a>
+        <a class="button" href="#how">View architecture</a>
         <a class="button github" href={repoUrl}>
           <img class="on-dark" src={`${basePath}/ecosystem/github-white.svg`} alt="" width="18" height="18" />
           <img class="on-light" src={`${basePath}/ecosystem/github-black.svg`} alt="" width="18" height="18" />
           GitHub
         </a>
       </p>
-      <p class="era">Engineering the agentic era.</p>
     </div>
   </section>
 
+  <section aria-labelledby="quickstart" data-animate="reveal">
+    <h2 id="quickstart">Quickstart</h2>
+    <Quickstart />
+  </section>
+
   <section id="how" aria-labelledby="lifecycle" class="band" data-animate="sequence">
-    <h2 id="lifecycle">Three steps. You stay in control.</h2>
-    <p class="intro">{problem().replace(/\.\.$/, '.')} KUWAKEN brings scope, constraints, tests and your acceptance criteria into one repeatable workflow.</p>
-    <ol class="lifecycle">
-      {steps.map(([name, text], i) => (
-        <li class={`phase phase-${i + 1}`}><span class="step-num" aria-hidden="true">0{i + 1}</span><h3>{name}</h3><p>{text}</p></li>
-      ))}
-    </ol>
-    <dl class="gate-inputs">
-      {inputs.map(([name, text]) => (
-        <div><dt>{name}</dt><dd>{text}</dd></div>
-      ))}
-    </dl>
+    <h2 id="lifecycle">One mission, five steps.</h2>
+    <p class="intro">Deterministic verification for AI-assisted software engineering, with any coding agent you already use.</p>
     <BoundsDiagram />
     <p class="note"><button type="button" data-replay hidden>Replay</button></p>
+    <ol class="lifecycle">
+      {capabilities.map(([name, text], i) => (
+        <li class={`phase phase-${i + 1}`}><h3>{name}</h3><p>{text}</p></li>
+      ))}
+    </ol>
   </section>
 
   <section class="example" aria-labelledby="example" data-animate="reveal">
@@ -66,15 +61,15 @@ const inputs = [
 
   <section aria-labelledby="status" class="band" data-animate="reveal">
     <h2 id="status">Where it stands</h2>
-    <p class="intro">KUWAKEN is experimental. The published alpha and the smaller product we are working toward are not the same.</p>
+    <p class="intro">KUWAKEN is experimental. It is in maintenance: no new features. In one paired trial a development build did not meet its own decision rule.</p>
     <div class="editions">
       <div>
-        <h3>Published alpha: 2.0.0a1</h3>
-        <p>A pre-release with the CLI, a Skill, agent launchers, headless execution and delivery. It has known high-severity vulnerabilities and no fixed release.</p>
+        <h3>Historical alpha: 2.0.0a1</h3>
+        <p>A pre-release with the CLI, a Skill, agent launchers, headless execution and delivery. It has known high-severity vulnerabilities. Unless <code>v2.0.0a2</code> is listed on the releases page, there is no fixed release.</p>
         <p><a href={page('security')}>Read the security notice</a></p>
       </div>
       <div class="proposed">
-        <h3>Proposed reduced core: not released</h3>
+        <h3>Reduced core: not released</h3>
         <p>Only mission start, check and mission end, around agents you launch yourself. In local development: not published and not independently reviewed.</p>
       </div>
     </div>
@@ -93,13 +88,13 @@ const inputs = [
 <Motion />
 
 <style>
+  .home .kicker { margin-top: 1.5rem; color: var(--site-accent); font-size: 0.875rem; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; }
+  .home .hero-center { padding-block: clamp(0.5rem, 3vw, 2.5rem); }
+  .home .lead { line-height: 1.6; }
   .home .lifecycle .step-num { display: block; }
-  .home .gate-inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 0 1.5rem; margin: 1.75rem 0 2rem; }
-  .home .gate-inputs > div { padding-block: 0.75rem; border-top: 2px solid var(--site-accent); }
-  .home .gate-inputs dd { margin: 0.25rem 0 0; color: var(--sl-color-gray-2); font-size: var(--sl-text-sm); line-height: 1.5; }
   .home .editions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 1rem; }
   .home .editions > div { display: flex; flex-direction: column; gap: 0.6rem; margin: 0; padding: 1.25rem; border: 1px solid var(--sl-color-hairline); border-radius: 10px; background: var(--site-raised); }
   .home .editions > .proposed { border-style: dashed; }
   .home .editions p { color: var(--sl-color-gray-2); font-size: var(--sl-text-sm); line-height: 1.55; }
-  .home .era { margin-top: 1.5rem; color: var(--sl-color-gray-3); font-family: var(--sl-font-mono); font-size: 0.8125rem; }
+  .home .era { margin-top: 1.5rem; color: var(--sl-color-gray-2); font-size: var(--sl-text-sm); }
 </style>

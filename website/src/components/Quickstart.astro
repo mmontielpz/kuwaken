@@ -1,0 +1,35 @@
+---
+// Tabs are radio buttons and CSS, so the block has its final shape without any script.
+// Every command is a block of docs/QUICKSTART.md, read at build time.
+import CodeBlock from './CodeBlock.astro';
+import { codeBlock } from '../lib/canonical.mjs';
+import { doc } from '../lib/links.mjs';
+
+const tabs = ['uv', 'pip', 'verify'].map((id, n) => ({ id, code: codeBlock('docs/QUICKSTART.md', '0. From the release', n) }));
+---
+<div class="quickstart not-content">
+  <fieldset>
+    <legend class="sr-only">Quickstart method</legend>
+    {tabs.map((t, i) => (
+      <label><input type="radio" name="quickstart" value={t.id} checked={i === 0} /><span>{t.id}</span></label>
+    ))}
+  </fieldset>
+  {tabs.map((t) => (<div class={`panel panel-${t.id}`}><CodeBlock code={t.code} title={t.id} /></div>))}
+  <p>Installs from the <code>v2.0.0a2</code> release, and fails until it exists. <a href={doc('docs/QUICKSTART.md')}>Checksums and other methods</a>.</p>
+</div>
+
+<style>
+  .quickstart { min-width: 0; max-width: 52rem; }
+  fieldset { display: flex; gap: 0.25rem; margin: 0; padding: 0; border: 0; border-bottom: 1px solid var(--sl-color-hairline); }
+  label { position: relative; cursor: pointer; }
+  input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+  label span { display: block; min-width: 4.5rem; padding: 0.55rem 1rem; border-bottom: 2px solid transparent; color: var(--sl-color-gray-2); font-family: var(--sl-font-mono); font-size: 0.875rem; text-align: center; }
+  input:checked + span { border-bottom-color: var(--site-accent); color: var(--sl-color-white); font-weight: 600; }
+  input:focus-visible + span { outline: 2px solid var(--site-accent); outline-offset: -2px; }
+  .panel { display: none; }
+  .quickstart:has(input[value='uv']:checked) .panel-uv,
+  .quickstart:has(input[value='pip']:checked) .panel-pip,
+  .quickstart:has(input[value='verify']:checked) .panel-verify { display: block; }
+  p { margin-top: 0.5rem; color: var(--sl-color-gray-2); font-size: var(--sl-text-sm); }
+  a { color: var(--sl-color-text-accent); }
+</style>

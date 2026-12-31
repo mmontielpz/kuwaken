@@ -11,7 +11,7 @@ export const docsPages = [
   { slug: 'installation', label: 'Installation', summary: 'Build, install, connect' },
   { slug: 'security', label: 'Security', summary: 'Known vulnerabilities' },
   { slug: 'methodology', label: 'Methodology', summary: 'Bound, Observe, Verify' },
-  { slug: 'framework', label: 'Framework', summary: 'CLI, Skill, contracts' },
+  { slug: 'framework', label: 'Components', summary: 'CLI, Skill, contracts' },
   { slug: 'examples', label: 'Examples', summary: 'Evidence you can rerun' },
   { slug: 'compatibility', label: 'Compatibility', summary: 'Versions, agents, releases' },
   { slug: 'research', label: 'Research', summary: 'Open questions' },

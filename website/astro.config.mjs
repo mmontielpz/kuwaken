@@ -4,7 +4,7 @@ import { siteOrigin, basePath } from './src/lib/links.mjs';
 
 // GitHub Pages project site. Publishing is manual (.github/workflows/pages.yml) and needs the owner to enable Pages.
 const card = `${siteOrigin}${basePath}/social-card.png`;
-const cardAlt = 'KUWAKEN — Agentic Engineering Framework. Engineering the agentic era. Experimental.';
+const cardAlt = 'KUWAKEN — Trust the evidence, not the claim. Mission loop: start, agent works, kw check, you decide, close. Experimental.';
 export default defineConfig({
   site: siteOrigin,
   base: basePath,
@@ -17,7 +17,7 @@ export default defineConfig({
     starlight({
       title: 'KUWAKEN',
       description:
-        'KUWAKEN — Engineering the agentic era. A lightweight, provider-agnostic Agentic Engineering Framework for governed and verifiable development with native AI coding agents. Experimental Alpha.',
+        'KUWAKEN — Evidence before acceptance. An open-source Acceptance Integrity toolkit for AI-assisted software engineering. Experimental Alpha.',
       favicon: '/brand/favicon.svg',
       head: [
         { tag: 'link', attrs: { rel: 'icon', type: 'image/png', sizes: '32x32', href: `${basePath}/brand/favicon-32.png` } },

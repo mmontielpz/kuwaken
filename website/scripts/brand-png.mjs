@@ -41,11 +41,15 @@ if (selected.has('favicon-180')) await favicon(180, 132, 'symbol-geo-on-dark');
 const font = selected.has('social') ? dataUri(`${root}/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2`, 'font/woff2') : '';
 // Open Graph card (1200x630) and GitHub repository social preview (1280x640) share one layout.
 for (const [file, width, height] of selected.has('social') ? [[`${root}/public/social-card.png`, 1200, 630], [`${brand}/github-social-preview.png`, 1280, 640]] : []) {
+  const loop = [['Start', 'you type YES', '#4DA3FF'], ['Work', 'your agent', '#18D4FF'], ['Verify', 'kw check', '#3DD68C'], ['Gate 2', 'you decide', '#F2B84B'], ['Close', 'you type YES', '#4DA3FF']]
+    .map(([n, d, c]) => `<div style="border-top-color:${c}"><b>${n}</b><i>${d}</i></div>`).join('<s>→</s>');
   await render(file, width, height, `<style>@font-face{font-family:I;src:url(${font});font-weight:100 900}
-  main{width:${width}px;height:${height}px;box-sizing:border-box;padding:80px;display:flex;flex-direction:column;justify-content:space-between;background:#080F1C;font-family:I;color:#8CA3BF}
-  h1{margin:0;font-size:80px;line-height:1.08;letter-spacing:-.045em;font-weight:600;color:#E6F4FF}h1 span{display:block;color:#8CA3BF}p{margin:0;font-size:28px}</style>
-  <main><img src="${svg('wordmark-geo-on-dark')}" height="56" style="align-self:flex-start"><h1>KUWAKEN — Agentic Engineering Framework.<span>Engineering the agentic era.</span></h1>
-  <p>Maximum reliable autonomy. Minimum necessary human intervention.</p></main>`, false);
+  main{width:${width}px;height:${height}px;box-sizing:border-box;padding:64px 72px;display:flex;flex-direction:column;justify-content:space-between;background:#080F1C;font-family:I;color:#A9BDD6}
+  h1{margin:0;font-size:74px;line-height:1.1;letter-spacing:-.04em;font-weight:650;color:#E6F4FF}h1 em{font-style:normal;color:#18D4FF;display:block}p{margin:0;font-size:26px}
+  nav{display:flex;align-items:center;justify-content:space-between}nav div{width:176px;padding:16px 0 18px;border:1px solid #223049;border-top:4px solid;border-radius:12px;text-align:center;background:#0C1628}
+  b{display:block;font-size:28px;color:#E6F4FF;font-weight:600}i{display:block;font-style:normal;font-size:19px;margin-top:4px}s{text-decoration:none;font-size:26px;color:#5B708E}</style>
+  <main><img src="${svg('wordmark-geo-on-dark')}" height="60" style="align-self:flex-start"><h1>Trust the evidence,<em>not the claim.</em></h1><nav>${loop}</nav>
+  <p>Evidence before acceptance · Open source · Experimental</p></main>`, false);
 }
 await browser.close();
 console.log('rendered');

@@ -11,6 +11,7 @@ import unicodedata
 
 from . import delivery as d
 from .native_git import REASON, Journal, clean
+from . import safety
 
 GRANT_CONTRACT = 'kuwaken-grant/1'
 MISSION_JOURNAL_CONTRACT = 'kuwaken-mission-journal/1'
@@ -444,6 +445,10 @@ def main(argv):
         from . import mission_run
 
         return mission_run.main(argv)
+    if argv and argv[0] in ('resume', 'accept', 'reconcile') and argv[1:] not in (['-h'], ['--help']):
+        code = safety.HEADLESS if '--guided' in argv else safety.DELIVERY
+        print(json.dumps(dict(phase='BLOCKED', reasons=[code]), sort_keys=True))
+        return 2
     if argv and argv[0] in ('start', 'handoff'):
         from . import check
 

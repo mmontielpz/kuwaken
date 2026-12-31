@@ -3,12 +3,12 @@
 import { page } from '../lib/links.mjs';
 ---
 <div class="security-warning" role="note" aria-label="Security notice">
-  <p><strong>Security notice:</strong> v2.0.0a1 and <code>main</code> have known high-severity vulnerabilities. No fixed release is available. <a href={page('security')}>View affected operations and mitigations</a>.</p>
+  <p><strong>Security:</strong> v2.0.0a1 and unpatched main are vulnerable. No fix until v2.0.0a2 is released. <a href={page('security')}>Details</a></p>
 </div>
 
 <style>
   /* System fonts only: a late web font would re-wrap this block and move the whole page down. */
-  .security-warning { padding: 0.6rem var(--sl-nav-pad-x); border-inline-start: 4px solid var(--tone-human); border-bottom: 1px solid var(--tone-human); background: var(--site-raised); color: var(--sl-color-white); font-family: system-ui, sans-serif; font-size: var(--sl-text-sm); line-height: 1.45; text-align: center; overflow-wrap: anywhere; }
+  .security-warning { padding: 0.35rem 0.75rem; border-inline-start: 4px solid var(--tone-human); border-bottom: 1px solid var(--tone-human); background: var(--site-raised); color: var(--sl-color-white); font-family: system-ui, sans-serif; font-size: 0.8125rem; line-height: 1.4; text-align: center; overflow-wrap: anywhere; }
   p { margin: 0; }
   strong { color: var(--tone-human); }
   code { font-family: ui-monospace, monospace; }

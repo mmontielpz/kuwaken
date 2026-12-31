@@ -1024,8 +1024,8 @@ class ProviderProfileAndLauncherTests(unittest.TestCase):
             self.assertNotIn('version=', error)
             run_mock.assert_not_called()
 
-    def test_codex_launches_one_worker_after_rechecking_bound_grant(self):
-        captured, directory = self._capture_grant()
+    def test_codex_implement_is_refused_with_a_valid_bound_grant(self):
+        _, directory = self._capture_grant()
         real_git = subprocess.run
         mapping = {'codex': '/usr/bin/codex', 'kuwaken': str(self.kuwaken_bin), 'git': shutil.which('git')}
         model = mock.Mock(return_value=subprocess.CompletedProcess([], 0))
@@ -1033,17 +1033,13 @@ class ProviderProfileAndLauncherTests(unittest.TestCase):
         def dispatch(argv, **options):
             return model(argv, **options) if argv[0] == mapping['codex'] else real_git(argv, **options)
 
-        config = {'default_permissions': 'bounded', 'approval_policy': 'never',
-                  'permissions': {'bounded': {'filesystem': {':minimal': 'read',
-                                                           str(self.repo / 'a.txt'): 'write'}}}}
         args = ['codex', '--repo', str(self.repo), '--mission', str(directory), '--mode', 'implement']
-        with mock.patch('kuwaken.mission_run._codex_config', return_value=(config, None, '0.178.0')) as inspect:
+        with mock.patch('kuwaken.mission_run._codex_config') as inspect:
             code, _, error, _ = self._run_cli_inproc(args, which_map=mapping, run_side_effect=dispatch)
-            self.assertEqual(code, 0, error)
-            inspect.assert_called_once()
-            model.assert_called_once()
-            self.assertEqual(model.call_args.args[0], [mapping['codex']])
-            self.assertEqual(model.call_args.kwargs['env']['KUWAKEN_GRANT_SHA256'], captured['digest'])
+        self.assertEqual(code, 2, error)
+        self.assertIn('CODEX_IMPLEMENT_DISABLED', error)
+        inspect.assert_not_called()
+        model.assert_not_called()
 
     def test_codex_implementation_rejects_expired_or_rebound_grant_before_native_probe(self):
         from kuwaken import mission_run
@@ -1582,7 +1578,9 @@ class ClaudeAgyLauncherTests(unittest.TestCase):
                     mock.patch.object(cli, '_usage_fingerprint', side_effect=lambda *a: state.update(armed=True)), \
                     mock.patch.object(cli.subprocess, 'run', side_effect=run), \
                     contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = cli.main([provider, '--repo', str(self.repo), '--mode', 'implement'])
+                # kw codex implement mode is disabled; observe mode reads the same grant and launcher.
+                code = cli.main([provider, '--repo', str(self.repo), '--mode',
+                                 'observe' if provider == 'codex' else 'implement'])
             self.assertEqual((code, started), (2, []), (provider, err.getvalue()))
             self.assertIn('LAUNCHER_NOT_IDENTIFIED', err.getvalue(), provider)
 
@@ -1616,7 +1614,8 @@ class ClaudeAgyLauncherTests(unittest.TestCase):
         found = dict({name: '/fake/' + name for name in self.PROVIDERS}, git=shutil.which('git'))
         argv = [provider, '--repo', str(self.repo)]
         if mode and provider != 'copilot':
-            argv += ['--mode', 'implement' if mode is True else mode]
+            # kw codex implement mode is disabled, so its admission checks run in observe mode.
+            argv += ['--mode', ('observe' if provider == 'codex' else 'implement') if mode is True else mode]
         with mock.patch.dict(os.environ, {'XDG_STATE_HOME': str(self.state), 'KUWAKEN_SESSION': ''}), \
                 mock.patch('sys.stdin', stdin), mock.patch.object(stdin, 'isatty', return_value=True), \
                 mock.patch.object(out, 'isatty', return_value=True), \
@@ -1715,8 +1714,9 @@ class ClaudeAgyLauncherTests(unittest.TestCase):
 
     def test_every_provider_refuses_a_grant_removed_before_launch(self):
         directory = self._mission()
-        for provider in self.PROVIDERS:
-            at = 'configuration' if provider == 'codex' else 'probe'
+        # Not codex: in observe mode, its only mode here, a session with the grant removed carries no authority.
+        for provider in (name for name in self.PROVIDERS if name != 'codex'):
+            at = 'probe'
             saved = {name: (directory / name).read_bytes() for name in ('grant.json', 'mission.jsonl')}
 
             def remove():
@@ -1730,6 +1730,7 @@ class ClaudeAgyLauncherTests(unittest.TestCase):
                 (directory / name).write_bytes(data)
                 (directory / name).chmod(0o600)
 
+    @unittest.skip('maintenance: exercises a disabled operation (GHSA-5hj5-xmjj-r779, GHSA-4p2r-qg5r-v8h6)')
     def test_a_relative_path_entry_probes_and_starts_the_same_executable(self):
         from kuwaken import cli
         caller, seen = self.state / 'caller', self.state / 'seen'

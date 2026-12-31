@@ -1,8 +1,10 @@
 # Architecture
 
+> Current positioning and release state: [product overview](docs/PRODUCT.md).
+
 This page describes what exists in this repository today and marks everything else as planned. It is a map, not a specification: each diagram element names its source in the [evidence map](#evidence-map), and the contracts it points to stay canonical.
 
-KUWAKEN is an experimental alpha (`2.0.0a1`). It is a Python 3.9+ standard-library CLI plus an Agent Skill. It makes no direct model API calls. In guided missions it launches your own native Codex or Copilot CLI, which talks to its provider; in every other workflow your native agent does the editing.
+KUWAKEN is an experimental alpha (`2.0.0a2`). This maintenance release disables the headless worker, mission resume, authenticated delivery and Codex implement mode that parts of this document describe. It is a Python 3.9+ standard-library CLI plus an Agent Skill. It makes no direct model API calls. In guided missions it launches your own native Codex or Copilot CLI, which talks to its provider; in every other workflow your native agent does the editing.
 
 ## The engineering workflow
 

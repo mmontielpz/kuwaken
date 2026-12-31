@@ -4,6 +4,31 @@ This file records notable project changes. Entries under Unreleased are not rele
 
 ## Unreleased
 
+## 2.0.0a2 (security maintenance; released only if `v2.0.0a2` is on the releases page)
+
+Addresses GHSA-5hj5-xmjj-r779 and GHSA-4p2r-qg5r-v8h6 by removing function. Nothing re-enables it.
+
+Also in this release, with no further code change: KUWAKEN is described as an Acceptance Integrity toolkit ("Evidence
+before acceptance"), a product overview is added, the paired trial result is published (its decision rule was not met),
+and the project is in maintenance. The README now leads with a runnable example, and the workflow description states which
+confirmations the tool requires.
+
+- `kw worker exec`, `kw mission resume` (including `--guided`), `mission accept` and `mission reconcile` refuse.
+- `kw doctor preflight --delivery` refuses, and no GitHub CLI call or Git network operation is started.
+- `kw` ignores `PATH` entries that are relative or inside the current or named checkout. Checks that relied on such
+  an entry (for example an in-repository virtualenv) no longer find the program there.
+
+- `kw codex` implement mode refuses before any Codex process starts (`CODEX_IMPLEMENT_DISABLED`): its policy check
+  accepts read grants outside the repository. Pass `--mode observe`; a mission grant otherwise selects implement.
+
+Not changed: `kw claude|copilot|agy`, `kw codex --mode observe` (Codex's read-only policy limits writes, **not
+reads**: the session can read any file your account can) and `kw check` (which runs the repository's declared commands
+unsandboxed).
+
+Known limitations, not fixed here: `kw mission status` and the mission end record can show an earlier `PASS` when a
+later check did not complete and record a result, and they do not check that the evidence still exists. Trust only an
+exit status of `0` from a new `kw check`. See `SECURITY.md`.
+
 ## 2.0.0a1 (2026-12-29, GitHub pre-release; not on PyPI)
 
 **Known vulnerabilities, not fixed:** [GHSA-5hj5-xmjj-r779](https://github.com/mmontielpz/kuwaken/security/advisories/GHSA-5hj5-xmjj-r779) and
