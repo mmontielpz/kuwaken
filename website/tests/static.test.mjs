@@ -133,7 +133,7 @@ test('compatibility statements match the repository records', () => {
   for (const evidence of ['2.1.329', 'Earlier bundle', 'c3a31d8', '9318309', 'e0ef88c1']) {
     assert.ok(shown.includes(evidence), `missing evidence context: ${evidence}`);
   }
-  for (const statement of ['Observed (ST-03', 'Deep qualification: NOT RUN', 'No fixed or stable release is published', 'belongs to an unrelated project', 'calls no model', 'The website version is not a framework release']) {
+  for (const statement of ['Observed (ST-03', 'Deep qualification: NOT RUN', 'no stable release is published', 'belongs to an unrelated project', 'calls no model', 'The website version is not a framework release']) {
     assert.ok(shown.includes(statement), `missing: ${statement}`);
   }
   assert.ok(shown.includes(JSON.parse(readFileSync('package.json', 'utf8')).version));
