@@ -9,7 +9,7 @@ This guide walks from installation to your first verified `PASS` and `BLOCKED` r
 
 ## 0. From the release
 
-These commands install the `v2.0.0a2` release asset and fail until that release exists. To verify checksums first, download the wheel and `SHA256SUMS` and run
+These commands install the `v2.0.0a2` release asset. To verify checksums first, download the wheel and `SHA256SUMS` and run
 `sha256sum --check --ignore-missing SHA256SUMS`.
 
 ```bash

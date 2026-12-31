@@ -10,7 +10,7 @@ import { codeBlock } from '../../../lib/canonical.mjs';
 import { doc, page } from '../../../lib/links.mjs';
 
 <Aside type="danger" title="Known high-severity vulnerabilities">
-`2.0.0a1` and earlier builds of `main` are affected. Unless `v2.0.0a2` is listed on the releases page, there is no fixed release. Anything you build or install from an earlier commit using this page contains the affected code. Do not use `kw worker exec`, `kw mission resume --guided` or delivery, and keep every `PATH` entry absolute and outside repositories. <a href={page('security')}>Affected operations and mitigations</a>.
+`2.0.0a1` and earlier builds of `main` are affected. [`v2.0.0a2`](https://github.com/mmontielpz/kuwaken/releases/tag/v2.0.0a2) removes the affected operations. Anything you build or install from an earlier commit using this page contains the affected code. Do not use `kw worker exec`, `kw mission resume --guided` or delivery, and keep every `PATH` entry absolute and outside repositories. <a href={page('security')}>Affected operations and mitigations</a>.
 </Aside>
 
 There is one documented installation method: build a Python wheel from a checkout you have reviewed. Nothing is published to a package index, and there is no plugin or extension. The files attached to the `2.0.0a1` pre-release have the known vulnerabilities.

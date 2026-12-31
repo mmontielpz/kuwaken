@@ -9,7 +9,7 @@ KUWAKEN is an open-source Acceptance Integrity toolkit for AI-assisted software 
 | [GHSA-5hj5-xmjj-r779](https://github.com/mmontielpz/kuwaken/security/advisories/GHSA-5hj5-xmjj-r779) (high) | `2.0.0a1` and earlier builds of `main`: headless worker and guided resume | `2.0.0a2`, by removal, once published |
 | [GHSA-4p2r-qg5r-v8h6](https://github.com/mmontielpz/kuwaken/security/advisories/GHSA-4p2r-qg5r-v8h6) (high) | `2.0.0a1` and earlier builds of `main`: delivery, preflight and commands that look programs up on `PATH` | `2.0.0a2`, by removal, once published |
 
-Unless `v2.0.0a2` is listed on the [releases page](https://github.com/mmontielpz/kuwaken/releases), there is no fixed release. See the [README warning](README.md) for what to stop doing on affected builds.
+[`v2.0.0a2`](https://github.com/mmontielpz/kuwaken/releases/tag/v2.0.0a2) removes the affected operations. Earlier builds remain affected. See the [README warning](README.md) for what to stop doing on them.
 
 ## Known limitations of 2.0.0a2
 

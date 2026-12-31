@@ -7,7 +7,7 @@ in **maintenance**: no new features. See the [product overview](PRODUCT.md).
 
 | Step | State |
 |---|---|
-| Security maintenance release `2.0.0a2` | published only after independent review; see the releases page |
+| Security maintenance release `2.0.0a2` | [released](https://github.com/mmontielpz/kuwaken/releases/tag/v2.0.0a2) |
 | Maintenance | security and integrity fixes, compatibility, corrections |
 | Reduced core `2.0.0a3` | private, unqualified; no release planned |
 | Beta and stable | frozen: they require protected verification and demonstrated value |
