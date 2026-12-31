@@ -106,8 +106,8 @@ uv tool install --offline dist/kuwaken-*.whl &&
 use `kw verify --repo . --result FILE`, as in the
 [first five minutes example](https://github.com/mmontielpz/kuwaken/blob/main/examples/first-five-minutes/README.md).
 
-KUWAKEN does not provide autonomous agent orchestration, a security sandbox, guaranteed correctness or productivity, or
-independent human review. It is **not a sandbox**: `kw check` runs your commands with your permissions.
+KUWAKEN does not orchestrate agents, sandbox them or replace an independent human review, and it promises neither correct
+software nor better productivity. It is **not a sandbox**: `kw check` runs your commands with your permissions.
 
 ## Architecture
 
