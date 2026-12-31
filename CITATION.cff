@@ -9,7 +9,6 @@ repository-code: "https://github.com/mmontielpz/kuwaken"
 url: "https://miguelmontiel.com/kuwaken/"
 license: MIT
 version: "2.0.0a2"
-date-released: "2026-12-29"
 keywords:
   - "agentic engineering"
   - "AI coding agents"
