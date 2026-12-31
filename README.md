@@ -45,7 +45,7 @@ It checks what a change was allowed to touch and whether the declared checks pas
 New capabilities are frozen. The project is in maintenance: security and integrity fixes, compatibility and corrections.
 
 In one paired trial (three tasks, one person, one project) a reduced development build **did not meet its own decision
-rule**, and no detection in real work was attributable to KUWAKEN. See [benchmarks](docs/BENCHMARKS.md).
+rule**, and no detection in real work was attributable to KUWAKEN. See [benchmarks](https://github.com/mmontielpz/kuwaken/blob/main/docs/BENCHMARKS.md).
 
 ## Why KUWAKEN?
 
