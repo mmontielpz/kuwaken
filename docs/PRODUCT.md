@@ -24,7 +24,7 @@ checks run your repository's code with your permissions, and records are unsigne
 | Release | State |
 |---|---|
 | `2.0.0a1` | published, **vulnerable** ([advisories](https://github.com/mmontielpz/kuwaken/security/advisories)) |
-| `2.0.0a2` | security maintenance: removes or disables the affected operations; published only after independent review |
+| `2.0.0a2` | security maintenance: removes or disables the affected operations; published only after independent review, so if it is not on the releases page it is not released |
 | `2.0.0a3` | smaller core (mission, check, verifier); private, unqualified, no release planned |
 | beta, stable | frozen: they require protected verification and demonstrated value, neither of which exists |
 

@@ -43,9 +43,9 @@ const font = selected.has('social') ? dataUri(`${root}/node_modules/@fontsource-
 for (const [file, width, height] of selected.has('social') ? [[`${root}/public/social-card.png`, 1200, 630], [`${brand}/github-social-preview.png`, 1280, 640]] : []) {
   await render(file, width, height, `<style>@font-face{font-family:I;src:url(${font});font-weight:100 900}
   main{width:${width}px;height:${height}px;box-sizing:border-box;padding:80px;display:flex;flex-direction:column;justify-content:space-between;background:#080F1C;font-family:I;color:#8CA3BF}
-  h1{margin:0;font-size:80px;line-height:1.08;letter-spacing:-.045em;font-weight:600;color:#E6F4FF}h1 span{display:block;color:#8CA3BF}p{margin:0;font-size:28px}</style>
-  <main><img src="${svg('wordmark-geo-on-dark')}" height="56" style="align-self:flex-start"><h1>KUWAKEN — Agentic Engineering Framework.<span>Engineering the agentic era.</span></h1>
-  <p>Maximum reliable autonomy. Minimum necessary human intervention.</p></main>`, false);
+  h1{margin:0;font-size:80px;line-height:1.08;letter-spacing:-.045em;font-weight:600;color:#E6F4FF}h1 span{display:block;color:#8CA3BF;font-size:38px;line-height:1.35;letter-spacing:-.01em;margin-top:28px;font-weight:500}p{margin:0;font-size:28px}</style>
+  <main><img src="${svg('wordmark-geo-on-dark')}" height="56" style="align-self:flex-start"><h1>Evidence before acceptance.<span>Acceptance Integrity for AI-assisted software engineering.</span></h1>
+  <p>KUWAKEN · Open source · Experimental</p></main>`, false);
 }
 await browser.close();
 console.log('rendered');

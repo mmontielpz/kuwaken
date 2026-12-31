@@ -39,7 +39,7 @@ It checks what a change was allowed to touch and whether the declared checks pas
 | Release | State |
 |---|---|
 | `2.0.0a1` | Published pre-release, also on `main`. **Vulnerable:** two high-severity advisories |
-| `2.0.0a2` | Security maintenance release. **Not published** until an independent review accepts it; check the releases page |
+| `2.0.0a2` | Security maintenance release, published only after independent review: if it is not on the releases page, it is not released |
 | `2.0.0a3` | Reduced core in private development. Not released and not qualified |
 
 New capabilities are frozen. The project is in maintenance: security and integrity fixes, compatibility and corrections.
