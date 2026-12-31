@@ -59,7 +59,7 @@ KUWAKEN is Experimental Alpha (`2.0.0a2`), tested on Linux only, and not on PyPI
 > **2.0.0a2 is a security maintenance release that removes function.** `kw worker exec`, `kw mission resume`,
 > `kw mission accept`, `kw mission reconcile`, `kw doctor preflight --delivery`, native authenticated delivery and
 > `kw codex` implement mode refuse. Text elsewhere that describes them applies to earlier builds. See the
-> [changelog](CHANGELOG.md), including its known limitations.
+> changelog in the source repository, including its known limitations.
 
 ## Quick Start
 
